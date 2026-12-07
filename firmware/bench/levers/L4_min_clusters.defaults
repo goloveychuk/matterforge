@@ -1,0 +1,7 @@
+# Beyond Espressif's light list: only what root EP0 + an On/Off Light endpoint needs.
+# BINDING and OTA_SOFTWARE_UPDATE_PROVIDER cannot be disabled: esp_matter 1.6.1 references
+# Binding::Manager (esp_matter_client.cpp) and the OTA provider callbacks unconditionally.
+CONFIG_SUPPORT_LEVEL_CONTROL_CLUSTER=n
+CONFIG_SUPPORT_COLOR_CONTROL_CLUSTER=n
+CONFIG_SUPPORT_GROUPCAST_CLUSTER=n
+CONFIG_CHIP_ENABLE_GROUPCAST=n

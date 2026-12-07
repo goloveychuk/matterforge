@@ -1,0 +1,6 @@
+# Wi-Fi-only tuned (applied after sdkconfig.defaults.wifi + sdkconfig.defaults.tuned)
+# Supplicant features Matter does not use (= levers/L10_wifi_trim); WPA2/WPA3-SAE personal stay enabled
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA=n
+CONFIG_ESP_WIFI_GMAC_SUPPORT=n
+CONFIG_LWIP_DHCPS=n

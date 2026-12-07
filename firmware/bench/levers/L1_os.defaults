@@ -1,0 +1,2 @@
+# -Os instead of IDF's default -Og (esp-matter examples get this by appending -Os in CMakeLists.txt)
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y

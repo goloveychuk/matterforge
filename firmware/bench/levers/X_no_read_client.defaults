@@ -1,0 +1,2 @@
+# Server-only devices without bindings/ICD clients do not need the IM read client
+CONFIG_DISABLE_READ_CLIENT=y

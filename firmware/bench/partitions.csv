@@ -1,0 +1,9 @@
+# Measurement layout: a single 0x3A0000 factory slot so oversized images still link.
+# Production OTA layout (esp-matter examples) uses two 0x1E0000 (1920 KiB) app slots.
+# Name,          Type, SubType, Offset,   Size,     Flags
+esp_secure_cert, 0x3F, ,        0xd000,   0x2000,   encrypted
+nvs,             data, nvs,     0x10000,  0xC000,
+otadata,         data, ota,     ,         0x2000,
+phy_init,        data, phy,     ,         0x1000,
+factory,         app,  factory, 0x20000,  0x3A0000,
+fctry,           data, nvs,     0x3E0000, 0x6000,

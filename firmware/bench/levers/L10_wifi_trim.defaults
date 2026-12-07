@@ -1,0 +1,5 @@
+# Wi-Fi supplicant features Matter does not use (WPA2/WPA3-SAE personal stay enabled)
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA=n
+CONFIG_ESP_WIFI_GMAC_SUPPORT=n
+CONFIG_LWIP_DHCPS=n

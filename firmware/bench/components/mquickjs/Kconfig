@@ -1,0 +1,14 @@
+menu "Micro QuickJS"
+
+    config ENABLE_MQUICKJS
+        bool "Link the mquickjs (Micro QuickJS) engine"
+        default n
+        help
+            Compiles bellard/mquickjs into the image and runs a tiny script at boot.
+
+    config MQUICKJS_MEM_SIZE
+        int "mquickjs heap size (bytes)"
+        depends on ENABLE_MQUICKJS
+        default 32768
+
+endmenu

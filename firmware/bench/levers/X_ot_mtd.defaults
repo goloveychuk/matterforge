@@ -1,0 +1,2 @@
+# Minimal Thread Device (sleepy/end-device role) instead of a Full Thread Device (router-capable)
+CONFIG_OPENTHREAD_MTD=y

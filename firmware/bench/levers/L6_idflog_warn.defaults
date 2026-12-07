@@ -1,0 +1,3 @@
+# ESP-IDF log level WARN (compile-time maximum follows the default)
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_LOG_MAXIMUM_EQUALS_DEFAULT=y

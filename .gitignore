@@ -1,0 +1,9 @@
+# ESP-IDF / component manager (managed_components is a Docker volume mount point)
+firmware/*/managed_components/
+firmware/*/build/
+firmware/*/sdkconfig
+firmware/*/sdkconfig.old
+firmware/*/out/
+firmware/bench/components/mquickjs/.gen-build/
+.scratch/
+.DS_Store

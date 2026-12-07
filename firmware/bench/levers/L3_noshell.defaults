@@ -1,0 +1,2 @@
+# CHIP interactive shell (enabled by esp-matter examples)
+CONFIG_ENABLE_CHIP_SHELL=n

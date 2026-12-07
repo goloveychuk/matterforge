@@ -1,0 +1,11 @@
+menu "MatterForge bench"
+
+    config BENCH_12_CLUSTERS
+        bool "Create endpoints for the 12 residential clusters"
+        default n
+        help
+            OnOff, LevelControl, ColorControl, WindowCovering, FanControl, Thermostat, DoorLock,
+            ElectricalPowerMeasurement, Switch, TemperatureMeasurement, RelativeHumidityMeasurement,
+            OccupancySensing. Requires the matching CONFIG_SUPPORT_*_CLUSTER options.
+
+endmenu
