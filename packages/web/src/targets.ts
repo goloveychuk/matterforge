@@ -5,7 +5,9 @@
 
 import type { DeviceBuildIR } from "@matterforge/sdk";
 
-export type TargetId = "esp32c6-wifi" | "esp32c6-thread" | "esp32c6-thread-mtd";
+type BaseTargetId = "esp32c6-wifi" | "esp32c6-thread" | "esp32c6-thread-mtd";
+/** `<sdk>-debug`: the same SDK with verbose logging (scripts/build-core.sh appends sdkconfig.defaults.debug). */
+export type TargetId = BaseTargetId | `${BaseTargetId}-debug`;
 
 export interface Target {
     id: TargetId;
@@ -25,6 +27,27 @@ export const TARGETS: readonly Target[] = [
         radio: "thread",
         label: "ESP32-C6 · Thread MTD",
         detail: "Minimal Thread Device: battery end device, smallest image",
+    },
+    {
+        id: "esp32c6-wifi-debug",
+        chip: "esp32c6",
+        radio: "wifi",
+        label: "ESP32-C6 · Wi-Fi (debug logs)",
+        detail: "Wi-Fi SDK with verbose CHIP progress / ESP-IDF info logs for bring-up (~50 KB larger image)",
+    },
+    {
+        id: "esp32c6-thread-debug",
+        chip: "esp32c6",
+        radio: "thread",
+        label: "ESP32-C6 · Thread FTD (debug logs)",
+        detail: "Thread FTD SDK with verbose CHIP progress / ESP-IDF info / OpenThread note logs (~50 KB larger image)",
+    },
+    {
+        id: "esp32c6-thread-mtd-debug",
+        chip: "esp32c6",
+        radio: "thread",
+        label: "ESP32-C6 · Thread MTD (debug logs)",
+        detail: "Thread MTD SDK with verbose CHIP progress / ESP-IDF info / OpenThread note logs (~50 KB larger image)",
     },
 ];
 

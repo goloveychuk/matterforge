@@ -8,9 +8,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { TARGETS as ALL_TARGETS } from "../src/targets.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
-const TARGETS = ["esp32c6-wifi", "esp32c6-thread", "esp32c6-thread-mtd"];
+const TARGETS = ALL_TARGETS.map(t => t.id);
 const requested = process.argv.slice(2);
 
 let packed = 0;

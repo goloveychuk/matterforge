@@ -24,7 +24,8 @@
 #    reproduces the Core image byte-for-byte (elf2image), and that the all-12 manifest relinks and fits ota_0.
 #    Results: dist/sdks/<sdk>/verify.json
 #
-# Uses the same image and persistent named volumes as scripts/build-core.sh and never deletes them.
+# Uses the same image and persistent named volumes as scripts/build-core.sh and never deletes them
+# (or the MF_CACHE_DIR host directories when that is set, like scripts/build-core.sh).
 set -euo pipefail
 
 main() {
@@ -50,11 +51,19 @@ main() {
     rm -rf "$dist"
     mkdir -p "$dist"
 
+    local build_mounts
+    if [[ -n "${MF_CACHE_DIR:-}" ]]; then
+        build_mounts=(-v "$MF_CACHE_DIR/build":/build
+            -v "$MF_CACHE_DIR/build/core_managed_components":/project/firmware/core/managed_components)
+    else
+        build_mounts=(-v matterforge-build:/build
+            --mount "type=volume,src=matterforge-build,dst=/project/firmware/core/managed_components,volume-subpath=core_managed_components")
+    fi
+
     echo ">> packaging /build/core-$sdk -> dist/sdks/$sdk"
     docker run --rm -i \
         -v "$ROOT":/project \
-        -v matterforge-build:/build \
-        --mount "type=volume,src=matterforge-build,dst=/project/firmware/core/managed_components,volume-subpath=core_managed_components" \
+        "${build_mounts[@]}" \
         -e B="/build/core-$sdk" -e SDK="$sdk" -e CHIP="$chip" -e RADIO="$radio" -e SDKDIR="/project/dist/sdks/$sdk" \
         "$IMAGE" python - <<<"$(package_py)"
 

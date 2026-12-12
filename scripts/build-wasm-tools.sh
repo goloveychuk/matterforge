@@ -17,12 +17,14 @@
 # so a rebuild with nothing changed only relinks (seconds). The repo is mounted read-only; only
 # packages/web/public/wasm/ is written.
 #
-# Env: EMSDK_IMAGE (default emscripten/emsdk:latest), JOBS (default: container nproc), FORCE_LD_REBUILD=1.
+# Env: EMSDK_IMAGE (default emscripten/emsdk:latest), JOBS (default: container nproc), FORCE_LD_REBUILD=1,
+#      MF_CACHE_DIR=<dir> (CI: bind-mount <dir>/emsdk as /cache instead of the named volume).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IMAGE="${EMSDK_IMAGE:-emscripten/emsdk:latest}"
 VOLUME=matterforge-emsdk-cache
+[[ -n "${MF_CACHE_DIR:-}" ]] && VOLUME="$MF_CACHE_DIR/emsdk"
 BINUTILS_REPO=https://github.com/espressif/binutils-gdb
 BINUTILS_TAG=esp-2.43.1_20251107
 OUT="$ROOT/packages/web/public/wasm"
@@ -35,7 +37,11 @@ esac
 
 command -v docker >/dev/null || { echo "docker is required" >&2; exit 1; }
 mkdir -p "$OUT"
-docker volume inspect "$VOLUME" >/dev/null 2>&1 || docker volume create "$VOLUME" >/dev/null
+if [[ -n "${MF_CACHE_DIR:-}" ]]; then
+    mkdir -p "$VOLUME"
+else
+    docker volume inspect "$VOLUME" >/dev/null 2>&1 || docker volume create "$VOLUME" >/dev/null
+fi
 
 run_emsdk() {
     docker run --rm -i \

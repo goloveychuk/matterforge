@@ -23,6 +23,8 @@
 #   matterforge-ccache    -> /ccache    (CCACHE_DIR)
 #   matterforge-idf-cache -> /idf-cache (IDF_COMPONENT_CACHE_PATH)
 #   matterforge-build     -> /build     (/build/core-<sdk> build dirs; core_managed_components subpath)
+# MF_CACHE_DIR=<dir> (CI) bind-mounts <dir>/{ccache,idf-cache,build} instead, and <dir>/build/core_managed_components
+# as managed_components; MF_CCACHE_MAXSIZE overrides CCACHE_MAXSIZE (default 30G).
 # Outputs land in firmware/core/out/<sdk>/ (git-ignored).
 set -euo pipefail
 
@@ -31,25 +33,43 @@ CORE=firmware/core
 IMAGE=espressif/idf:v5.5.3
 MC_SUBPATH=core_managed_components
 
+if [[ -n "${MF_CACHE_DIR:-}" ]]; then
+    # CI: plain host directories (cacheable with actions/cache) instead of the named volumes
+    cache_mounts=(
+        -v "$MF_CACHE_DIR/ccache":/ccache
+        -v "$MF_CACHE_DIR/idf-cache":/idf-cache
+        -v "$MF_CACHE_DIR/build":/build
+        -v "$MF_CACHE_DIR/build/$MC_SUBPATH":"/project/$CORE/managed_components"
+    )
+else
+    cache_mounts=(
+        -v matterforge-ccache:/ccache
+        -v matterforge-idf-cache:/idf-cache
+        -v matterforge-build:/build
+        # Keep the ~1 GB of managed components off the macOS bind mount (separate subpath from firmware/bench)
+        --mount "type=volume,src=matterforge-build,dst=/project/$CORE/managed_components,volume-subpath=$MC_SUBPATH"
+    )
+fi
+
 docker_args=(
     --rm
     -v "$ROOT":/project
-    -v matterforge-ccache:/ccache
-    -v matterforge-idf-cache:/idf-cache
-    -v matterforge-build:/build
-    # Keep the ~1 GB of managed components off the macOS bind mount (separate subpath from firmware/bench)
-    --mount "type=volume,src=matterforge-build,dst=/project/$CORE/managed_components,volume-subpath=$MC_SUBPATH"
+    "${cache_mounts[@]}"
     -e IDF_COMPONENT_CACHE_PATH=/idf-cache
     -e CCACHE_DIR=/ccache
     -e IDF_CCACHE_ENABLE=1
     -e CCACHE_BASEDIR=/
     -e CCACHE_NOHASHDIR=1
     -e CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime
-    -e CCACHE_MAXSIZE=30G
+    -e CCACHE_MAXSIZE="${MF_CCACHE_MAXSIZE:-30G}"
     -w "/project/$CORE"
 )
 
 ensure_volumes() {
+    if [[ -n "${MF_CACHE_DIR:-}" ]]; then
+        mkdir -p "$MF_CACHE_DIR"/{ccache,idf-cache} "$MF_CACHE_DIR/build/$MC_SUBPATH" "$ROOT/$CORE/managed_components"
+        return
+    fi
     for v in matterforge-ccache matterforge-idf-cache matterforge-build; do
         docker volume inspect "$v" >/dev/null 2>&1 || docker volume create "$v" >/dev/null
     done
