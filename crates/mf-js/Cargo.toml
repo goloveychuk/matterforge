@@ -1,0 +1,24 @@
+[package]
+name = "mf-js"
+description = "MatterForge host builder evaluator (rquickjs), TS->ES5 device code generator (swc) and embedded mquickjs 32-bit bytecode compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+links = "mqjs_host"
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+mf-bundle.workspace = true
+mf-linker.workspace = true
+rquickjs.workspace = true
+oxc_resolver.workspace = true
+swc_core.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+object = { version = "0.36", default-features = false, features = ["read", "elf", "macho", "coff", "std"] }

@@ -1,0 +1,61 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mf-bundle",
+    "crates/mf-linker",
+    "crates/mf-js",
+    "crates/mf-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/matterforge/matterforge"
+rust-version = "1.85"
+
+[workspace.dependencies]
+mf-bundle = { path = "crates/mf-bundle" }
+mf-linker = { path = "crates/mf-linker" }
+mf-js = { path = "crates/mf-js" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+ed25519-dalek = "2"
+getrandom = "0.2"
+object = { version = "0.36", default-features = false, features = ["read", "elf", "std"] }
+clap = { version = "4", features = ["derive"] }
+ureq = { version = "3", default-features = false }
+rquickjs = { version = "0.15", features = ["loader", "macro"] }
+oxc_resolver = "11"
+swc_core = { version = "86", features = [
+    "common",
+    "ecma_ast",
+    "ecma_parser",
+    "ecma_parser_typescript",
+    "ecma_codegen",
+    "ecma_visit",
+    "ecma_utils",
+    "ecma_transforms",
+    "ecma_transforms_typescript",
+    "ecma_transforms_compat",
+    "ecma_transforms_module",
+    "ecma_helpers_inline",
+] }
+cc = "1"
+espflash = { version = "4.7", default-features = false, features = ["serialport"] }
+serialport = { version = "4.7", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+strip = true
+panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 1

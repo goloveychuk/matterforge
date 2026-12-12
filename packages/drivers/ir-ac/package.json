@@ -1,0 +1,14 @@
+{
+  "name": "@matterforge/driver-ir-ac",
+  "version": "0.1.0",
+  "description": "Infrared air-conditioner (NEC / Daikin) Thermostat driver for MatterForge",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./device": "./ir-ac.device.ts"
+  },
+  "peerDependencies": {
+    "@matterforge/sdk": "*"
+  }
+}

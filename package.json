@@ -1,0 +1,23 @@
+{
+  "name": "matterforge-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/sdk",
+    "packages/drivers/*",
+    "examples/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace @matterforge/sdk",
+    "typecheck": "tsc -p packages/sdk && tsc -p packages/drivers && tsc -p packages/drivers/tsconfig.device.json && tsc -p examples",
+    "test": "npm run build && node --test \"packages/*/test/**/*.test.ts\"",
+    "ir": "node packages/sdk/src/cli.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.4.0",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

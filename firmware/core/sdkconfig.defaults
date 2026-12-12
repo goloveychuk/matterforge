@@ -1,0 +1,23 @@
+# MatterForge Core: common to every chip x radio SDK (applied FIRST).
+# scripts/build-core.sh then appends the proven bench fragments (../bench/sdkconfig.defaults.{wifi,tuned,
+# wifi_tuned,thread_tuned}, ../bench/levers/X_ot_mtd.defaults) and finally sdkconfig.defaults.core.
+CONFIG_IDF_TARGET="esp32c6"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# DESIGN.md §3 dual-OTA layout (partition table at the default 0x8000, nvs at 0x9000)
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4mb.csv"
+CONFIG_PARTITION_TABLE_OFFSET=0x8000
+
+# BLE (NimBLE) for commissioning
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLE_CONN_REATTEMPT=n
+
+CONFIG_MBEDTLS_HKDF_C=y
+CONFIG_ENABLE_OTA_REQUESTOR=y
+# Firmware image is confirmed by ota_storage_task after the 30 s health gate
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# DAC credentials + Ed25519 logic verify key live in the dedicated fctry partition
+CONFIG_CHIP_FACTORY_NAMESPACE_PARTITION_LABEL="fctry"

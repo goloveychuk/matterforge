@@ -1,0 +1,40 @@
+menu "MatterForge logic loader"
+
+    config MF_LOGIC_ALLOW_DEV_PUBKEY
+        bool "Fall back to the public development verify key when fctry is unprovisioned"
+        default y
+        help
+            Logic bundles are verified against the 32-byte Ed25519 public key stored in the fctry NVS
+            partition (namespace "mf", blob key "logic_pubkey"). When that key is missing and this option is
+            enabled, MF_LOGIC_DEV_PUBKEY is used instead and a loud warning is logged, so first bring-up works
+            without factory provisioning. Disable for production images.
+
+    config MF_LOGIC_DEV_PUBKEY
+        string "Development Ed25519 verify key (64 hex chars)"
+        depends on MF_LOGIC_ALLOW_DEV_PUBKEY
+        default "4e53d172c34ae763550612d23333b552e0d43bf27a9b6350ce61b0107031aae6"
+        help
+            Public key of the well-known development signing seed
+            SHA-256("matterforge-dev-logic-signing-key-v1") =
+            8028bcbeb3d7dc07d8f5d1dda8c9e2fb5e35139d9a2626ff129ce1ee1c8618f3 (RFC 8032 private key seed).
+            Anyone can sign bundles with it: it is for development only.
+
+    config MF_LOGIC_MAX_BOOT_ATTEMPTS
+        int "Boot attempts before a PendingVerify bundle is rolled back"
+        range 1 10
+        default 3
+
+    config MF_LOGIC_HEALTH_GATE_MS
+        int "Health gate before a PendingVerify bundle (and the firmware image) is marked Valid (ms)"
+        default 30000
+
+    config MF_LOGIC_HTTP_ENABLE
+        bool "HTTP push endpoint (GET /api/status, POST /api/logic)"
+        default y
+
+    config MF_LOGIC_HTTP_PORT
+        int "HTTP push endpoint port"
+        depends on MF_LOGIC_HTTP_ENABLE
+        default 80
+
+endmenu

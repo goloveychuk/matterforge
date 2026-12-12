@@ -1,0 +1,19 @@
+[package]
+name = "mf-linker"
+description = "MatterForge compiler-free ELF32 RISC-V device_manifest.o emitter, GNU ld runner and embedded espflash"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+mf-bundle.workspace = true
+espflash.workspace = true
+serialport.workspace = true
+
+[dev-dependencies]
+object.workspace = true

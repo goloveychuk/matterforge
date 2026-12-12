@@ -1,0 +1,25 @@
+[package]
+name = "mf-cli"
+description = "matterforge — single-binary MatterForge CLI (TypeScript DSL → Matter 1.6.1 ESP32 firmware + signed JS logic)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "matterforge"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+ureq.workspace = true
+mf-bundle.workspace = true
+mf-linker.workspace = true
+mf-js.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+mf-bundle.workspace = true

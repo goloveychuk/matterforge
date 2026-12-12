@@ -1,0 +1,17 @@
+{
+  "name": "@matterforge/example-living-room",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./device.ts"
+  },
+  "scripts": {
+    "ir": "node ../../packages/sdk/src/cli.ts device.ts"
+  },
+  "dependencies": {
+    "@matterforge/sdk": "*",
+    "@matterforge/driver-bme280": "*",
+    "@matterforge/driver-smart-switch": "*"
+  }
+}

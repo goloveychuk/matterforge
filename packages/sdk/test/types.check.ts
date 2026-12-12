@@ -1,0 +1,44 @@
+// Type-level checks, verified by `npm run typecheck` (never executed).
+import { boards, defineDevice, defineModule } from "../src/index.ts";
+
+defineDevice({ name: "types", board: boards.esp32c3_devkit }, dev => {
+    // @ts-expect-error GPIO12 is SPI flash on the ESP32-C3 DevKitM-1
+    dev.gpioOut({ pin: 12 });
+    const button = dev.gpioIn({ pin: 9 });
+    const lamp = dev.matter.extendedColorLight({ id: "lamp", output: dev.rmtLed({ pin: 8, ledCount: 1 }) });
+    const temp = dev.matter.temperatureSensor({ id: "temp" });
+
+    button.onClick({ lamp, temp, limit: 3 }, (ctx, env, clicks) => {
+        const n: number = clicks;
+        env.lamp.setHueSat(0, 254);
+        env.lamp.setLevel(n);
+        const c: number | null = env.temp.get();
+        const limit: number = env.limit;
+        ctx.log(String(c! > limit));
+        // @ts-expect-error sensors have no toggle()
+        env.temp.toggle();
+        // @ts-expect-error env values are read-only
+        env.limit = 4;
+    });
+
+    temp.onChange({}, (_ctx, _env, celsius) => {
+        // @ts-expect-error the value is number | null
+        const c: number = celsius;
+        void c;
+    });
+
+    // @ts-expect-error env cannot hold functions
+    dev.every(1000, { f: () => 1 }, () => {});
+
+    // @ts-expect-error LevelControl has no "Dimming" feature
+    dev.matter.dimmableLight({ id: "x", features: { level_control: ["Dimming"] } });
+});
+
+const mod = defineModule((dev, options: { pin: number }) => dev.gpioOut({ pin: options.pin }));
+defineDevice({ name: "types2", board: boards.esp32c6_devkit, radio: "thread" }, dev => {
+    const relay = dev.use(mod({ pin: 4 }));
+    relay.pin satisfies number;
+});
+
+// @ts-expect-error the ESP32-C3 has no 802.15.4 radio
+defineDevice({ name: "types3", board: boards.esp32c3_devkit, radio: "thread" }, () => {});

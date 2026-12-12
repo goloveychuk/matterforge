@@ -1,0 +1,13 @@
+{
+  "name": "@matterforge/driver-smart-switch",
+  "version": "0.1.0",
+  "description": "Wall button + relay On/Off light room-kit module for MatterForge",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "peerDependencies": {
+    "@matterforge/sdk": "*"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // Device code runs on MicroQuickJS after an ES5 downlevel: only ES5 globals (plus typed arrays) exist
+    "lib": ["ES5"]
+  },
+  "include": ["*/*.device.ts", "../sdk/src/runtime/*.device.ts"]
+}

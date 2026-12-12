@@ -1,0 +1,633 @@
+//! `matterforge` — single host binary: TypeScript device DSL → signed `logic.lbc` + custom
+//! ESP32 Matter firmware (compiler-free link), hot-reload push and flashing.
+
+mod project;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use clap::{Args, Parser, Subcommand};
+
+use mf_bundle::{
+    check_compat, decode_bundle, verify_bundle, BundleError, MF_LOGIC_HEADER_LEN,
+    MF_LOGIC_PARTITION_SIZE, MF_STDLIB_FINGERPRINT,
+};
+use mf_js::{CheckOptions, CheckOutput, SdkSource};
+use project::Project;
+
+#[derive(Parser)]
+#[command(
+    name = "matterforge",
+    version,
+    about = "TypeScript DSL → Matter 1.6.1 firmware + hot-reloadable JS logic for ESP32"
+)]
+struct Cli {
+    /// Always use the SDK modules embedded in this binary (ignore on-disk packages/ and node_modules).
+    #[arg(long, global = true)]
+    embedded_sdk: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Scaffold a new project: device.ts, tsconfig.json and an Ed25519 signing key.
+    Init {
+        dir: PathBuf,
+        /// Device name (defaults to the directory name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Overwrite existing files.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Generate an Ed25519 signing keypair and print the public key for the `fctry` partition.
+    Keygen {
+        /// Key file (default: ./.matterforge/signing.key).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Replace an existing key (devices provisioned with the old public key will reject new bundles).
+        #[arg(long)]
+        force: bool,
+    },
+    /// Evaluate device.ts, validate the IR, generate runtime.es5.js and compile 32-bit bytecode.
+    Check {
+        #[command(flatten)]
+        target: Target,
+        /// Print a machine-readable JSON summary.
+        #[arg(long)]
+        json: bool,
+    },
+    /// `check` + signed logic.lbc + device_manifest.o, and with an SDK: firmware.elf / firmware.bin.
+    Build {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        sign: SignArgs,
+        /// Prebuilt chip×radio SDK (else $MATTERFORGE_SDK or ~/.matterforge/sdk/<chip>-<radio>).
+        #[arg(long)]
+        sdk: Option<PathBuf>,
+        /// Skip linking firmware even if an SDK is available.
+        #[arg(long)]
+        no_link: bool,
+    },
+    /// Build logic.lbc and hot-reload it over HTTP (`POST http://<host>/api/logic`).
+    Push {
+        /// Device host name or IP (optionally with :port or http:// prefix).
+        host: String,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        sign: SignArgs,
+        /// HTTP timeout in seconds.
+        #[arg(long, default_value_t = 10)]
+        timeout: u64,
+    },
+    /// Inspect a logic.lbc: header, signature, fingerprint, sections.
+    Info {
+        lbc: PathBuf,
+        /// Hex Ed25519 public key to verify against.
+        #[arg(long)]
+        pubkey: Option<String>,
+        /// Signing key file to derive the public key from.
+        #[arg(long)]
+        key: Option<PathBuf>,
+    },
+    /// Build + link, then flash bootloader, partition table, firmware and logic.lbc via espflash.
+    Flash {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        sign: SignArgs,
+        #[arg(long)]
+        sdk: Option<PathBuf>,
+        /// Serial port (auto-detected by espflash when omitted).
+        #[arg(long)]
+        port: Option<String>,
+        #[arg(long)]
+        baud: Option<u32>,
+        /// Only write logic.lbc into the logic_a partition (no firmware link/flash).
+        #[arg(long)]
+        logic_only: bool,
+        /// Open the serial monitor afterwards.
+        #[arg(long)]
+        monitor: bool,
+    },
+}
+
+#[derive(Args, Clone)]
+struct Target {
+    /// Device definition (default: ./device.ts).
+    #[arg(default_value = "device.ts")]
+    device: PathBuf,
+    /// Output directory (default: <project>/.matterforge/build).
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+#[derive(Args, Clone)]
+struct SignArgs {
+    /// Ed25519 signing key (default: <project>/.matterforge/signing.key).
+    #[arg(long)]
+    key: Option<PathBuf>,
+    /// Explicit bundle sequence number (default: monotonic, persisted in .matterforge/bundle_seq).
+    #[arg(long)]
+    seq: Option<u64>,
+}
+
+struct FlashArgs {
+    sdk: Option<PathBuf>,
+    port: Option<String>,
+    baud: Option<u32>,
+    logic_only: bool,
+    monitor: bool,
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let source = if cli.embedded_sdk {
+        SdkSource::Embedded
+    } else {
+        SdkSource::Auto
+    };
+    if let Err(e) = run(cli.command, source) {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run(cmd: Command, source: SdkSource) -> Result<()> {
+    match cmd {
+        Command::Init { dir, name, force } => project::init(&dir, name.as_deref(), force),
+        Command::Keygen { out, force } => keygen(out, force),
+        Command::Check { target, json } => {
+            let out = check(&target, source)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&summary_json(&out))?);
+            } else {
+                print_check(&out);
+            }
+            Ok(())
+        }
+        Command::Build {
+            target,
+            sign,
+            sdk,
+            no_link,
+        } => build(&target, &sign, sdk.as_deref(), no_link, source).map(|_| ()),
+        Command::Push {
+            host,
+            target,
+            sign,
+            timeout,
+        } => push(&host, &target, &sign, timeout, source),
+        Command::Info { lbc, pubkey, key } => info(&lbc, pubkey.as_deref(), key.as_deref()),
+        Command::Flash {
+            target,
+            sign,
+            sdk,
+            port,
+            baud,
+            logic_only,
+            monitor,
+        } => flash(
+            &target,
+            &sign,
+            FlashArgs {
+                sdk,
+                port,
+                baud,
+                logic_only,
+                monitor,
+            },
+            source,
+        ),
+    }
+}
+
+fn keygen(out: Option<PathBuf>, force: bool) -> Result<()> {
+    let path = out.unwrap_or_else(|| PathBuf::from(project::STATE_DIR).join(project::KEY_FILE));
+    if path.exists() && !force {
+        let key = mf_bundle::load_signing_key(&path)?;
+        println!(
+            "signing key already exists: {} (use --force to replace)",
+            path.display()
+        );
+        println!(
+            "public key: {}",
+            mf_bundle::verifying_key_hex(&key.verifying_key())
+        );
+        return Ok(());
+    }
+    let key = project::write_new_key(&path)?;
+    println!(
+        "wrote {} (+ {})",
+        path.display(),
+        path.with_extension("pub").display()
+    );
+    println!(
+        "public key: {}",
+        mf_bundle::verifying_key_hex(&key.verifying_key())
+    );
+    println!("provision it into the device `fctry` NVS partition as the 32-byte logic verify key");
+    Ok(())
+}
+
+fn check(target: &Target, source: SdkSource) -> Result<CheckOutput> {
+    let start = Instant::now();
+    let opts = CheckOptions {
+        sdk_source: source,
+        out_dir: target.out.clone(),
+        no_write: false,
+    };
+    let out = mf_js::check_device(&target.device, &opts)
+        .with_context(|| format!("checking {}", target.device.display()))?;
+    eprintln!(
+        "checked {} in {:.0?}",
+        target.device.display(),
+        start.elapsed()
+    );
+    Ok(out)
+}
+
+fn cluster_names(ids: &[u32]) -> Vec<String> {
+    ids.iter()
+        .map(|id| match mf_linker::cluster_by_id(*id) {
+            Some(c) => format!("{} ({id:#06x})", c.slug),
+            None => format!("{id:#06x}"),
+        })
+        .collect()
+}
+
+fn print_check(out: &CheckOutput) {
+    let ir = out.ir();
+    println!(
+        "device      {} (board {}, radio {}, bridge {})",
+        ir.name, ir.board, ir.radio, ir.bridge
+    );
+    for ep in &ir.endpoints {
+        println!(
+            "endpoint    #{} {:<28} {:<20} {}",
+            ep.local_id,
+            ep.slug,
+            ep.device_type_name
+                .clone()
+                .unwrap_or_else(|| format!("{:#06x}", ep.device_type_id)),
+            ep.clusters.join(", ")
+        );
+    }
+    for b in &out.config.buses {
+        println!("bus         #{} {}", b.bus_id, b.describe());
+    }
+    for l in &ir.lambdas {
+        println!("lambda      {}", l.describe());
+    }
+    for m in &out.runtime.bundled_modules {
+        println!("module      {m}");
+    }
+    println!("clusters    {}", cluster_names(&out.cluster_ids).join(", "));
+    println!("routes      {}", out.routes.routes.len());
+    println!(
+        "runtime     {} ({} bytes ES5)",
+        out.out_dir.join("runtime.es5.js").display(),
+        out.runtime.es5.len()
+    );
+    println!(
+        "bytecode    {} bytes (mquickjs -m32, JS_BYTECODE_VERSION {:#06x}, stdlib {})",
+        out.bytecode.bytes.len(),
+        out.bytecode.version,
+        hex::encode(MF_STDLIB_FINGERPRINT)
+    );
+}
+
+fn summary_json(out: &CheckOutput) -> serde_json::Value {
+    serde_json::json!({
+        "name": out.ir().name,
+        "board": out.ir().board,
+        "radio": out.ir().radio,
+        "endpoints": out.ir().endpoints.len(),
+        "buses": out.ir().buses.len(),
+        "lambdas": out.ir().lambdas.len(),
+        "routes": out.routes.routes.len(),
+        "deviceModules": out.runtime.bundled_modules,
+        "clusterIds": out.cluster_ids,
+        "clusters": out.cluster_ids.iter().filter_map(|id| mf_linker::cluster_by_id(*id)).map(|c| c.slug).collect::<Vec<_>>(),
+        "runtimeEs5Bytes": out.runtime.es5.len(),
+        "bytecodeBytes": out.bytecode.bytes.len(),
+        "bytecodeVersion": out.bytecode.version,
+        "stdlibFingerprint": hex::encode(MF_STDLIB_FINGERPRINT),
+        "outDir": out.out_dir,
+    })
+}
+
+struct BuildResult {
+    out: CheckOutput,
+    lbc: PathBuf,
+    elf: Option<PathBuf>,
+    sdk: Option<mf_linker::SdkManifest>,
+}
+
+/// `check` + sign `logic.lbc` (no manifest/link).
+fn build_logic(
+    target: &Target,
+    sign: &SignArgs,
+    source: SdkSource,
+) -> Result<(CheckOutput, PathBuf, Vec<u8>)> {
+    let out = check(target, source)?;
+    let project = Project::new(&out.project_dir);
+    let key = project.signing_key(sign.key.as_deref())?;
+    let seq = match sign.seq {
+        Some(s) => s,
+        None => project.next_bundle_seq()?,
+    };
+    let bytes = out
+        .logic_bundle(seq)
+        .encode_signed(&key)
+        .context("packing logic.lbc")?;
+    let lbc = out.out_dir.join("logic.lbc");
+    std::fs::write(&lbc, &bytes).with_context(|| lbc.display().to_string())?;
+    println!(
+        "logic.lbc   {} ({} bytes, {:.1}% of the 64 KiB slot, seq {seq}, key {}…)",
+        lbc.display(),
+        bytes.len(),
+        bytes.len() as f64 * 100.0 / MF_LOGIC_PARTITION_SIZE as f64,
+        &mf_bundle::verifying_key_hex(&key.verifying_key())[..16]
+    );
+    Ok((out, lbc, bytes))
+}
+
+fn chip_for_board(board: &str) -> Result<String> {
+    let chip = board
+        .split('-')
+        .next()
+        .unwrap_or(board)
+        .to_ascii_lowercase();
+    match chip.as_str() {
+        "esp32c6" | "esp32c3" | "esp32c5" | "esp32h2" | "esp32p4" | "esp32c2" | "esp32c61" => {
+            Ok(chip)
+        }
+        "" => Ok("esp32c6".into()),
+        other => bail!(
+            "board `{board}`: chip `{other}` is not a RISC-V ESP32 (v1 supports esp32c6/c3/c5/h2)"
+        ),
+    }
+}
+
+fn build(
+    target: &Target,
+    sign: &SignArgs,
+    sdk: Option<&Path>,
+    no_link: bool,
+    source: SdkSource,
+) -> Result<BuildResult> {
+    let (out, lbc, _) = build_logic(target, sign, source)?;
+    let obj_bytes = mf_linker::emit_device_manifest(out.cluster_ids.iter().copied())?;
+    let obj = out.out_dir.join("device_manifest.o");
+    std::fs::write(&obj, &obj_bytes)?;
+    println!(
+        "manifest    {} ({} bytes, clusters: {})",
+        obj.display(),
+        obj_bytes.len(),
+        cluster_names(&out.cluster_ids).join(", ")
+    );
+    if no_link {
+        return Ok(BuildResult {
+            out,
+            lbc,
+            elf: None,
+            sdk: None,
+        });
+    }
+
+    let chip = chip_for_board(&out.ir().board)?;
+    let radio = if out.ir().radio.is_empty() {
+        "wifi".to_string()
+    } else {
+        out.ir().radio.clone()
+    };
+    let Some(sdk_dir) = mf_linker::resolve_sdk_dir(sdk, &chip, &radio) else {
+        if let Some(explicit) = sdk {
+            bail!(
+                "no {} in {}",
+                mf_linker::SDK_MANIFEST_FILE,
+                explicit.display()
+            );
+        }
+        println!("firmware    skipped (no SDK for {chip}-{radio}; pass --sdk <dir> or install one into ~/.matterforge/sdk)");
+        return Ok(BuildResult {
+            out,
+            lbc,
+            elf: None,
+            sdk: None,
+        });
+    };
+    let manifest = mf_linker::SdkManifest::load(&sdk_dir)?;
+    if manifest.chip != chip {
+        bail!(
+            "SDK {} targets {} but the device board is {}",
+            sdk_dir.display(),
+            manifest.chip,
+            out.ir().board
+        );
+    }
+    let elf = out.out_dir.join("firmware.elf");
+    let report = mf_linker::link_firmware(&sdk_dir, &obj, &elf)?;
+    println!(
+        "firmware    {} ({} bytes, linked in {:.2?})",
+        report.elf.display(),
+        report.elf_size,
+        report.duration
+    );
+    let bin = out.out_dir.join("firmware.bin");
+    match mf_linker::elf_to_bin(&manifest, &elf, &bin, None) {
+        Ok(()) => println!(
+            "image       {} ({} bytes)",
+            bin.display(),
+            std::fs::metadata(&bin)?.len()
+        ),
+        Err(e @ mf_linker::LinkerError::ToolNotFound { .. }) => {
+            println!("image       skipped: {e}")
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(BuildResult {
+        out,
+        lbc,
+        elf: Some(elf),
+        sdk: Some(manifest),
+    })
+}
+
+fn logic_url(host: &str) -> String {
+    let base = if host.starts_with("http://") || host.starts_with("https://") {
+        host.to_string()
+    } else {
+        format!("http://{host}")
+    };
+    format!("{}/api/logic", base.trim_end_matches('/'))
+}
+
+fn push(
+    host: &str,
+    target: &Target,
+    sign: &SignArgs,
+    timeout: u64,
+    source: SdkSource,
+) -> Result<()> {
+    let (_, _, bytes) = build_logic(target, sign, source)?;
+    let url = logic_url(host);
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(timeout)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let start = Instant::now();
+    let mut resp = agent
+        .post(&url)
+        .header("Content-Type", "application/octet-stream")
+        .send(&bytes[..])
+        .with_context(|| format!("POST {url}"))?;
+    let status = resp.status();
+    let body = resp.body_mut().read_to_string().unwrap_or_default();
+    if !status.is_success() {
+        bail!("{url} answered {status}: {}", body.trim());
+    }
+    println!(
+        "pushed      {} bytes to {url} in {:.0?} ({status}) {}",
+        bytes.len(),
+        start.elapsed(),
+        body.trim()
+    );
+    Ok(())
+}
+
+fn info(path: &Path, pubkey: Option<&str>, key: Option<&Path>) -> Result<()> {
+    let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
+    let decoded = decode_bundle(&bytes).with_context(|| format!("decoding {}", path.display()))?;
+    let h = &decoded.header;
+    let b = &decoded.bundle;
+    println!("file          {} ({} bytes)", path.display(), bytes.len());
+    println!(
+        "magic         MTLG, header_len {MF_LOGIC_HEADER_LEN}, abi_version {:#010x}",
+        h.abi_version
+    );
+    println!("bundle_seq    {}", h.bundle_seq);
+    println!(
+        "flags         {:#06x} (bridge {})",
+        h.flags,
+        b.bridge_enabled()
+    );
+    let compat = check_compat(h, &b.bytecode);
+    println!(
+        "fingerprint   {} ({})",
+        hex::encode(h.stdlib_fingerprint),
+        match &compat {
+            Err(BundleError::FingerprintMismatch { expected, .. }) =>
+                format!("MISMATCH, toolchain expects {expected}"),
+            _ => "matches toolchain".into(),
+        }
+    );
+    println!("bc_version    {:#06x}", h.mquickjs_bc_version);
+    println!("topology      {}", hex::encode(h.topology_hash));
+    println!(
+        "config        @{} {} bytes: {} endpoints, {} buses",
+        h.config_offset,
+        h.config_len,
+        b.config.endpoints.len(),
+        b.config.buses.len()
+    );
+    for ep in &b.config.endpoints {
+        println!(
+            "  endpoint    #{} {} \"{}\" type {:#06x} clusters [{}]",
+            ep.local_id,
+            ep.slug,
+            ep.name,
+            ep.device_type_id,
+            cluster_names(&ep.cluster_ids).join(", ")
+        );
+    }
+    for bus in &b.config.buses {
+        println!("  bus         #{} {}", bus.bus_id, bus.describe());
+    }
+    println!(
+        "routes        @{} {} bytes: {} routes",
+        h.routes_offset,
+        h.routes_len,
+        b.routes.routes.len()
+    );
+    for r in &b.routes.routes {
+        println!(
+            "  route       {} source {} -> handler {} (param {})",
+            r.source_kind.as_str(),
+            r.source_id,
+            r.handler_id,
+            r.param
+        );
+    }
+    println!(
+        "bytecode      @{} {} bytes (magic {:#06x})",
+        h.bytecode_offset,
+        h.bytecode_len,
+        b.bytecode
+            .get(..2)
+            .map(|m| u16::from_le_bytes([m[0], m[1]]))
+            .unwrap_or(0)
+    );
+
+    let vk = match (pubkey, key) {
+        (Some(hexkey), _) => Some(mf_bundle::parse_verifying_key(hexkey)?),
+        (None, Some(k)) => Some(mf_bundle::load_signing_key(k)?.verifying_key()),
+        (None, None) => Project::discover_key_near(path).map(|k| k.verifying_key()),
+    };
+    match vk {
+        Some(vk) => match verify_bundle(&bytes, &vk) {
+            Ok(()) => println!(
+                "signature     VALID (Ed25519, key {})",
+                mf_bundle::verifying_key_hex(&vk)
+            ),
+            Err(e) => {
+                println!("signature     INVALID ({e})");
+                bail!("signature verification failed");
+            }
+        },
+        None => println!("signature     not verified (pass --pubkey <hex> or --key <file>)"),
+    }
+    compat.context("bundle is not compatible with this toolchain")?;
+    Ok(())
+}
+
+fn flash(target: &Target, sign: &SignArgs, args: FlashArgs, source: SdkSource) -> Result<()> {
+    let opts = mf_linker::FlashOptions {
+        port: args.port,
+        baud: args.baud,
+        monitor: args.monitor,
+        espflash: None,
+    };
+    if args.logic_only {
+        let (out, lbc, _) = build_logic(target, sign, source)?;
+        let chip = chip_for_board(&out.ir().board)?;
+        let mut manifest: mf_linker::SdkManifest =
+            serde_json::from_str("{}").expect("SdkManifest defaults");
+        manifest.chip = chip;
+        mf_linker::flash_logic(&manifest, &lbc, mf_linker::LOGIC_A_OFFSET, &opts)?;
+        println!(
+            "flashed     {} -> logic_a @ {:#x}",
+            lbc.display(),
+            mf_linker::LOGIC_A_OFFSET
+        );
+        return Ok(());
+    }
+    let res = build(target, sign, args.sdk.as_deref(), false, source)?;
+    let (Some(elf), Some(manifest)) = (res.elf, res.sdk) else {
+        bail!("flashing firmware needs a prebuilt SDK (--sdk <dir>); use --logic-only to only update logic.lbc");
+    };
+    mf_linker::flash_device(&manifest, &elf, Some(&res.lbc), &opts)?;
+    println!(
+        "flashed     {} + {} ({})",
+        elf.display(),
+        res.lbc.display(),
+        res.out.ir().name
+    );
+    Ok(())
+}

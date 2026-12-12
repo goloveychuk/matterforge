@@ -1,0 +1,284 @@
+//! Prebuilt `chip × radio` SDK (`sdk-manifest.json` + stripped `.a` archives + `link.rsp` + GNU `ld`).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{run_tool, which, LinkerError};
+
+pub const SDK_MANIFEST_FILE: &str = "sdk-manifest.json";
+/// Optional token in `link.rsp` marking where `device_manifest.o` goes. Without it, the
+/// object is placed first so its `wrap_*` references are resolved from the archives that follow.
+pub const MANIFEST_OBJ_PLACEHOLDER: &str = "@DEVICE_MANIFEST_O@";
+const DEFAULT_LD: &str = "riscv32-esp-elf-ld";
+
+fn default_schema() -> u32 {
+    1
+}
+fn default_chip() -> String {
+    "esp32c6".into()
+}
+fn default_radio() -> String {
+    "wifi".into()
+}
+fn default_link_rsp() -> String {
+    "link.rsp".into()
+}
+fn default_pt_offset() -> u32 {
+    0x8000
+}
+fn default_app_offset() -> u32 {
+    0x20000
+}
+fn default_flash_size() -> String {
+    "4mb".into()
+}
+
+/// Flash images and offsets shipped with the SDK.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlashLayout {
+    #[serde(default, alias = "bootloader_bin")]
+    pub bootloader: Option<String>,
+    #[serde(default, alias = "bootloader_offset")]
+    pub bootloader_offset: u32,
+    #[serde(default, alias = "partition_table")]
+    pub partition_table: Option<String>,
+    #[serde(default = "default_pt_offset", alias = "partition_table_offset")]
+    pub partition_table_offset: u32,
+    #[serde(default = "default_app_offset", alias = "app_offset")]
+    pub app_offset: u32,
+    #[serde(default = "default_flash_size", alias = "flash_size")]
+    pub flash_size: String,
+    #[serde(default, alias = "flash_mode")]
+    pub flash_mode: Option<String>,
+    #[serde(default, alias = "flash_freq")]
+    pub flash_freq: Option<String>,
+}
+
+impl Default for FlashLayout {
+    fn default() -> Self {
+        Self {
+            bootloader: None,
+            bootloader_offset: 0,
+            partition_table: None,
+            partition_table_offset: default_pt_offset(),
+            app_offset: default_app_offset(),
+            flash_size: default_flash_size(),
+            flash_mode: None,
+            flash_freq: None,
+        }
+    }
+}
+
+/// `sdk-manifest.json` (accepts camelCase or snake_case keys).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SdkManifest {
+    #[serde(default = "default_schema", alias = "schema_version")]
+    pub schema_version: u32,
+    #[serde(default = "default_chip")]
+    pub chip: String,
+    #[serde(default = "default_radio")]
+    pub radio: String,
+    #[serde(default, alias = "idf_version")]
+    pub idf_version: Option<String>,
+    #[serde(default, alias = "esp_matter_version")]
+    pub esp_matter_version: Option<String>,
+    #[serde(default, alias = "mquickjs_commit")]
+    pub mquickjs_commit: Option<String>,
+    /// Hex `MF_STDLIB_FINGERPRINT` the firmware archives were built with.
+    #[serde(default, alias = "stdlib_fingerprint")]
+    pub stdlib_fingerprint: Option<String>,
+    #[serde(default, alias = "mquickjs_bc_version")]
+    pub mquickjs_bc_version: Option<u16>,
+    /// GNU `ld`, relative to the SDK root (falls back to `riscv32-esp-elf-ld` on `PATH`).
+    #[serde(default)]
+    pub ld: Option<String>,
+    #[serde(default = "default_link_rsp", alias = "link_rsp")]
+    pub link_rsp: String,
+    #[serde(default)]
+    pub flash: FlashLayout,
+    /// Directory the manifest was loaded from.
+    #[serde(skip)]
+    pub root: PathBuf,
+}
+
+impl SdkManifest {
+    pub fn load(sdk_dir: &Path) -> Result<Self, LinkerError> {
+        let path = sdk_dir.join(SDK_MANIFEST_FILE);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| LinkerError::Sdk(format!("cannot read {}: {e}", path.display())))?;
+        let mut m: SdkManifest = serde_json::from_str(&text)
+            .map_err(|e| LinkerError::Sdk(format!("{}: {e}", path.display())))?;
+        m.root = sdk_dir.to_path_buf();
+        Ok(m)
+    }
+
+    /// Reject SDKs whose firmware was built against a different mquickjs stdlib.
+    pub fn validate(&self) -> Result<(), LinkerError> {
+        if self.schema_version != 1 {
+            return Err(LinkerError::Sdk(format!(
+                "unsupported sdk-manifest schemaVersion {}",
+                self.schema_version
+            )));
+        }
+        if let Some(fp) = &self.stdlib_fingerprint {
+            let expected = hex_lower(&mf_bundle::MF_STDLIB_FINGERPRINT);
+            if !fp.trim().eq_ignore_ascii_case(&expected) {
+                return Err(LinkerError::Sdk(format!(
+                    "SDK stdlib fingerprint {fp} does not match this matterforge ({expected}); \
+                     install the SDK release matching your CLI"
+                )));
+            }
+        }
+        if let Some(v) = self.mquickjs_bc_version {
+            if v != mf_bundle::JS_BYTECODE_VERSION_32 {
+                return Err(LinkerError::Sdk(format!(
+                    "SDK mquickjs bytecode version {v:#06x} != {:#06x}",
+                    mf_bundle::JS_BYTECODE_VERSION_32
+                )));
+            }
+        }
+        if !self.link_rsp_path().is_file() {
+            return Err(LinkerError::Sdk(format!(
+                "missing {}",
+                self.link_rsp_path().display()
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn link_rsp_path(&self) -> PathBuf {
+        self.root.join(&self.link_rsp)
+    }
+
+    /// The bundled `ld` if present, else `riscv32-esp-elf-ld` from `PATH`.
+    pub fn ld_path(&self) -> Result<PathBuf, LinkerError> {
+        if let Some(ld) = &self.ld {
+            let p = self.root.join(ld);
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+        which(DEFAULT_LD).ok_or_else(|| LinkerError::ToolNotFound {
+            tool: DEFAULT_LD.into(),
+            hint: format!(
+                "the SDK at {} ships no `ld` and none is on PATH (re-download the SDK or install the ESP RISC-V toolchain)",
+                self.root.display()
+            ),
+        })
+    }
+
+    pub fn file(&self, rel: &Option<String>) -> Option<PathBuf> {
+        rel.as_ref()
+            .map(|r| self.root.join(r))
+            .filter(|p| p.is_file())
+    }
+}
+
+fn hex_lower(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// `$MATTERFORGE_HOME/sdk` or `~/.matterforge/sdk`.
+pub fn default_sdk_cache_dir() -> Option<PathBuf> {
+    if let Some(h) = std::env::var_os("MATTERFORGE_HOME") {
+        return Some(PathBuf::from(h).join("sdk"));
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".matterforge").join("sdk"))
+}
+
+/// Resolve the SDK to link against: explicit `--sdk`, `$MATTERFORGE_SDK`, then the cache
+/// (`<cache>/<chip>-<radio>`). Returns `None` if nothing with a `sdk-manifest.json` exists.
+pub fn resolve_sdk_dir(explicit: Option<&Path>, chip: &str, radio: &str) -> Option<PathBuf> {
+    let candidates = [
+        explicit.map(Path::to_path_buf),
+        std::env::var_os("MATTERFORGE_SDK").map(PathBuf::from),
+        default_sdk_cache_dir().map(|d| d.join(format!("{chip}-{radio}"))),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|d| d.join(SDK_MANIFEST_FILE).is_file())
+}
+
+#[derive(Debug, Clone)]
+pub struct LinkReport {
+    pub elf: PathBuf,
+    pub elf_size: u64,
+    pub duration: Duration,
+    pub command: String,
+}
+
+fn rsp_quote(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+@:=,".contains(c))
+    {
+        s.into_owned()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+fn absolute(p: &Path) -> Result<PathBuf, LinkerError> {
+    Ok(if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(p)
+    })
+}
+
+/// Link `firmware.elf` = prebuilt SDK archives + `device_manifest.o` via `ld @link.rsp`
+/// (run from the SDK root, so `link.rsp` may use SDK-relative paths).
+pub fn link_firmware(
+    sdk_dir: &Path,
+    manifest_obj: &Path,
+    out_elf: &Path,
+) -> Result<LinkReport, LinkerError> {
+    let sdk = SdkManifest::load(sdk_dir)?;
+    sdk.validate()?;
+    let ld = sdk.ld_path()?;
+    let manifest_obj = absolute(manifest_obj)?;
+    let out_elf = absolute(out_elf)?;
+    if let Some(parent) = out_elf.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let rsp = std::fs::read_to_string(sdk.link_rsp_path())?;
+    let mut cmd = Command::new(&ld);
+    cmd.current_dir(&sdk.root);
+    if rsp.contains(MANIFEST_OBJ_PLACEHOLDER) {
+        let resolved = out_elf.with_extension("link.rsp");
+        std::fs::write(
+            &resolved,
+            rsp.replace(MANIFEST_OBJ_PLACEHOLDER, &rsp_quote(&manifest_obj)),
+        )?;
+        cmd.arg(format!("@{}", resolved.display()));
+    } else {
+        cmd.arg(&manifest_obj)
+            .arg(format!("@{}", sdk.link_rsp_path().display()));
+    }
+    cmd.arg("-o").arg(&out_elf);
+
+    let start = Instant::now();
+    let command = format!("{cmd:?}");
+    run_tool(&mut cmd)?;
+    let elf_size = std::fs::metadata(&out_elf)
+        .map_err(|e| {
+            LinkerError::Sdk(format!(
+                "ld reported success but {} is missing: {e}",
+                out_elf.display()
+            ))
+        })?
+        .len();
+    Ok(LinkReport {
+        elf: out_elf,
+        elf_size,
+        duration: start.elapsed(),
+        command,
+    })
+}

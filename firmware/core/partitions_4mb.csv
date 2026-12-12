@@ -1,0 +1,10 @@
+# MatterForge v1 4 MB dual-OTA layout (DESIGN.md §3). Partition table itself lives at 0x8000.
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0xD000,
+otadata,  data, ota,     0x16000,  0x2000,
+fctry,    data, nvs,     0x18000,  0x6000,
+phy_init, data, phy,     0x1E000,  0x2000,
+ota_0,    app,  ota_0,   0x20000,  0x1E0000,
+ota_1,    app,  ota_1,   0x200000, 0x1E0000,
+logic_a,  data, 0x41,    0x3E0000, 0x10000,
+logic_b,  data, 0x41,    0x3F0000, 0x10000,

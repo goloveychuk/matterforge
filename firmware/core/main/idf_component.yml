@@ -1,0 +1,4 @@
+dependencies:
+  idf: "==5.5.3"
+  espressif/esp_matter:
+    version: "==1.6.1"

@@ -5,5 +5,10 @@ firmware/*/sdkconfig
 firmware/*/sdkconfig.old
 firmware/*/out/
 firmware/bench/components/mquickjs/.gen-build/
+# Rust / Node / MatterForge build artifacts
+target/
+node_modules/
+.matterforge/
+dist/
 .scratch/
 .DS_Store
