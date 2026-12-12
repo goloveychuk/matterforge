@@ -1,0 +1,9 @@
+# MatterForge Core: diagnostic variant (<sdk>-debug, applied LAST). Same firmware with the log levels the tuned
+# fragments strip, for hardware bring-up of commissioning, Thread attach and SRP: CHIP progress, ESP-IDF info,
+# OpenThread notes. Costs flash (log strings), so it is never the default SDK.
+# CONFIG_CHIP_LOG_DEFAULT_LEVEL_ERROR is not set
+CONFIG_CHIP_LOG_DEFAULT_LEVEL_PROGRESS=y
+# CONFIG_LOG_DEFAULT_LEVEL_WARN is not set
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+# CONFIG_OPENTHREAD_LOG_LEVEL_CRIT is not set
+CONFIG_OPENTHREAD_LOG_LEVEL_NOTE=y

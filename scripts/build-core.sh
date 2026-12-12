@@ -8,6 +8,7 @@
 #   esp32c6-wifi        Wi-Fi station          (bench wifi + tuned + wifi_tuned levers; HTTP POST /api/ota + Matter OTA)
 #   esp32c6-thread      Thread FTD             (bench tuned + thread_tuned levers; Matter OTA only)
 #   esp32c6-thread-mtd  Thread MTD (end device) (thread + levers/X_ot_mtd; Matter OTA only)
+#   <sdk>-debug         same SDK + sdkconfig.defaults.debug (CHIP progress / IDF info / OpenThread note logs)
 #
 # The sdkconfig is regenerated on every run from:
 #   firmware/core/sdkconfig.defaults -> proven bench fragments -> firmware/core/sdkconfig.defaults.core
@@ -67,6 +68,10 @@ defaults_for() {
             echo "sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;sdkconfig.defaults.core;sdkconfig.defaults.thread" ;;
         esp32c6-thread-mtd)
             echo "sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;$bench/levers/X_ot_mtd.defaults;sdkconfig.defaults.core;sdkconfig.defaults.thread" ;;
+        *-debug)
+            local base
+            base="$(defaults_for "${1%-debug}")" || return 1
+            echo "$base;sdkconfig.defaults.debug" ;;
         *) return 1 ;;
     esac
 }

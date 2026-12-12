@@ -32,7 +32,7 @@ main() {
     IMAGE=espressif/idf:v5.5.3
     local sdk radio chip dist
     sdk="${1:?usage: package-sdk.sh <esp32c6-wifi|esp32c6-thread|esp32c6-thread-mtd>}"
-    case "$sdk" in
+    case "${sdk%-debug}" in
         esp32c6-wifi) radio=wifi ;;
         esp32c6-thread) radio=thread ;;
         esp32c6-thread-mtd) radio=thread-mtd ;;
