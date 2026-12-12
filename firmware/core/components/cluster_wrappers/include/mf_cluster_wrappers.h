@@ -8,6 +8,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -32,7 +33,35 @@ void *wrap_door_lock(void *endpoint, void *config);
 void *wrap_elec_power(void *endpoint, void *config);
 void *wrap_switch(void *endpoint, void *config);
 
+/* ---- Canonical starter-cluster bit order (DESIGN.md §2.1 table order) ----
+ * Bit i of a cluster mask (mf_core_linked_cluster_mask(), mf_ota_header_t.fw_cluster_mask) = i-th row. */
+#define MF_CANONICAL_CLUSTER_COUNT 12u
+
+static inline int mf_cluster_canonical_bit(uint32_t cluster_id)
+{
+    switch (cluster_id) {
+    case 0x0402: return 0;  /* temperature_measurement */
+    case 0x0405: return 1;  /* relative_humidity_measurement */
+    case 0x0406: return 2;  /* occupancy_sensing */
+    case 0x0006: return 3;  /* on_off */
+    case 0x0008: return 4;  /* level_control */
+    case 0x0300: return 5;  /* color_control */
+    case 0x0102: return 6;  /* window_covering */
+    case 0x0202: return 7;  /* fan_control */
+    case 0x0201: return 8;  /* thermostat */
+    case 0x0101: return 9;  /* door_lock */
+    case 0x0090: return 10; /* electrical_power_measurement */
+    case 0x003B: return 11; /* switch_cluster */
+    default: return -1;
+    }
+}
+
 /* ---- core_dispatch.cpp ---- */
+
+/* True when `cluster_id` has a linked wrap_* in this firmware's device_manifest.o. */
+bool mf_core_has_cluster(uint32_t cluster_id);
+/* Bitmask (canonical bit order above) of the starter clusters linked into this firmware. */
+uint32_t mf_core_linked_cluster_mask(void);
 
 uint32_t mf_core_cluster_count(void);
 const mf_cluster_reg_t *mf_core_cluster_at(uint32_t index);

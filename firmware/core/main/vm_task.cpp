@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
+#include "mf_cluster_wrappers.h"
 #include "mf_core.h"
 #include "mf_hal.h"
 
@@ -41,6 +42,20 @@ static esp_err_t start_bundle(int slot, const mf_logic_view_t *view, char *msg, 
         snprintf(msg, msg_len, "config: %s", err);
         return ESP_ERR_INVALID_ARG;
     }
+    /* Hard cluster check: never bring up a bundle whose endpoints need a cluster this firmware did not link */
+    for (uint16_t i = 0; i < cfg.endpoint_count; i++) {
+        const mf_endpoint_cfg_t *e = &cfg.endpoints[i];
+        for (uint8_t c = 0; c < e->cluster_count; c++) {
+            uint32_t id = mf_rd32(e->cluster_ids + 4 * c);
+            if (!mf_core_has_cluster(id)) {
+                snprintf(msg, msg_len,
+                         "config: endpoint '%.*s' needs cluster 0x%04lx, which is not linked into this firmware "
+                         "(send an MFOT with a relinked firmware)",
+                         e->slug_len, e->slug, (unsigned long)id);
+                return ESP_ERR_NOT_SUPPORTED;
+            }
+        }
+    }
     if (mf_hal_configure(cfg.buses, cfg.buses_len, cfg.bus_count) < 0) {
         snprintf(msg, msg_len, "config: malformed bus table");
         return ESP_ERR_INVALID_ARG;
@@ -70,11 +85,13 @@ static void boot_load(void)
         mf_logic_view_t view;
         const char *err = NULL;
         if (mf_logic_select_boot(&slot, &view, &err) != ESP_OK) {
-            ESP_LOGW(TAG, "no runnable logic bundle (%s): Core idles until POST /api/logic", err ? err : "?");
+            ESP_LOGW(TAG, "no runnable logic bundle (%s): Core idles until a Matter OTA / POST /api/ota",
+                     err ? err : "?");
             return;
         }
         if (start_bundle(slot, &view, msg, sizeof(msg)) == ESP_OK) return;
         ESP_LOGE(TAG, "slot %d failed to start: %s", slot, msg);
+        ota_rollback_on_logic_failure(slot, msg); /* firmware on trial: both layers roll back (no return) */
         mf_logic_set_state(slot, MF_SLOT_INVALID);
         mf_logic_unmap(slot);
     }
@@ -111,6 +128,7 @@ static void watchdog_rollback(void)
 {
     int bad = s_slot, other = 1 - bad;
     ESP_LOGE(TAG, "rollback: slot %d tripped the %d ms watchdog %d times", bad, MF_VM_SLICE_MS, MAX_WATCHDOG_TRIPS);
+    ota_rollback_on_logic_failure(bad, "watchdog"); /* firmware on trial: both layers roll back (no return) */
     mf_logic_view_t old_view = s_view;
     stop_bundle();
     s_slot = MF_LOGIC_SLOT_NONE;
@@ -119,7 +137,8 @@ static void watchdog_rollback(void)
     mf_logic_view_t view;
     const char *err;
     char msg[96];
-    if (mf_logic_slot_meta(other).state == MF_SLOT_VALID && mf_logic_map(other, &view, &err) == ESP_OK) {
+    if (mf_logic_slot_meta(other).state == MF_SLOT_VALID && mf_logic_slot_bootable(other) &&
+        mf_logic_map(other, &view, &err) == ESP_OK) {
         if (memcmp(view.hdr->topology_hash, old_view.hdr->topology_hash, 16) != 0) {
             mf_logic_set_active(other);
             ESP_LOGW(TAG, "previous bundle has another topology: restarting");

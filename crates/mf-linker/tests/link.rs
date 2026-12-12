@@ -1,5 +1,6 @@
 //! End-to-end `link_firmware` tests against a synthetic SDK whose `ld` is the `rust-lld`
 //! shipped with the Rust toolchain (GNU flavor, RISC-V capable). Skipped if `rust-lld` is absent.
+#![cfg(feature = "native")]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -213,4 +214,94 @@ fn elf_to_bin_and_flash_invoke_espflash_cli() {
         lines[2]
     );
     assert!(lines[2].ends_with("logic.lbc"));
+}
+
+/// Link the all-12 manifest into a C6-addressed ELF with `rust-lld` (no SDK involved).
+fn linked_elf(name: &str) -> Option<Vec<u8>> {
+    let lld = rust_lld()?;
+    let dir = scratch(name);
+    let obj = dir.join("device_manifest.o");
+    std::fs::write(
+        &obj,
+        emit_device_manifest(CLUSTERS.iter().map(|c| c.id)).unwrap(),
+    )
+    .unwrap();
+    let elf = dir.join("firmware.elf");
+    let mut cmd = Command::new(lld);
+    cmd.args([
+        "-flavor",
+        "gnu",
+        "-m",
+        "elf32lriscv",
+        "-e",
+        "0",
+        "-u",
+        "g_device_clusters",
+    ])
+    .arg("--section-start=.rodata=0x42800020");
+    for (i, c) in CLUSTERS.iter().enumerate() {
+        cmd.arg(format!(
+            "--defsym={}={:#x}",
+            c.symbol,
+            0x4200_1000 + i * 0x10
+        ));
+    }
+    let out = cmd.arg(&obj).arg("-o").arg(&elf).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some(std::fs::read(elf).unwrap())
+}
+
+#[test]
+fn esp32c6_flash_frequency_header_byte_matches_esp_idf() {
+    let Some(elf) = linked_elf("c6-freq") else {
+        eprintln!("rust-lld not found; skipping");
+        return;
+    };
+    // Header byte 3 = (size << 4) | freq. esptool.py / IDF encode C6 `80m` and `40m` as 0x0.
+    for (freq, byte3) in [
+        (None, 0x20),
+        (Some("40m"), 0x20),
+        (Some("80m"), 0x20),
+        (Some("20m"), 0x22),
+    ] {
+        let bin = elf_to_esp_bin(&elf, "esp32c6", "4mb", Some("dio"), freq).unwrap();
+        assert_eq!(bin[0], 0xE9);
+        assert_eq!(bin[2], 2, "DIO");
+        assert_eq!(bin[3], byte3, "esp32c6 {freq:?}");
+        assert_eq!(u16::from_le_bytes([bin[12], bin[13]]), 0x000D, "chip id");
+    }
+    let bin = elf_to_esp_bin(&elf, "esp32c6", "8mb", None, Some("80MHz")).unwrap();
+    assert_eq!(bin[3], 0x30);
+    // Other chips keep espflash's (= esptool's) 80 MHz encoding.
+    let bin = elf_to_esp_bin(&elf, "esp32c3", "4mb", None, Some("80m")).unwrap();
+    assert_eq!(bin[3], 0x2f);
+    assert!(elf_to_esp_bin(&elf, "esp32c6", "3mb", None, None).is_err());
+    assert!(elf_to_esp_bin(&elf, "esp9000", "4mb", None, None).is_err());
+}
+
+#[test]
+fn pure_image_matches_sdk_elf_to_bin() {
+    let Some(elf) = linked_elf("pure-vs-sdk") else {
+        eprintln!("rust-lld not found; skipping");
+        return;
+    };
+    let dir = scratch("pure-vs-sdk-sdk");
+    std::fs::write(
+        dir.join(SDK_MANIFEST_FILE),
+        r#"{ "chip": "esp32c6", "flash": { "flashSize": "4mb", "flashMode": "dio", "flashFreq": "80m" } }"#,
+    )
+    .unwrap();
+    let sdk = SdkManifest::load(&dir).unwrap();
+    let elf_path = dir.join("firmware.elf");
+    std::fs::write(&elf_path, &elf).unwrap();
+    let bin = dir.join("firmware.bin");
+    elf_to_bin(&sdk, &elf_path, &bin, None).unwrap();
+    assert_eq!(
+        std::fs::read(&bin).unwrap(),
+        elf_to_esp_bin(&elf, "esp32c6", "4mb", Some("dio"), Some("80m")).unwrap()
+    );
 }

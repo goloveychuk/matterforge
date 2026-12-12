@@ -383,3 +383,64 @@ export default defineDevice({ name: `model-${Matter.revision}-${Matter.bytes}-${
     );
     assert_eq!(out.bytecode.magic(), JS_BYTECODE_MAGIC);
 }
+
+#[test]
+fn in_memory_modules_reproduce_the_native_runtime_byte_for_byte() {
+    let out = check_device(
+        &fixture("living-room"),
+        &CheckOptions {
+            no_write: true,
+            ..opts("living-room-memory")
+        },
+    )
+    .unwrap();
+    // What the browser sees: the IR as JSON plus the project files as a path -> source map.
+    let ir: mf_js::DeviceBuildIR =
+        serde_json::from_str(&serde_json::to_string(out.ir()).unwrap()).unwrap();
+    let mut files = serde_json::Map::new();
+    for entry in std::fs::read_dir(&out.project_dir).unwrap() {
+        let path = entry.unwrap().path();
+        files.insert(
+            path.to_string_lossy().into_owned(),
+            std::fs::read_to_string(&path).unwrap().into(),
+        );
+    }
+    let modules = mf_js::MemoryModules::from_json(&serde_json::Value::Object(files).to_string())
+        .unwrap()
+        .with_root(&out.project_dir);
+    let rt = mf_js::generate_runtime(&ir, &modules).unwrap();
+    assert_eq!(rt.es5, out.runtime.es5);
+    assert_eq!(rt.source, out.runtime.source);
+    assert_eq!(rt.synthetic_routes, out.runtime.synthetic_routes);
+    assert_eq!(rt.bundled_modules, out.runtime.bundled_modules);
+
+    // A missing project file is reported, not silently replaced.
+    let empty = mf_js::MemoryModules::new().with_root(&out.project_dir);
+    assert!(mf_js::generate_runtime(&ir, &empty).is_err());
+}
+
+#[test]
+fn logic_bundle_for_ir_matches_check_output() {
+    let out = check_device(
+        &fixture("living-room"),
+        &CheckOptions {
+            no_write: true,
+            ..opts("living-room-ir-bundle")
+        },
+    )
+    .unwrap();
+    let from_ir = mf_js::logic_bundle_for_ir(
+        out.ir(),
+        out.bytecode.bytes.clone(),
+        11,
+        out.bytecode.version,
+    )
+    .unwrap();
+    assert_eq!(from_ir, out.logic_bundle(11));
+    let routes: Vec<_> = mf_js::output_bindings(out.ir())
+        .unwrap()
+        .into_iter()
+        .map(|b| b.route)
+        .collect();
+    assert_eq!(routes, out.runtime.synthetic_routes);
+}

@@ -5,12 +5,13 @@
 #   scripts/build-core.sh --shell [sdk]                 (interactive shell with the same mounts/env)
 #
 # <sdk> = <chip>-<radio>:
-#   esp32c6-wifi        Wi-Fi station          (bench wifi + tuned + wifi_tuned levers)
-#   esp32c6-thread      Thread FTD             (bench tuned + thread_tuned levers)
-#   esp32c6-thread-mtd  Thread MTD (end device) (thread + levers/X_ot_mtd)
+#   esp32c6-wifi        Wi-Fi station          (bench wifi + tuned + wifi_tuned levers; HTTP POST /api/ota + Matter OTA)
+#   esp32c6-thread      Thread FTD             (bench tuned + thread_tuned levers; Matter OTA only)
+#   esp32c6-thread-mtd  Thread MTD (end device) (thread + levers/X_ot_mtd; Matter OTA only)
 #
 # The sdkconfig is regenerated on every run from:
 #   firmware/core/sdkconfig.defaults -> proven bench fragments -> firmware/core/sdkconfig.defaults.core
+#   (-> firmware/core/sdkconfig.defaults.thread for the Thread SKUs: CONFIG_MF_LOGIC_HTTP_ENABLE=n)
 #
 # Env:
 #   JOBS=<n>          ninja parallelism (default: all container CPUs)
@@ -63,9 +64,9 @@ defaults_for() {
         esp32c6-wifi)
             echo "sdkconfig.defaults;$bench/sdkconfig.defaults.wifi;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.wifi_tuned;sdkconfig.defaults.core" ;;
         esp32c6-thread)
-            echo "sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;sdkconfig.defaults.core" ;;
+            echo "sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;sdkconfig.defaults.core;sdkconfig.defaults.thread" ;;
         esp32c6-thread-mtd)
-            echo "sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;$bench/levers/X_ot_mtd.defaults;sdkconfig.defaults.core" ;;
+            echo "sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;$bench/levers/X_ot_mtd.defaults;sdkconfig.defaults.core;sdkconfig.defaults.thread" ;;
         *) return 1 ;;
     esac
 }

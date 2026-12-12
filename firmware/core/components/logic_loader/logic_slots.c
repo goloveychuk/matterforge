@@ -1,9 +1,11 @@
-/* logic_a / logic_b slot management: verify key, NVS slot metadata, boot selection with rollback, upload. */
+/* logic_a / logic_b slot management: verify key, NVS slot metadata (incl. firmware binding), boot selection with
+ * rollback, upload. */
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -53,6 +55,8 @@ static esp_err_t meta_store(int slot)
     nvs_set_u64(h, key, s_meta[slot].bundle_seq);
     meta_key(key, sizeof(key), "att", slot);
     nvs_set_u8(h, key, s_meta[slot].boot_attempts);
+    meta_key(key, sizeof(key), "bo", slot);
+    nvs_set_u8(h, key, s_meta[slot].bound_ota);
     nvs_set_i8(h, "active", (int8_t)s_active);
     nvs_set_u64(h, "max_seq", s_max_seq);
     err = nvs_commit(h);
@@ -66,7 +70,7 @@ static void meta_load(void)
     char key[12];
     if (nvs_open(META_NS, NVS_READONLY, &h) != ESP_OK) return;
     for (int i = 0; i < MF_LOGIC_SLOT_COUNT; i++) {
-        uint8_t st = MF_SLOT_EMPTY, att = 0;
+        uint8_t st = MF_SLOT_EMPTY, att = 0, bound = MF_LOGIC_BOUND_ANY;
         uint64_t seq = 0;
         meta_key(key, sizeof(key), "st", i);
         nvs_get_u8(h, key, &st);
@@ -74,7 +78,10 @@ static void meta_load(void)
         nvs_get_u64(h, key, &seq);
         meta_key(key, sizeof(key), "att", i);
         nvs_get_u8(h, key, &att);
-        s_meta[i] = (mf_slot_meta_t){.state = (mf_slot_state_t)st, .bundle_seq = seq, .boot_attempts = att};
+        meta_key(key, sizeof(key), "bo", i);
+        nvs_get_u8(h, key, &bound);
+        s_meta[i] = (mf_slot_meta_t){
+            .state = (mf_slot_state_t)st, .bundle_seq = seq, .boot_attempts = att, .bound_ota = bound};
     }
     int8_t active = MF_LOGIC_SLOT_NONE;
     nvs_get_i8(h, "active", &active);
@@ -149,6 +156,11 @@ bool mf_logic_using_dev_key(void)
     return s_dev_key;
 }
 
+const uint8_t *mf_logic_pubkey(void)
+{
+    return s_pubkey;
+}
+
 const char *mf_logic_state_name(mf_slot_state_t state)
 {
     switch (state) {
@@ -201,6 +213,54 @@ static bool peek_seq(int slot, uint64_t *seq)
     return true;
 }
 
+uint8_t mf_logic_running_ota(void)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (!running) return MF_LOGIC_BOUND_ANY;
+    switch (running->subtype) {
+    case ESP_PARTITION_SUBTYPE_APP_OTA_0: return MF_LOGIC_BOUND_OTA_0;
+    case ESP_PARTITION_SUBTYPE_APP_OTA_1: return MF_LOGIC_BOUND_OTA_1;
+    default: return MF_LOGIC_BOUND_ANY;
+    }
+}
+
+static bool bootable_locked(int slot, uint8_t running)
+{
+    uint8_t b = s_meta[slot].bound_ota;
+    return b == MF_LOGIC_BOUND_ANY || b == running;
+}
+
+bool mf_logic_slot_bootable(int slot)
+{
+    if (slot < 0 || slot >= MF_LOGIC_SLOT_COUNT) return false;
+    return bootable_locked(slot, mf_logic_running_ota());
+}
+
+bool mf_logic_slots_blank(void)
+{
+    uint64_t seq;
+    if (!s_ready) return true;
+    for (int i = 0; i < MF_LOGIC_SLOT_COUNT; i++) {
+        if (peek_seq(i, &seq)) return false;
+    }
+    return true;
+}
+
+uint64_t mf_logic_max_seq(void)
+{
+    return s_max_seq;
+}
+
+size_t mf_logic_slot_size(void)
+{
+    return s_ready ? s_part[0]->size : 0;
+}
+
+const uint8_t *mf_logic_mapped_image(int slot)
+{
+    return (slot >= 0 && slot < MF_LOGIC_SLOT_COUNT) ? s_map_ptr[slot] : NULL;
+}
+
 static bool reset_was_crash(void)
 {
     switch (esp_reset_reason()) {
@@ -229,13 +289,20 @@ esp_err_t mf_logic_select_boot(int *slot, mf_logic_view_t *out, const char **err
 
     uint64_t seq[MF_LOGIC_SLOT_COUNT] = {0};
     bool present[MF_LOGIC_SLOT_COUNT];
+    uint8_t running = mf_logic_running_ota();
     for (int i = 0; i < MF_LOGIC_SLOT_COUNT; i++) {
         present[i] = peek_seq(i, &seq[i]);
         if (!present[i]) continue;
         /* A bundle flashed over serial (no NVS meta, or a different seq) starts its life as PendingVerify */
         if (s_meta[i].state == MF_SLOT_EMPTY || s_meta[i].bundle_seq != seq[i]) {
-            s_meta[i] = (mf_slot_meta_t){.state = MF_SLOT_PENDING_VERIFY, .bundle_seq = seq[i], .boot_attempts = 0};
+            s_meta[i] = (mf_slot_meta_t){.state = MF_SLOT_PENDING_VERIFY, .bundle_seq = seq[i]};
             meta_store(i);
+        }
+        /* Bound to the other firmware image (e.g. the logic half of an MFOT whose firmware rolled back) */
+        if (!bootable_locked(i, running)) {
+            ESP_LOGI(TAG, "%s skipped: bound to ota_%u, running ota_%u", k_labels[i], s_meta[i].bound_ota - 1,
+                     running ? running - 1 : 0);
+            present[i] = false;
         }
     }
 
@@ -325,7 +392,17 @@ esp_err_t mf_logic_mark_healthy(int slot)
     return err;
 }
 
-esp_err_t mf_logic_upload_begin(size_t total_len, int *slot, const char **err)
+esp_err_t mf_logic_set_bound(int slot, uint8_t bound_ota)
+{
+    if (!s_ready || slot < 0 || slot >= MF_LOGIC_SLOT_COUNT) return ESP_ERR_INVALID_ARG;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_meta[slot].bound_ota = bound_ota;
+    esp_err_t err = meta_store(slot);
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+esp_err_t mf_logic_upload_begin(size_t total_len, uint64_t bundle_seq, int *slot, const char **err)
 {
     if (!s_ready) {
         *err = "logic partitions missing";
@@ -333,19 +410,21 @@ esp_err_t mf_logic_upload_begin(size_t total_len, int *slot, const char **err)
     }
     int target = (s_active == 0) ? 1 : 0;
     if (total_len < MF_LOGIC_HEADER_LEN || total_len > s_part[target]->size) {
-        *err = "Content-Length must be between 144 bytes and the 64 KB slot size";
+        *err = "logic bundle must be between 144 bytes and the 64 KB slot size";
         return ESP_ERR_INVALID_SIZE;
     }
+    /* Record the slot as Invalid *with the incoming seq* before erasing: boot never adopts it as a serial-flashed
+     * bundle (that needs a seq mismatch) until mf_logic_upload_commit() */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_meta[target] = (mf_slot_meta_t){.state = MF_SLOT_INVALID, .bundle_seq = bundle_seq};
+    meta_store(target);
+    xSemaphoreGive(s_lock);
     mf_logic_unmap(target);
     size_t erase = (total_len + 4095) & ~(size_t)4095;
     if (esp_partition_erase_range(s_part[target], 0, erase) != ESP_OK) {
         *err = "flash erase failed";
         return ESP_FAIL;
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_meta[target] = (mf_slot_meta_t){.state = MF_SLOT_EMPTY};
-    meta_store(target);
-    xSemaphoreGive(s_lock);
     *slot = target;
     return ESP_OK;
 }
@@ -355,24 +434,50 @@ esp_err_t mf_logic_upload_write(int slot, size_t offset, const void *data, size_
     return esp_partition_write(s_part[slot], offset, data, len);
 }
 
-esp_err_t mf_logic_upload_commit(int slot, mf_logic_view_t *out, const char **err)
+esp_err_t mf_logic_upload_verify(int slot, const uint8_t fingerprint[8], mf_cluster_pred_t has, void *ctx,
+                                 mf_logic_view_t *out, const char **err)
 {
-    esp_err_t ret = mf_logic_map(slot, out, err);
-    if (ret != ESP_OK) return ret;
+    if (!s_ready || slot < 0 || slot >= MF_LOGIC_SLOT_COUNT) {
+        *err = "invalid slot";
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_map_ptr[slot]) {
+        const void *ptr;
+        if (esp_partition_mmap(s_part[slot], 0, s_part[slot]->size, ESP_PARTITION_MMAP_DATA, &ptr,
+                               &s_map_handle[slot]) != ESP_OK) {
+            *err = "esp_partition_mmap failed";
+            return ESP_FAIL;
+        }
+        s_map_ptr[slot] = ptr;
+    }
+    if (mf_logic_check_image_ex(s_map_ptr[slot], s_part[slot]->size, s_pubkey, fingerprint, has, ctx, out, err) != 0) {
+        mf_logic_unmap(slot);
+        return ESP_ERR_INVALID_STATE;
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     uint64_t newest = s_max_seq;
     for (int i = 0; i < MF_LOGIC_SLOT_COUNT; i++) {
-        if (i != slot && s_meta[i].bundle_seq > newest) newest = s_meta[i].bundle_seq;
+        if (i != slot && s_meta[i].state != MF_SLOT_EMPTY && s_meta[i].bundle_seq > newest)
+            newest = s_meta[i].bundle_seq;
     }
+    xSemaphoreGive(s_lock);
     if (out->bundle_seq <= newest) {
-        xSemaphoreGive(s_lock);
         mf_logic_unmap(slot);
         *err = "anti-rollback: bundle_seq must be greater than every previously accepted bundle";
         return ESP_ERR_INVALID_VERSION;
     }
-    s_meta[slot] = (mf_slot_meta_t){.state = MF_SLOT_PENDING_VERIFY, .bundle_seq = out->bundle_seq};
-    s_max_seq = out->bundle_seq;
-    meta_store(slot);
-    xSemaphoreGive(s_lock);
     return ESP_OK;
+}
+
+esp_err_t mf_logic_upload_commit(int slot, uint64_t bundle_seq, uint8_t bound_ota)
+{
+    if (!s_ready || slot < 0 || slot >= MF_LOGIC_SLOT_COUNT) return ESP_ERR_INVALID_ARG;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_meta[slot] = (mf_slot_meta_t){.state = MF_SLOT_PENDING_VERIFY, .bundle_seq = bundle_seq, .bound_ota = bound_ota};
+    if (bundle_seq > s_max_seq) s_max_seq = bundle_seq;
+    esp_err_t err = meta_store(slot);
+    xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "%s committed: bundle_seq=%" PRIu64 " PendingVerify, bound to %s", k_labels[slot], bundle_seq,
+             bound_ota == MF_LOGIC_BOUND_ANY ? "any firmware" : bound_ota == MF_LOGIC_BOUND_OTA_0 ? "ota_0" : "ota_1");
+    return err;
 }

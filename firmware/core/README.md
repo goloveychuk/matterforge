@@ -6,11 +6,14 @@ link-only SDK (`scripts/package-sdk.sh`); `matterforge build` relinks it with a 
 ```sh
 scripts/build-core.sh esp32c6-wifi          # esp32c6-wifi | esp32c6-thread | esp32c6-thread-mtd
 scripts/package-sdk.sh esp32c6-wifi         # -> dist/sdks/esp32c6-wifi (+ standalone relink verification)
+scripts/package-web-sdk.sh esp32c6-wifi     # -> packages/web/public/sdks/esp32c6-wifi.tar.gz + index.json (git-ignored)
+firmware/core/test/host/run.sh              # host unit test of the OTA verification code
 ```
 
 The sdkconfig is regenerated on every build from `sdkconfig.defaults` → the proven bench fragments
 (`../bench/sdkconfig.defaults.{wifi,tuned,wifi_tuned,thread_tuned}`, `../bench/levers/X_ot_mtd.defaults`) →
-`sdkconfig.defaults.core` (12 starter clusters, bridged endpoints). Flash layout: `partitions_4mb.csv`
+`sdkconfig.defaults.core` (12 starter clusters, bridged endpoints, `CONFIG_DEVICE_SOFTWARE_VERSION_NUMBER=1`) →
+`sdkconfig.defaults.thread` on the Thread SKUs (`CONFIG_MF_LOGIC_HTTP_ENABLE=n`). Flash layout: `partitions_4mb.csv`
 (DESIGN.md §3).
 
 ## Components
@@ -21,8 +24,8 @@ The sdkconfig is regenerated on every build from `sdkconfig.defaults` → the pr
 | `cluster_wrappers` | `libcluster_wrappers.a`: `core_dispatch.cpp` (weak empty `g_device_clusters` / `g_device_cluster_count`) + one object per `wrap_*` |
 | `hal_bridge` | 7 HAL primitives (gpio, i2c, pwm, adc, uart, rmt, kv); IRAM GPIO ISR → 16-byte events in a static DRAM queue |
 | `mquickjs_rt` | mquickjs built from `../bench/components/mquickjs/upstream` + `shared/mquickjs/generated/mf_stdlib_32.h`; 19 `__mf.*` host functions; static 32 KB arena + 24 KB bytecode buffer; 50 ms interrupt watchdog |
-| `logic_loader` | `logic.lbc` validation + Ed25519 (self-contained verifier), A/B slot state, health gate/rollback, HTTP push endpoint |
-| `main` | `hw_irq_dispatch_task`, `matter_task` (aggregator EP1, bridged endpoints, Shadow Attribute Cache), `vm_task` (EventBus routing, timers, hot reload), `ota_storage_task` |
+| `logic_loader` | `logic.lbc` validation + Ed25519 (self-contained one-shot/streaming verifier), A/B slot state with firmware binding, unified `mf_ota` engine, HTTP endpoint (Wi-Fi) |
+| `main` | `hw_irq_dispatch_task`, `matter_task` (aggregator EP1, bridged endpoints, Shadow Attribute Cache), `vm_task` (EventBus routing, timers, hot reload), `ota_storage_task`, `mf_matter_ota.cpp` (Matter OTA requestor glue) |
 
 ## Runtime contracts (beyond DESIGN.md)
 
@@ -57,12 +60,50 @@ Unprovisioned devices fall back (with a loud warning) to the public development 
 
 **Slot state** (NVS `mf_logic`) — `PendingVerify` → `Valid` after 30 s without a crash and with fewer than 3
 watchdog trips; a crash while pending or more than 3 boot attempts → `Invalid` and rollback. Uploads must carry a
-`bundle_seq` greater than every previously accepted one.
+`bundle_seq` greater than every previously accepted one. Each slot records `bound_ota` (`bo0`/`bo1`: 0 = any
+firmware, 1 = ota_0, 2 = ota_1); boot selection skips slots bound to the other image. An upload in progress is
+recorded `Invalid` with its incoming seq, so a half-written slot is never adopted at boot.
 
-**HTTP** (port 80) — `GET /api/status` → JSON (chip, radio, firmware, stdlib_fingerprint, active_slot,
-bundle_seq, slot states, free_heap, vm status, …). `POST /api/logic` with the raw `logic.lbc` body → streamed into
-the inactive slot, verified, hot-reloaded: `200 {"ok":true,"slot":…,"bundle_seq":…,"reboot":false}` or
-`400 {"ok":false,"error":"…"}`.
+**Hard cluster check** — every `cluster_id` of Section 1 must be linked into the firmware (`mf_core_has_cluster()`,
+`mf_core_linked_cluster_mask()` in `core_dispatch.cpp`; mask bit order = DESIGN.md §2.1 table order). Checked when a
+bundle is verified (`logic_verify.c`) and again in `vm_task` before it starts; a missing cluster fails fast with
+the cluster id instead of silently creating an incomplete endpoint.
+
+**Unified OTA (`components/logic_loader/mf_ota.h`)** — one mutex-guarded streaming engine for every transport.
+Accepted payloads, all Ed25519-signed with the logic verify key (a raw `0xE9` firmware.bin is rejected on byte 0):
+
+| magic | layout | effect |
+|---|---|---|
+| `MTLG` | 144 B logic header + sections | inactive logic slot; HTTP + same `topology_hash` → live reload < 1 s, else reboot |
+| `MFFW` | 128 B `mf_ota_header_t` + firmware.bin | next `ota_N`; active logic must fit `fw_cluster_mask` + `fw_stdlib_fp` |
+| `MFOT` | 128 B header + firmware.bin + MTLG | next `ota_N` + inactive logic slot bound to it (active logic untouched) |
+
+`magic`, `header_len`, `abi_version`, `chip_id` (`CONFIG_IDF_FIRMWARE_CHIP_ID`), `product_id`, `ota_seq > max_seq`
+and partition bounds are checked before any flash is erased; the signature over `[72 .. 128 + fw_len + logic_len)`
+is verified while streaming (`mf_ed25519_verify_init/update/final`). A bad signature arms a 5 s cooldown. Apply
+order for MFOT: commit logic (bound), then `esp_ota_set_boot_partition()`, then `sw_ver`, then reboot.
+
+**Firmware health gate** — a new image (`ESP_OTA_IMG_PENDING_VERIFY`) is confirmed at 30 s only when the VM runs
+with fewer than 3 watchdog trips (or both logic slots are blank). If its logic fails to start or trips the watchdog
+3× while on trial, `esp_ota_mark_app_invalid_rollback_and_reboot()` rolls firmware and bound logic back together.
+
+**Matter OTA** (`main/mf_matter_ota.cpp`, all SKUs) — `MfOtaImageProcessor` (bound to `gDownloader`, registered with
+`esp_matter_ota_requestor_set_config()` before `esp_matter::start()`) strips the CSA `0x1BEEF11E` header, checks
+`PayloadSize` + SHA-256 `ImageDigest` and the CSA `SoftwareVersion == ota_seq`, and streams the payload into
+`mf_ota`. `MfConfigurationManager` reports `SoftwareVersion` = NVS `mf_ota/sw_ver` (last applied `ota_seq`, default
+1, restored if the bootloader rolled a firmware back). `ProductID` for the envelope check = fctry `mf/product_id`
+(u16), else `CONFIG_DEVICE_PRODUCT_ID`; it is also advertised in Basic Information when
+`CONFIG_CUSTOM_DEVICE_INSTANCE_INFO_PROVIDER` is selected (needs a DAC/CD for that PID).
+
+**HTTP** (Wi-Fi SKU only, port 80, CORS `*` + `OPTIONS /api/*` preflight) — `GET /api/status` → JSON (chip, radio,
+firmware, `sw_ver`, `max_ota_seq`, `product_id`, running partition + state, stdlib_fingerprint, slots incl.
+`bound_ota`, `linked_cluster_mask` + `linked_clusters`, heap, vm status, …). `POST /api/ota` (alias
+`POST /api/logic`) with a raw MTLG/MFFW/MFOT body → `200 {"ok":true,"kind":…,"ota_seq":…,"sw_ver":…,"slot":…,
+"live_reload":…,"reboot":…}`, `400` on rejection, `409` while another update/reboot is pending, `429` during the
+bad-signature cooldown. Thread SKUs build without it and update through Matter BDX only.
+
+**Host test** — `test/host/run.sh` (any C99 compiler): RFC 8032 vectors through the one-shot and streaming
+verifier, synthetic signed MFFW/MFOT envelopes in random chunk sizes, header policy and cluster checks.
 
 ## Link-only SDK (`dist/sdks/<sdk>/`)
 

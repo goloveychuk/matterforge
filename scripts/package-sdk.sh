@@ -17,7 +17,8 @@
 #      bin/riscv32-esp-elf-ld            the container's GNU ld (Linux binary; see sdk-manifest.json "ld")
 #      bootloader.bin partition-table.bin ota_data_initial.bin partitions_4mb.csv
 #      sdk-manifest.json                 chip, radio, stdlib_fingerprint, mquickjs_bc_version, abi_version,
-#                                        bin_bytes, ld_rel_path, elf2image + flash layout, wrapper table
+#                                        bin_bytes, ld_rel_path, elf2image + flash layout, wrapper table,
+#                                        OTA capabilities (Matter BDX, HTTP POST /api/ota, envelopes, cluster bits)
 # 3. verifies in a fresh network-less container that only sees the SDK directory:
 #      cd dist/sdks/<sdk> && bin/riscv32-esp-elf-ld @link.rsp -o firmware.elf
 #    reproduces the Core image byte-for-byte (elf2image), and that the all-12 manifest relinks and fits ota_0.
@@ -333,6 +334,14 @@ ninja_txt = open(os.path.join(B, "build.ninja")).read()
 e2i = shlex.split(re.search(r"elf2image (.*?) -o ", ninja_txt).group(1))
 flasher = json.load(open(os.path.join(B, "flasher_args.json")))
 sdkconfig = open(os.path.join(B, "sdkconfig")).read()
+
+
+def kconfig(name, default=None):
+    m = re.search(rf"^CONFIG_{name}=(.*)$", sdkconfig, re.M)
+    return m.group(1).strip('"') if m else default
+
+
+http_ota = kconfig("MF_LOGIC_HTTP_ENABLE") == "y"
 idf_ver = re.search(r'IDF_VER=\\?"([^"\\]+)', ninja_txt)
 esp_matter_ver = re.search(r"espressif/esp_matter:\n(?:.*\n)*?    version: ([\d.]+)",
                            open("/project/firmware/core/dependencies.lock").read())
@@ -379,7 +388,22 @@ manifest = {
         },
         "logic_slots": {"logic_a": "0x3E0000", "logic_b": "0x3F0000", "size": "0x10000", "subtype": "0x41"},
     },
-    "cluster_wrappers": [{"slug": s, "cluster_id": c, "symbol": w} for s, c, w in WRAPPERS],
+    "cluster_wrappers": [{"slug": s, "cluster_id": c, "symbol": w, "mask_bit": i}
+                         for i, (s, c, w) in enumerate(WRAPPERS)],
+    "ota": {
+        "envelopes": ["MTLG", "MFFW", "MFOT"],
+        "envelope_header_len": 128,
+        "signed_offset": 72,
+        "chip_id": int(kconfig("IDF_FIRMWARE_CHIP_ID", "0"), 0),
+        "vendor_id": int(kconfig("DEVICE_VENDOR_ID", "0"), 0),
+        "default_product_id": int(kconfig("DEVICE_PRODUCT_ID", "0"), 0),
+        "matter_bdx": kconfig("ENABLE_OTA_REQUESTOR") == "y",
+        "matter_software_version": "NVS mf_ota/sw_ver = last applied ota_seq (default 1)",
+        "http": {"enabled": http_ota, "port": int(kconfig("MF_LOGIC_HTTP_PORT", "80")) if http_ota else None,
+                 "routes": ["GET /api/status", "POST /api/ota", "POST /api/logic", "OPTIONS /api/*"] if http_ota else [],
+                 "cors": http_ota},
+        "health_gate_ms": int(kconfig("MF_LOGIC_HEALTH_GATE_MS", "30000")),
+    },
     "contents": {
         "archives": len(archives),
         "objects": len(objects),
@@ -388,7 +412,9 @@ manifest = {
         "archive_bytes_stripped": stripped_bytes,
     },
     "sdkconfig": {k: v for k, v in re.findall(r"^(CONFIG_(?:IDF_TARGET|OPENTHREAD_ENABLED|OPENTHREAD_MTD|"
-                                              r"ENABLE_WIFI_STATION|ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT))=(.*)$",
+                                              r"ENABLE_WIFI_STATION|ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT|"
+                                              r"MF_LOGIC_HTTP_ENABLE|ENABLE_OTA_REQUESTOR|"
+                                              r"DEVICE_SOFTWARE_VERSION_NUMBER))=(.*)$",
                                               sdkconfig, re.M)},
 }
 with open(os.path.join(OUT, "sdk-manifest.json"), "w") as f:

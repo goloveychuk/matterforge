@@ -1,0 +1,21 @@
+[package]
+name = "mf-wasm"
+description = "MatterForge in-browser toolchain (wasm-bindgen): ES5 runtime codegen, logic/OTA packing, device_manifest.o, ESP app images and fctry.bin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hex.workspace = true
+serde_json.workspace = true
+mf-bundle.workspace = true
+# Pure-Rust subsets only: no serial ports / processes, no rquickjs / C mquickjs.
+mf-linker.workspace = true
+mf-js.workspace = true
+wasm-bindgen.workspace = true
+js-sys.workspace = true

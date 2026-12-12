@@ -427,6 +427,10 @@ const mf_vm_host_ops_t *matter_bridge_host_ops(void)
 
 esp_err_t matter_bridge_init(void)
 {
+    /* SetConfigurationMgr() + OTA requestor image processor: before node::create() and esp_matter::start() */
+    esp_err_t err = mf_matter_ota_init();
+    if (err != ESP_OK) ESP_LOGE(TAG, "Matter OTA glue: %s", esp_err_to_name(err));
+
     node::config_t node_config;
     s_node = node::create(&node_config, attribute_cb, identify_cb);
     if (!s_node) return ESP_FAIL;

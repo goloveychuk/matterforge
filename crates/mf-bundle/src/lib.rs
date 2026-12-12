@@ -3,19 +3,39 @@
 //! Implements the locked binary contract from `DESIGN.md §2.2` and
 //! `shared/include/mf_abi.h` (`mf_logic_header_t`, Section 1 `config`,
 //! Section 2 `routes`, Section 3 canonical `base_addr == 0` mquickjs bytecode).
+//!
+//! Also home to the other byte-exact OTA / provisioning formats:
+//! * [`ota_envelope`] — signed `MFFW` / `MFOT` envelopes (128-byte `mf_ota_header_t`),
+//! * [`matter_ota`] — CSA Matter `.ota` image files (`0x1BEEF11E`),
+//! * [`nvs`] — ESP-IDF NVS v2 partition images (the `fctry.bin` verify-key partition).
 
 mod header;
+pub mod matter_ota;
+pub mod nvs;
+pub mod ota_envelope;
 mod sections;
 mod sign;
 
 pub use header::LogicHeader;
+pub use matter_ota::{
+    is_matter_ota, pack_matter_ota, parse_matter_ota, MatterOtaFile, MatterOtaHeader,
+    MatterOtaOptions, MATTER_OTA_MAGIC,
+};
+pub use nvs::{generate_fctry_nvs, parse_nvs, NvsEntry, NvsImage, NvsValue};
+pub use ota_envelope::{
+    chip_id_for_name, chip_name_for_id, decode_envelope, detect_payload, product_id_for_name,
+    sign_envelope, verify_envelope, DecodedEnvelope, OtaEnvelope, OtaHeader, OtaKind, PayloadKind,
+    MF_OTA_HEADER_LEN,
+};
 pub use sections::{
     BusConfig, BusKind, ConfigSection, EndpointConfig, RouteEntry, RoutesSection, SourceKind,
     UartCfg,
 };
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use sign::generate_keypair;
 pub use sign::{
-    generate_keypair, load_signing_key, parse_verifying_key, sign_bundle, signing_key_to_hex,
-    verify_bundle, verifying_key_hex, SigningKey, VerifyingKey,
+    keypair_from_seed, load_signing_key, parse_signing_key, parse_verifying_key, sign_bundle,
+    signing_key_to_hex, verify_bundle, verifying_key_hex, SigningKey, VerifyingKey,
 };
 
 use sha2::{Digest, Sha256};
@@ -103,6 +123,16 @@ pub enum BundleError {
     BadBytecodeMagic,
     #[error("bundle is {0} bytes, which exceeds the 64 KiB logic partition")]
     TooLarge(usize),
+    #[error("bad OTA envelope magic {0:02x?}, expected \"MFFW\" or \"MFOT\"")]
+    BadOtaMagic([u8; 4]),
+    #[error("malformed OTA envelope: {0}")]
+    Envelope(String),
+    #[error("malformed Matter OTA image: {0}")]
+    MatterOta(String),
+    #[error("Matter OTA payload digest mismatch: header has {header}, payload hashes to {actual}")]
+    DigestMismatch { header: String, actual: String },
+    #[error("NVS: {0}")]
+    Nvs(String),
     #[error("{0}")]
     Invalid(String),
     #[error(transparent)]

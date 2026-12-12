@@ -29,8 +29,12 @@ menu "MatterForge logic loader"
         default 30000
 
     config MF_LOGIC_HTTP_ENABLE
-        bool "HTTP push endpoint (GET /api/status, POST /api/logic)"
+        bool "HTTP endpoint (GET /api/status, POST /api/ota + /api/logic alias, CORS)"
         default y
+        help
+            Local signed-OTA endpoint routed through the unified mf_ota engine (MTLG, MFFW, MFOT). Thread SKUs
+            disable it: they update through Matter BDX OTA only, which saves esp_http_server + lwIP TCP flash and
+            the server task RAM.
 
     config MF_LOGIC_HTTP_PORT
         int "HTTP push endpoint port"

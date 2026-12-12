@@ -398,28 +398,48 @@ static int scalar_is_canonical(const uint8_t s[32])
     return 0;
 }
 
-int mf_ed25519_verify(const uint8_t sig[64], const uint8_t pk[32], const uint8_t *msg, size_t len)
+int mf_ed25519_verify_init(mf_ed25519_verify_ctx_t *ctx, const uint8_t sig[64], const uint8_t pk[32])
+{
+    memcpy(ctx->sig, sig, 64);
+    memcpy(ctx->pk, pk, 32);
+    /* Cheap rejections up front so a malformed signature never costs a full streamed message */
+    ctx->ok = scalar_is_canonical(sig + 32);
+    mf_sha512_init(&ctx->sha);
+    mf_sha512_update(&ctx->sha, sig, 32);
+    mf_sha512_update(&ctx->sha, pk, 32);
+    return ctx->ok ? 0 : -1;
+}
+
+void mf_ed25519_verify_update(mf_ed25519_verify_ctx_t *ctx, const uint8_t *data, size_t len)
+{
+    if (ctx->ok) mf_sha512_update(&ctx->sha, data, len);
+}
+
+int mf_ed25519_verify_final(mf_ed25519_verify_ctx_t *ctx)
 {
     uint8_t h[64], t[32];
     gf p[4], q[4];
-    mf_sha512_ctx_t sha;
 
-    if (!scalar_is_canonical(sig + 32)) return -1;
-    if (unpackneg(q, pk)) return -1;
-
-    mf_sha512_init(&sha);
-    mf_sha512_update(&sha, sig, 32);
-    mf_sha512_update(&sha, pk, 32);
-    mf_sha512_update(&sha, msg, len);
-    mf_sha512_final(&sha, h);
+    if (!ctx->ok) return -1;
+    ctx->ok = 0; /* single use */
+    if (unpackneg(q, ctx->pk)) return -1;
+    mf_sha512_final(&ctx->sha, h);
     reduce(h);
 
     scalarmult(p, q, h);
-    scalarbase(q, sig + 32);
+    scalarbase(q, ctx->sig + 32);
     add(p, q);
     pack(t, p);
 
     uint8_t diff = 0;
-    for (int i = 0; i < 32; i++) diff |= t[i] ^ sig[i];
+    for (int i = 0; i < 32; i++) diff |= t[i] ^ ctx->sig[i];
     return diff ? -1 : 0;
+}
+
+int mf_ed25519_verify(const uint8_t sig[64], const uint8_t pk[32], const uint8_t *msg, size_t len)
+{
+    mf_ed25519_verify_ctx_t ctx;
+    if (mf_ed25519_verify_init(&ctx, sig, pk) != 0) return -1;
+    mf_ed25519_verify_update(&ctx, msg, len);
+    return mf_ed25519_verify_final(&ctx);
 }

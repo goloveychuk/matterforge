@@ -1,4 +1,4 @@
-/* hw_irq_dispatch_task (HAL -> EventBus) and ota_storage_task (health gate + kv write-back). */
+/* hw_irq_dispatch_task (HAL -> EventBus) and ota_storage_task (firmware + logic health gate, kv write-back). */
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
@@ -33,10 +33,38 @@ static void kv_shutdown_flush(void)
     mf_kv_flush(true);
 }
 
+static bool firmware_on_trial(const esp_partition_t **running)
+{
+    esp_ota_img_states_t state;
+    *running = esp_ota_get_running_partition();
+    return esp_ota_get_state_partition(*running, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
+static void rollback_firmware(const esp_partition_t *running, int slot, const char *why)
+{
+    ESP_LOGE(TAG, "firmware %s is on trial and its logic failed (%s): rolling back firmware + logic", running->label,
+             why);
+    /* Logic installed together with this image (MFOT) goes with it; an unbound bundle stays for the old image */
+    if (slot >= 0 && mf_logic_slot_meta(slot).bound_ota == mf_logic_running_ota() &&
+        mf_logic_running_ota() != MF_LOGIC_BOUND_ANY) {
+        mf_logic_set_state(slot, MF_SLOT_INVALID);
+    }
+    esp_ota_mark_app_invalid_rollback_and_reboot(); /* restarts into the previous image on success */
+    ESP_LOGE(TAG, "esp_ota_mark_app_invalid_rollback_and_reboot failed: no previous image to return to");
+}
+
+bool ota_rollback_on_logic_failure(int slot, const char *why)
+{
+    const esp_partition_t *running;
+    if (!firmware_on_trial(&running) || !mf_logic_slot_bootable(slot)) return false;
+    rollback_firmware(running, slot, why);
+    return true;
+}
+
 static void ota_storage_task(void *)
 {
     const int64_t gate_us = (int64_t)CONFIG_MF_LOGIC_HEALTH_GATE_MS * 1000;
-    bool firmware_confirmed = false;
+    bool firmware_decided = false;
     esp_register_shutdown_handler(kv_shutdown_flush);
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(500));
@@ -45,20 +73,27 @@ static void ota_storage_task(void *)
 
         /* Logic health gate: PendingVerify -> Valid after 30 s without crash or watchdog trips */
         int slot = vm_running_slot(&loaded_at);
+        bool logic_healthy = mf_vm_loaded() && mf_vm_watchdog_trips() < 3;
         if (slot >= 0 && mf_logic_slot_meta(slot).state == MF_SLOT_PENDING_VERIFY && now - loaded_at >= gate_us &&
-            mf_vm_watchdog_trips() < 3 && mf_vm_loaded()) {
+            logic_healthy) {
             mf_logic_mark_healthy(slot);
         }
 
-        /* Firmware image health gate (bootloader app rollback) */
-        if (!firmware_confirmed && now >= gate_us) {
-            esp_ota_img_states_t state;
-            const esp_partition_t *running = esp_ota_get_running_partition();
-            if (esp_ota_get_state_partition(running, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY) {
-                esp_ota_mark_app_valid_cancel_rollback();
-                ESP_LOGI(TAG, "firmware image %s confirmed after the health gate", running->label);
+        /* Firmware image health gate (bootloader app rollback): a new image is only confirmed once its logic runs
+         * healthily (or the device is blank); otherwise firmware and its bound logic roll back together */
+        if (!firmware_decided && now >= gate_us) {
+            const esp_partition_t *running;
+            if (firmware_on_trial(&running)) {
+                if (logic_healthy || mf_logic_slots_blank()) {
+                    esp_ota_mark_app_valid_cancel_rollback();
+                    mf_ota_firmware_confirmed();
+                    ESP_LOGI(TAG, "firmware image %s confirmed after the health gate (%s)", running->label,
+                             logic_healthy ? "logic running" : "blank device");
+                } else {
+                    rollback_firmware(running, slot, mf_vm_loaded() ? "watchdog trips" : "no logic bundle running");
+                }
             }
-            firmware_confirmed = true;
+            firmware_decided = true;
         }
     }
 }

@@ -5,12 +5,18 @@
 //! `rquickjs` links into the same binary. A first pass compiles the sources to object files and
 //! reads their global symbols (with the pure-Rust `object` crate); the second pass force-includes a
 //! generated header that renames every one of them to `mfq_<name>`, so both engines coexist.
+//!
+//! Without the `host` feature (pure-Rust codegen only, e.g. `wasm32-unknown-unknown`) nothing is built.
 
+#[cfg(feature = "host")]
 use std::collections::BTreeSet;
+#[cfg(feature = "host")]
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "host")]
 const SOURCES: [&str; 4] = ["mquickjs.c", "dtoa.c", "libm.c", "cutils.c"];
 
+#[cfg(feature = "host")]
 fn base_build(inc: &Path, upstream: &Path, generated: &Path, manifest_dir: &Path) -> cc::Build {
     let mut build = cc::Build::new();
     build
@@ -31,6 +37,7 @@ fn base_build(inc: &Path, upstream: &Path, generated: &Path, manifest_dir: &Path
     build
 }
 
+#[cfg(feature = "host")]
 fn exported_symbols(objects: &[PathBuf], strip_underscore: bool) -> BTreeSet<String> {
     use object::{Object, ObjectSymbol};
     let mut out = BTreeSet::new();
@@ -56,6 +63,12 @@ fn exported_symbols(objects: &[PathBuf], strip_underscore: bool) -> BTreeSet<Str
     out
 }
 
+#[cfg(not(feature = "host"))]
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+}
+
+#[cfg(feature = "host")]
 fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let root = std::env::var_os("MATTERFORGE_ROOT")

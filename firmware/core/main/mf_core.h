@@ -4,7 +4,10 @@
  *   hw_irq_dispatch_task  debounced HAL events (GPIO click, UART frame) -> EventBus
  *   matter_task           Bridge/Aggregator EP1, bridged endpoint lifecycle, attribute writes (chip stack lock)
  *   vm_task               owns mquickjs + routes: EventBus routing, timers, periodic routes, hot reload, rollback
- *   ota_storage_task      30 s health gate (logic slot + firmware image), debounced kv write-back
+ *   ota_storage_task      30 s health gate (logic slot + firmware image, rolled back together), kv write-back
+ *
+ * OTA: Matter BDX (MfOtaImageProcessor, mf_matter_ota.cpp) and HTTP POST /api/ota (Wi-Fi only) both stream into
+ * the unified signed mf_ota engine (components/logic_loader/mf_ota.h).
  *
  * Every EventBus event carries an mf_origin_t and a hop count: routes never re-trigger the lambda that caused
  * the event (self-origin suppression), chains stop after MF_EVENT_MAX_HOPS, and Matter attribute events are
@@ -21,6 +24,7 @@
 
 #include "mf_abi.h"
 #include "mf_logic.h"
+#include "mf_ota.h"
 #include "mf_vm.h"
 
 #define MF_MAX_ENDPOINTS 14 /* ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT (16) - root EP0 - aggregator EP1 */
@@ -102,7 +106,7 @@ typedef struct {
 
 extern QueueHandle_t g_vm_queue;
 void vm_task_start(void);
-/* HTTP hook: hands the verified slot to vm_task and waits for the live reload result */
+/* mf_ota hook: hands the verified slot to vm_task and waits for the live reload result */
 esp_err_t vm_apply_slot(int slot, const mf_logic_view_t *view, bool *reboot, char *msg, size_t msg_len);
 size_t vm_status_json(char *buf, size_t len);
 /* For the health gate: slot currently executing and when it was loaded (esp_timer µs), -1 = none */
@@ -110,7 +114,7 @@ int vm_running_slot(int64_t *loaded_at_us);
 
 /* ---- matter bridge ---- */
 
-esp_err_t matter_bridge_init(void);  /* node + EP0 + aggregator EP1 (before esp_matter::start) */
+esp_err_t matter_bridge_init(void);  /* OTA glue + node + EP0 + aggregator EP1 (before esp_matter::start) */
 esp_err_t matter_bridge_start(void); /* esp_matter::start + matter_task */
 /* Creates/resumes the bridged endpoints of a bundle (blocks until matter_task is done) */
 esp_err_t matter_bridge_instantiate(const mf_logic_config_t *cfg);
@@ -120,7 +124,17 @@ void matter_bridge_set_vm_ready(bool ready);
 /* matterSet/matterGet/matterInvoke implementation (Shadow Attribute Cache) handed to mf_vm */
 const mf_vm_host_ops_t *matter_bridge_host_ops(void);
 
+/* ---- Matter OTA (mf_matter_ota.cpp) ---- */
+
+/* MfConfigurationManager (SoftwareVersion = mf_ota sw_ver) + MfOtaImageProcessor bound to gDownloader, registered
+ * with esp_matter_ota_requestor_set_config(). Must run before node::create() and esp_matter::start(). */
+esp_err_t mf_matter_ota_init(void);
+
 /* ---- other tasks ---- */
 
 void hw_dispatch_task_start(void);
 void ota_storage_task_start(void);
+/* A logic slot failed to start or tripped the watchdog 3x. When the running firmware is still on trial
+ * (ESP_OTA_IMG_PENDING_VERIFY) both layers roll back together: the slot is invalidated if it is bound to this
+ * image and the bootloader returns to the previous one (does not return). Returns false otherwise. */
+bool ota_rollback_on_logic_failure(int slot, const char *why);

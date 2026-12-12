@@ -97,6 +97,36 @@ typedef enum {
 
 #define MF_EVENT_MAX_HOPS 4u
 
+/* =========================================================================
+ * 3. Unified Signed OTA Envelope (MFFW / MFOT — 128 bytes)
+ *    All OTA transports (Matter BDX 0x1BEEF11E payload & HTTP POST /api/ota)
+ *    accept ONLY Ed25519-signed MTLG, MFFW, or MFOT payloads.
+ * ========================================================================= */
+
+#define MF_OTA_MAGIC_LOGIC    0x474C544Du /* "MTLG" — existing 144 B logic.lbc */
+#define MF_OTA_MAGIC_FW       0x5746464Du /* "MFFW" — signed firmware.bin */
+#define MF_OTA_MAGIC_COMBO    0x544F464Du /* "MFOT" — signed firmware.bin + embedded MTLG */
+#define MF_OTA_HEADER_LEN     128u
+#define MF_OTA_SIGNED_OFF     72u         /* Ed25519 covers [72 .. header_len + fw_len + logic_len) */
+
+typedef struct __attribute__((packed)) {
+    uint8_t  magic[4];            /* 0..4:   'M','F','F','W' or 'M','F','O','T' */
+    uint32_t header_len;          /* 4..8:   128 */
+    uint8_t  signature[64];       /* 8..72:  Ed25519 over [72 .. total_len) */
+    /* --- Signed region starts at offset 72 --- */
+    uint32_t abi_version;         /* 72..76: MF_LOGIC_ABI_VERSION (0x00010000) */
+    uint32_t ota_seq;             /* 76..80: Strictly monotonic u32 (also Matter SoftwareVersion) */
+    uint16_t chip_id;             /* 80..82: ESP chip ID (0x000D=ESP32-C6, 0x0005=C3, 0x0010=H2, 0x0009=S3) */
+    uint16_t product_id;          /* 82..84: Matter ProductID (0 = wildcard only with dev pubkey) */
+    uint32_t fw_len;              /* 84..88: Raw 0xE9 ESP-IDF firmware.bin length (0 if none) */
+    uint32_t logic_len;           /* 88..92: Embedded MTLG bundle length (0 for MFFW) */
+    uint8_t  fw_stdlib_fp[8];     /* 92..100: Target firmware stdlib_fingerprint */
+    uint32_t fw_cluster_mask;     /* 100..104: Bitmask of starter clusters linked in fw */
+    uint8_t  reserved[24];        /* 104..128: 0 */
+} mf_ota_header_t;
+
+_Static_assert(sizeof(mf_ota_header_t) == MF_OTA_HEADER_LEN, "mf_ota_header_t must be 128 bytes");
+
 #ifdef __cplusplus
 }
 #endif

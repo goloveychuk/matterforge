@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="color-scheme" content="dark" />
+        <title>MatterForge IDE</title>
+        <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2322c3a6'/><path d='M8 22V10l8 7 8-7v12' stroke='%230b0f14' stroke-width='3' fill='none' stroke-linejoin='round'/></svg>" />
+    </head>
+    <body>
+        <header class="topbar">
+            <div class="brand"><span class="logo">M</span> MatterForge <span class="dim">IDE</span></div>
+            <label class="field">Template <select id="template"></select></label>
+            <label class="field">Target <select id="target"></select></label>
+            <button id="build" class="btn primary" title="Build (Ctrl/⌘+Enter)">Build</button>
+            <div id="status" class="status"></div>
+        </header>
+        <main class="layout">
+            <section class="editor-pane">
+                <div class="pane-head">
+                    <span class="mono">device.ts</span>
+                    <span class="dim small">TypeScript is stripped, not type-checked — run <code>matterforge check</code> for full types</span>
+                    <button id="reset-template" class="btn small ghost">Reset template</button>
+                </div>
+                <div id="editor" class="editor"></div>
+            </section>
+            <aside class="side-pane">
+                <nav class="tabs" id="tabs">
+                    <button data-tab="topology" class="active">Topology</button>
+                    <button data-tab="build">Build</button>
+                    <button data-tab="flash">Flash &amp; OTA</button>
+                    <button data-tab="keys">Signing key</button>
+                </nav>
+                <div class="tab-body" id="tab-topology"></div>
+                <div class="tab-body" id="tab-build" hidden></div>
+                <div class="tab-body" id="tab-flash" hidden></div>
+                <div class="tab-body" id="tab-keys" hidden></div>
+            </aside>
+            <section class="console-pane">
+                <div class="pane-head">
+                    <span>USB serial console</span>
+                    <span id="serial-state" class="dim small">no device</span>
+                    <span class="spacer"></span>
+                    <button id="console-connect" class="btn small">Connect</button>
+                    <button id="console-reset" class="btn small ghost" title="Pulse EN to reboot into the application">Reset device</button>
+                    <button id="console-clear" class="btn small ghost">Clear</button>
+                </div>
+                <div id="console"></div>
+            </section>
+        </main>
+        <script type="module" src="/src/main.ts"></script>
+    </body>
+</html>

@@ -1,0 +1,342 @@
+/*
+ * Matter side of the unified OTA engine:
+ *
+ *   MfConfigurationManager  BasicInformation SoftwareVersion(String) = mf_ota sw_ver (NVS mf_ota/sw_ver, never 0),
+ *                           so MTLG, MFFW and MFOT updates all advance the version DefaultOTARequestor reports.
+ *   MfOtaImageProcessor     strips the CSA 0x1BEEF11E header (OTAImageHeaderParser), checks PayloadSize + SHA-256
+ *                           ImageDigest, and streams the payload into mf_ota_begin/write/finalize/apply. Unlike the
+ *                           stock ESP32 OTAImageProcessorImpl it never writes an unsigned 0xE9 image.
+ *   MfDeviceInstanceInfoProvider  ProductID = fctry mf/product_id (CONFIG_CUSTOM_DEVICE_INSTANCE_INFO_PROVIDER only:
+ *                           the Basic Information ProductID must match the DAC / Certification Declaration).
+ *
+ * mf_matter_ota_init() must run before node::create() and esp_matter::start().
+ */
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <esp_log.h>
+#include <esp_matter.h>
+#include <esp_matter_ota.h>
+#include <esp_matter_providers.h>
+#include <mbedtls/sha256.h>
+
+#include <app/clusters/ota-requestor/BDXDownloader.h>
+#include <app/clusters/ota-requestor/OTARequestorInterface.h>
+#include <lib/core/OTAImageHeader.h>
+#include <platform/CHIPDeviceLayer.h>
+#include <platform/ESP32/ConfigurationManagerImpl.h>
+#include <platform/OTAImageProcessor.h>
+#include <platform/internal/GenericDeviceInstanceInfoProvider.ipp>
+
+#include "mf_core.h"
+#include "mf_ota.h"
+
+static const char *TAG = "mf_matter_ota";
+
+using namespace chip;
+using namespace chip::DeviceLayer;
+
+namespace {
+
+class MfConfigurationManager : public ConfigurationManagerImpl {
+public:
+    CHIP_ERROR GetSoftwareVersion(uint32_t &softwareVer) override
+    {
+        softwareVer = mf_ota_get_sw_ver();
+        return CHIP_NO_ERROR;
+    }
+
+    CHIP_ERROR GetSoftwareVersionString(char *buf, size_t bufSize) override
+    {
+        int n = snprintf(buf, bufSize, "%" PRIu32, mf_ota_get_sw_ver());
+        return n > 0 && (size_t)n < bufSize ? CHIP_NO_ERROR : CHIP_ERROR_BUFFER_TOO_SMALL;
+    }
+};
+
+class MfDeviceInstanceInfoProvider : public Internal::GenericDeviceInstanceInfoProvider<Internal::ESP32Config> {
+public:
+    using GenericDeviceInstanceInfoProvider::GenericDeviceInstanceInfoProvider;
+
+    CHIP_ERROR GetProductId(uint16_t &productId) override
+    {
+        productId = mf_ota_get_product_id();
+        return CHIP_NO_ERROR;
+    }
+};
+
+MfConfigurationManager &config_mgr()
+{
+    static MfConfigurationManager sInstance;
+    return sInstance;
+}
+
+} // namespace
+
+#if CONFIG_ENABLE_OTA_REQUESTOR
+
+/* Defined by esp_matter_ota.cpp; DefaultOTARequestor drives it and it feeds our processor */
+extern chip::BDXDownloader gDownloader;
+
+namespace {
+
+void post_ota_state(OtaState state)
+{
+    ChipDeviceEvent ev;
+    ev.Type = DeviceEventType::kOtaStateChanged;
+    ev.OtaStateChanged.newState = state;
+    if (PlatformMgr().PostEvent(&ev) != CHIP_NO_ERROR) ESP_LOGW(TAG, "cannot post OTA state %d", (int)state);
+}
+
+class MfOtaImageProcessor : public OTAImageProcessorInterface {
+public:
+    void SetOTADownloader(OTADownloader *downloader) { mDownloader = downloader; }
+
+    CHIP_ERROR PrepareDownload() override { return Schedule(HandlePrepareDownload); }
+    CHIP_ERROR Finalize() override { return Schedule(HandleFinalize); }
+    CHIP_ERROR Apply() override { return Schedule(HandleApply); }
+    CHIP_ERROR Abort() override { return Schedule(HandleAbort); }
+
+    CHIP_ERROR ProcessBlock(ByteSpan &block) override
+    {
+        ReturnErrorOnFailure(SetBlock(block));
+        return Schedule(HandleProcessBlock);
+    }
+
+    bool IsFirstImageRun() override
+    {
+        OTARequestorInterface *requestor = GetRequestorInstance();
+        return requestor && requestor->GetCurrentUpdateState() == OTARequestorInterface::OTAUpdateStateEnum::kApplying;
+    }
+
+    CHIP_ERROR ConfirmCurrentImage() override
+    {
+        OTARequestorInterface *requestor = GetRequestorInstance();
+        if (!requestor) return CHIP_ERROR_INTERNAL;
+        /* sw_ver is the signed ota_seq of the applied update, restored by mf_ota_init() after a rollback */
+        return mf_ota_get_sw_ver() == requestor->GetTargetVersion() ? CHIP_NO_ERROR : CHIP_ERROR_INCORRECT_STATE;
+    }
+
+private:
+    CHIP_ERROR Schedule(void (*fn)(intptr_t))
+    {
+        return PlatformMgr().ScheduleWork(fn, reinterpret_cast<intptr_t>(this));
+    }
+
+    CHIP_ERROR SetBlock(ByteSpan &block)
+    {
+        if (block.empty()) {
+            ReleaseBlock();
+            return CHIP_NO_ERROR;
+        }
+        if (mBlock.size() < block.size()) {
+            ReleaseBlock();
+            auto *p = static_cast<uint8_t *>(Platform::MemoryAlloc(block.size()));
+            if (!p) return CHIP_ERROR_NO_MEMORY;
+            mBlock = MutableByteSpan(p, block.size());
+        }
+        return CopySpanToMutableSpan(block, mBlock);
+    }
+
+    void ReleaseBlock()
+    {
+        if (mBlock.data()) Platform::MemoryFree(mBlock.data());
+        mBlock = MutableByteSpan();
+    }
+
+    void Reset()
+    {
+        if (mSessionOpen) mf_ota_abort_src(MF_OTA_SRC_MATTER);
+        if (mShaActive) mbedtls_sha256_free(&mSha);
+        mHeaderParser.Clear();
+        ReleaseBlock();
+        mSessionOpen = mShaActive = mFinalized = mSeqChecked = false;
+        mPayloadSize = mPayloadDone = 0;
+        mParams = OTAImageProgress();
+    }
+
+    void Fail(CHIP_ERROR reason, const char *why)
+    {
+        ESP_LOGE(TAG, "Matter OTA download rejected: %s", why);
+        Reset();
+        if (mDownloader) (void)mDownloader->EndDownload(reason);
+        post_ota_state(kOtaDownloadFailed);
+    }
+
+    static void HandlePrepareDownload(intptr_t ctx)
+    {
+        auto *self = reinterpret_cast<MfOtaImageProcessor *>(ctx);
+        if (!self->mDownloader) {
+            ESP_LOGE(TAG, "no OTA downloader bound");
+            return;
+        }
+        self->Reset();
+        self->mHeaderParser.Init();
+        (void)self->mDownloader->OnPreparedForDownload(CHIP_NO_ERROR);
+        post_ota_state(kOtaDownloadInProgress);
+    }
+
+    static void HandleProcessBlock(intptr_t ctx)
+    {
+        auto *self = reinterpret_cast<MfOtaImageProcessor *>(ctx);
+        if (!self->mDownloader) return;
+        ByteSpan block(self->mBlock.data(), self->mBlock.size());
+        const char *err = nullptr;
+
+        if (self->mHeaderParser.IsInitialized()) {
+            OTAImageHeader header;
+            CHIP_ERROR e = self->mHeaderParser.AccumulateAndDecode(block, header);
+            if (e == CHIP_ERROR_BUFFER_TOO_SMALL) {
+                (void)self->mDownloader->FetchNextData();
+                return;
+            }
+            if (e != CHIP_NO_ERROR) return self->Fail(e, "invalid Matter OTA (0x1BEEF11E) image header");
+            if (header.mImageDigestType != OTAImageDigestType::kSha256 || header.mImageDigest.size() != 32)
+                return self->Fail(CHIP_ERROR_INVALID_ARGUMENT, "only SHA-256 OTA image digests are supported");
+            memcpy(self->mDigest, header.mImageDigest.data(), sizeof(self->mDigest));
+            self->mPayloadSize = header.mPayloadSize;
+            self->mCsaVersion = header.mSoftwareVersion;
+            self->mParams.totalFileBytes = header.mPayloadSize;
+            ESP_LOGI(TAG, "Matter OTA image: VID 0x%04x PID 0x%04x SoftwareVersion %" PRIu32 " payload %" PRIu64 " B",
+                     header.mVendorId, header.mProductId, header.mSoftwareVersion, header.mPayloadSize);
+            self->mHeaderParser.Clear();
+            if (self->mPayloadSize > SIZE_MAX ||
+                mf_ota_begin(MF_OTA_SRC_MATTER, (size_t)self->mPayloadSize, &err) != ESP_OK)
+                return self->Fail(CHIP_ERROR_INCORRECT_STATE, err ? err : "payload too large");
+            self->mSessionOpen = true;
+            mbedtls_sha256_init(&self->mSha);
+            mbedtls_sha256_starts(&self->mSha, 0);
+            self->mShaActive = true;
+        }
+
+        if (!block.empty()) {
+            if (!self->mSessionOpen || self->mPayloadDone + block.size() > self->mPayloadSize)
+                return self->Fail(CHIP_ERROR_BUFFER_TOO_SMALL, "more data than the OTA header PayloadSize");
+            mbedtls_sha256_update(&self->mSha, block.data(), block.size());
+            if (mf_ota_write(block.data(), block.size(), &err) != ESP_OK) {
+                self->mSessionOpen = false; /* the engine already dropped the session */
+                return self->Fail(CHIP_ERROR_WRITE_FAILED, err);
+            }
+            self->mPayloadDone += block.size();
+            self->mParams.downloadedBytes += block.size();
+            if (!self->mSeqChecked) {
+                uint32_t seq = mf_ota_session_seq();
+                if (seq) {
+                    self->mSeqChecked = true;
+                    /* Otherwise ConfirmCurrentImage() can never match and providers would re-offer the image */
+                    if (seq != self->mCsaVersion)
+                        return self->Fail(CHIP_ERROR_INVALID_ARGUMENT,
+                                          "CSA SoftwareVersion must equal the signed ota_seq of the payload");
+                }
+            }
+        }
+        (void)self->mDownloader->FetchNextData();
+    }
+
+    static void HandleFinalize(intptr_t ctx)
+    {
+        auto *self = reinterpret_cast<MfOtaImageProcessor *>(ctx);
+        const char *err = nullptr;
+        uint8_t digest[32];
+        if (!self->mSessionOpen || self->mPayloadDone != self->mPayloadSize) {
+            ESP_LOGE(TAG, "Matter OTA finalize: payload incomplete (%" PRIu64 "/%" PRIu64 " B)", self->mPayloadDone,
+                     self->mPayloadSize);
+            self->Reset();
+            return post_ota_state(kOtaDownloadFailed);
+        }
+        mbedtls_sha256_finish(&self->mSha, digest);
+        if (memcmp(digest, self->mDigest, sizeof(digest)) != 0) {
+            ESP_LOGE(TAG, "Matter OTA finalize: ImageDigest (SHA-256) mismatch");
+            self->Reset();
+            return post_ota_state(kOtaDownloadFailed);
+        }
+        if (mf_ota_finalize(&self->mResult, &err) != ESP_OK) {
+            ESP_LOGE(TAG, "Matter OTA finalize: %s", err);
+            self->mSessionOpen = false;
+            self->Reset();
+            return post_ota_state(kOtaDownloadFailed);
+        }
+        self->mFinalized = true;
+        self->ReleaseBlock();
+        ESP_LOGI(TAG, "Matter OTA %s ota_seq=%" PRIu32 " downloaded and verified", mf_ota_kind_name(self->mResult.kind),
+                 self->mResult.ota_seq);
+        post_ota_state(kOtaDownloadComplete);
+    }
+
+    static void HandleApply(intptr_t ctx)
+    {
+        auto *self = reinterpret_cast<MfOtaImageProcessor *>(ctx);
+        char msg[128] = "";
+        post_ota_state(kOtaApplyInProgress);
+        if (!self->mFinalized) {
+            ESP_LOGE(TAG, "Matter OTA apply: no verified image");
+            self->Reset();
+            return post_ota_state(kOtaApplyFailed);
+        }
+        /* Engine commits logic/firmware, saves sw_ver = ota_seq and schedules the reboot */
+        esp_err_t err = mf_ota_apply(&self->mResult, msg, sizeof(msg));
+        self->mSessionOpen = false;
+        self->Reset();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Matter OTA apply failed: %s", msg);
+            return post_ota_state(kOtaApplyFailed);
+        }
+        post_ota_state(kOtaApplyComplete);
+    }
+
+    static void HandleAbort(intptr_t ctx)
+    {
+        auto *self = reinterpret_cast<MfOtaImageProcessor *>(ctx);
+        self->Reset();
+        post_ota_state(kOtaDownloadAborted);
+    }
+
+    OTADownloader *mDownloader = nullptr;
+    MutableByteSpan mBlock;
+    OTAImageHeaderParser mHeaderParser;
+    mbedtls_sha256_context mSha;
+    uint8_t mDigest[32] = {};
+    uint64_t mPayloadSize = 0;
+    uint64_t mPayloadDone = 0;
+    uint32_t mCsaVersion = 0;
+    bool mSessionOpen = false;
+    bool mShaActive = false;
+    bool mFinalized = false;
+    bool mSeqChecked = false;
+    mf_ota_result_t mResult = {};
+};
+
+MfOtaImageProcessor sImageProcessor;
+
+} // namespace
+
+#endif // CONFIG_ENABLE_OTA_REQUESTOR
+
+esp_err_t mf_matter_ota_init(void)
+{
+    /* Before node::create()/esp_matter::start(): PlatformMgr().InitChipStack() calls ConfigurationMgr().Init() and
+     * BasicInformation / DefaultOTARequestor read the SoftwareVersion through it */
+    SetConfigurationMgr(&config_mgr());
+
+#if CONFIG_CUSTOM_DEVICE_INSTANCE_INFO_PROVIDER
+    static MfDeviceInstanceInfoProvider sInstanceInfo(config_mgr());
+    esp_matter::set_custom_device_instance_info_provider(&sInstanceInfo);
+#endif
+
+#if CONFIG_ENABLE_OTA_REQUESTOR
+    sImageProcessor.SetOTADownloader(&gDownloader);
+    static const esp_matter_ota_requestor_impl_t impl = {
+        .driver = nullptr,
+        .user_consent = nullptr,
+        .image_processor = &sImageProcessor,
+    };
+    esp_matter_ota_config_t cfg = {};
+    cfg.impl = &impl;
+    /* Registered before esp_matter::start(): esp_matter_ota_requestor_start() runs on kDnssdInitialized */
+    esp_err_t err = esp_matter_ota_requestor_set_config(cfg);
+    if (err != ESP_OK) return err;
+    ESP_LOGI(TAG, "Matter OTA requestor -> mf_ota (SoftwareVersion %" PRIu32 ", ProductID 0x%04x)",
+             mf_ota_get_sw_ver(), mf_ota_get_product_id());
+#endif
+    return ESP_OK;
+}

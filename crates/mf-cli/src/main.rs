@@ -1,6 +1,7 @@
 //! `matterforge` — single host binary: TypeScript device DSL → signed `logic.lbc` + custom
 //! ESP32 Matter firmware (compiler-free link), hot-reload push and flashing.
 
+mod ota;
 mod project;
 
 use std::path::{Path, PathBuf};
@@ -9,10 +10,12 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 
+use mf_bundle::matter_ota::TEST_VENDOR_ID;
 use mf_bundle::{
     check_compat, decode_bundle, verify_bundle, BundleError, MF_LOGIC_HEADER_LEN,
     MF_LOGIC_PARTITION_SIZE, MF_STDLIB_FINGERPRINT,
 };
+use mf_bundle::{MatterOtaOptions, OtaEnvelope, OtaKind, SigningKey};
 use mf_js::{CheckOptions, CheckOutput, SdkSource};
 use project::Project;
 
@@ -59,7 +62,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// `check` + signed logic.lbc + device_manifest.o, and with an SDK: firmware.elf / firmware.bin.
+    /// `check` + signed logic.lbc, logic.ota, fctry.bin, device_manifest.o, and with an SDK:
+    /// firmware.elf / firmware.bin / firmware.mffw / combo.mfot / update.ota.
     Build {
         #[command(flatten)]
         target: Target,
@@ -72,7 +76,9 @@ enum Command {
         #[arg(long)]
         no_link: bool,
     },
-    /// Build logic.lbc and hot-reload it over HTTP (`POST http://<host>/api/logic`).
+    /// Build and send a signed OTA payload over HTTP (`POST http://<host>/api/ota`): logic.lbc
+    /// (MTLG) when the device firmware already links every needed cluster (per `GET /api/status`),
+    /// else a relinked firmware + logic combo (MFOT).
     Push {
         /// Device host name or IP (optionally with :port or http:// prefix).
         host: String,
@@ -83,6 +89,23 @@ enum Command {
         /// HTTP timeout in seconds.
         #[arg(long, default_value_t = 10)]
         timeout: u64,
+        /// Always send firmware + logic (MFOT), even when the clusters match.
+        #[arg(long)]
+        force_firmware: bool,
+        /// Prebuilt chip×radio SDK used when a firmware update is needed.
+        #[arg(long)]
+        sdk: Option<PathBuf>,
+    },
+    /// Inspect a CSA Matter .ota (0x1BEEF11E), MFFW, MFOT or MTLG file: headers, SHA-256 digest
+    /// and Ed25519 signatures.
+    OtaInfo {
+        file: PathBuf,
+        /// Hex Ed25519 public key to verify against.
+        #[arg(long)]
+        pubkey: Option<String>,
+        /// Signing key file to derive the public key from.
+        #[arg(long)]
+        key: Option<PathBuf>,
     },
     /// Inspect a logic.lbc: header, signature, fingerprint, sections.
     Info {
@@ -136,6 +159,12 @@ struct SignArgs {
     seq: Option<u64>,
 }
 
+struct PushArgs {
+    timeout: u64,
+    force_firmware: bool,
+    sdk: Option<PathBuf>,
+}
+
 struct FlashArgs {
     sdk: Option<PathBuf>,
     port: Option<String>,
@@ -181,8 +210,23 @@ fn run(cmd: Command, source: SdkSource) -> Result<()> {
             target,
             sign,
             timeout,
-        } => push(&host, &target, &sign, timeout, source),
+            force_firmware,
+            sdk,
+        } => push(
+            &host,
+            &target,
+            &sign,
+            PushArgs {
+                timeout,
+                force_firmware,
+                sdk,
+            },
+            source,
+        ),
         Command::Info { lbc, pubkey, key } => info(&lbc, pubkey.as_deref(), key.as_deref()),
+        Command::OtaInfo { file, pubkey, key } => {
+            ota::ota_info(&file, pubkey.as_deref(), key.as_deref())
+        }
         Command::Flash {
             target,
             sign,
@@ -321,19 +365,52 @@ fn summary_json(out: &CheckOutput) -> serde_json::Value {
     })
 }
 
-struct BuildResult {
+/// Signed `logic.lbc` plus everything needed to wrap it into OTA envelopes.
+struct LogicArtifacts {
     out: CheckOutput,
     lbc: PathBuf,
-    elf: Option<PathBuf>,
-    sdk: Option<mf_linker::SdkManifest>,
+    bytes: Vec<u8>,
+    seq: u64,
+    key: SigningKey,
+}
+
+impl LogicArtifacts {
+    fn product_id(&self) -> u16 {
+        mf_bundle::product_id_for_name(&self.out.ir().name)
+    }
+
+    /// The OTA sequence doubles as the Matter `SoftwareVersion` (u32).
+    fn ota_seq(&self) -> Result<u32> {
+        u32::try_from(self.seq).with_context(|| {
+            format!(
+                "sequence {} does not fit the 32-bit OTA ota_seq / Matter SoftwareVersion",
+                self.seq
+            )
+        })
+    }
+}
+
+/// Linked firmware and its signed envelopes.
+struct FirmwareArtifacts {
+    elf: PathBuf,
+    sdk: mf_linker::SdkManifest,
+    /// `firmware.bin`, `firmware.mffw`, `combo.mfot` (+ bytes) and `update.ota`, when an app
+    /// image could be produced.
+    images: Option<FirmwareImages>,
+}
+
+struct FirmwareImages {
+    combo: PathBuf,
+    combo_bytes: Vec<u8>,
+}
+
+struct BuildResult {
+    logic: LogicArtifacts,
+    firmware: Option<FirmwareArtifacts>,
 }
 
 /// `check` + sign `logic.lbc` (no manifest/link).
-fn build_logic(
-    target: &Target,
-    sign: &SignArgs,
-    source: SdkSource,
-) -> Result<(CheckOutput, PathBuf, Vec<u8>)> {
+fn build_logic(target: &Target, sign: &SignArgs, source: SdkSource) -> Result<LogicArtifacts> {
     let out = check(target, source)?;
     let project = Project::new(&out.project_dir);
     let key = project.signing_key(sign.key.as_deref())?;
@@ -354,7 +431,13 @@ fn build_logic(
         bytes.len() as f64 * 100.0 / MF_LOGIC_PARTITION_SIZE as f64,
         &mf_bundle::verifying_key_hex(&key.verifying_key())[..16]
     );
-    Ok((out, lbc, bytes))
+    Ok(LogicArtifacts {
+        out,
+        lbc,
+        bytes,
+        seq,
+        key,
+    })
 }
 
 fn chip_for_board(board: &str) -> Result<String> {
@@ -374,14 +457,43 @@ fn chip_for_board(board: &str) -> Result<String> {
     }
 }
 
-fn build(
-    target: &Target,
-    sign: &SignArgs,
-    sdk: Option<&Path>,
-    no_link: bool,
-    source: SdkSource,
-) -> Result<BuildResult> {
-    let (out, lbc, _) = build_logic(target, sign, source)?;
+/// Wrap a signed payload into a CSA Matter `.ota` (test VID, per-project PID).
+fn write_matter_ota(path: &Path, payload: &[u8], logic: &LogicArtifacts, kind: &str) -> Result<()> {
+    let seq = logic.ota_seq()?;
+    let opts = MatterOtaOptions::new(
+        TEST_VENDOR_ID,
+        logic.product_id(),
+        seq,
+        &format!("{kind}-{seq}"),
+    );
+    let image = mf_bundle::pack_matter_ota(payload, &opts)?;
+    std::fs::write(path, &image).with_context(|| path.display().to_string())?;
+    println!(
+        "matter ota  {} ({} bytes, VID {:#06x} PID {:#06x} SoftwareVersion {seq}, payload {kind})",
+        path.display(),
+        image.len(),
+        opts.vendor_id,
+        opts.product_id
+    );
+    Ok(())
+}
+
+/// `fctry.bin` (NVS v2): the logic verify key + the project's Matter ProductID.
+fn write_fctry(logic: &LogicArtifacts) -> Result<PathBuf> {
+    let pubkey = logic.key.verifying_key().to_bytes();
+    let pid = logic.product_id();
+    let bytes = mf_bundle::generate_fctry_nvs(&pubkey, pid)?;
+    let path = logic.out.out_dir.join("fctry.bin");
+    std::fs::write(&path, &bytes).with_context(|| path.display().to_string())?;
+    println!(
+        "fctry       {} ({} bytes NVS v2 @ 0x18000: mf/logic_pubkey, mf/product_id {pid:#06x})",
+        path.display(),
+        bytes.len()
+    );
+    Ok(path)
+}
+
+fn write_manifest_obj(out: &CheckOutput) -> Result<PathBuf> {
     let obj_bytes = mf_linker::emit_device_manifest(out.cluster_ids.iter().copied())?;
     let obj = out.out_dir.join("device_manifest.o");
     std::fs::write(&obj, &obj_bytes)?;
@@ -391,15 +503,18 @@ fn build(
         obj_bytes.len(),
         cluster_names(&out.cluster_ids).join(", ")
     );
-    if no_link {
-        return Ok(BuildResult {
-            out,
-            lbc,
-            elf: None,
-            sdk: None,
-        });
-    }
+    Ok(obj)
+}
 
+/// Link `firmware.elf` against an SDK and produce `firmware.bin` + signed `firmware.mffw`,
+/// `combo.mfot` and `update.ota`. `Ok(None)` when no SDK is available (and none was requested).
+fn link_and_package(
+    logic: &LogicArtifacts,
+    obj: &Path,
+    sdk: Option<&Path>,
+    product_id: u16,
+) -> Result<Option<FirmwareArtifacts>> {
+    let out = &logic.out;
     let chip = chip_for_board(&out.ir().board)?;
     let radio = if out.ir().radio.is_empty() {
         "wifi".to_string()
@@ -415,12 +530,7 @@ fn build(
             );
         }
         println!("firmware    skipped (no SDK for {chip}-{radio}; pass --sdk <dir> or install one into ~/.matterforge/sdk)");
-        return Ok(BuildResult {
-            out,
-            lbc,
-            elf: None,
-            sdk: None,
-        });
+        return Ok(None);
     };
     let manifest = mf_linker::SdkManifest::load(&sdk_dir)?;
     if manifest.chip != chip {
@@ -432,7 +542,7 @@ fn build(
         );
     }
     let elf = out.out_dir.join("firmware.elf");
-    let report = mf_linker::link_firmware(&sdk_dir, &obj, &elf)?;
+    let report = mf_linker::link_firmware(&sdk_dir, obj, &elf)?;
     println!(
         "firmware    {} ({} bytes, linked in {:.2?})",
         report.elf.display(),
@@ -447,46 +557,145 @@ fn build(
             std::fs::metadata(&bin)?.len()
         ),
         Err(e @ mf_linker::LinkerError::ToolNotFound { .. }) => {
-            println!("image       skipped: {e}")
+            println!("image       skipped: {e}");
+            return Ok(Some(FirmwareArtifacts {
+                elf,
+                sdk: manifest,
+                images: None,
+            }));
         }
         Err(e) => return Err(e.into()),
     }
-    Ok(BuildResult {
-        out,
-        lbc,
-        elf: Some(elf),
-        sdk: Some(manifest),
-    })
+
+    let firmware = std::fs::read(&bin)?;
+    let fw_stdlib_fp = match &manifest.stdlib_fingerprint {
+        Some(fp) => hex::decode(fp.trim())
+            .ok()
+            .and_then(|b| <[u8; 8]>::try_from(b).ok())
+            .with_context(|| format!("SDK stdlib fingerprint `{fp}` is not 8 hex bytes"))?,
+        None => MF_STDLIB_FINGERPRINT,
+    };
+    let envelope = |kind: OtaKind, logic_bytes: Vec<u8>| -> Result<OtaEnvelope> {
+        Ok(OtaEnvelope {
+            kind,
+            ota_seq: logic.ota_seq()?,
+            chip_id: mf_bundle::chip_id_for_name(&chip)
+                .with_context(|| format!("no ESP chip ID for `{chip}`"))?,
+            product_id,
+            fw_stdlib_fp,
+            fw_cluster_mask: mf_linker::cluster_mask(out.cluster_ids.iter().copied())?,
+            firmware: firmware.clone(),
+            logic: logic_bytes,
+        })
+    };
+    let mffw = envelope(OtaKind::Firmware, Vec::new())?.encode_signed(&logic.key)?;
+    let mffw_path = out.out_dir.join("firmware.mffw");
+    std::fs::write(&mffw_path, &mffw)?;
+    let combo_bytes = envelope(OtaKind::Combo, logic.bytes.clone())?.encode_signed(&logic.key)?;
+    let combo = out.out_dir.join("combo.mfot");
+    std::fs::write(&combo, &combo_bytes)?;
+    println!(
+        "ota         {} ({} bytes MFFW), {} ({} bytes MFOT, cluster mask {:#05x})",
+        mffw_path.display(),
+        mffw.len(),
+        combo.display(),
+        combo_bytes.len(),
+        mf_linker::cluster_mask(out.cluster_ids.iter().copied())?
+    );
+    write_matter_ota(&out.out_dir.join("update.ota"), &combo_bytes, logic, "MFOT")?;
+    Ok(Some(FirmwareArtifacts {
+        elf,
+        sdk: manifest,
+        images: Some(FirmwareImages { combo, combo_bytes }),
+    }))
 }
 
-fn logic_url(host: &str) -> String {
+fn build(
+    target: &Target,
+    sign: &SignArgs,
+    sdk: Option<&Path>,
+    no_link: bool,
+    source: SdkSource,
+) -> Result<BuildResult> {
+    let logic = build_logic(target, sign, source)?;
+    write_matter_ota(
+        &logic.out.out_dir.join("logic.ota"),
+        &logic.bytes,
+        &logic,
+        "MTLG",
+    )?;
+    write_fctry(&logic)?;
+    let obj = write_manifest_obj(&logic.out)?;
+    let firmware = if no_link {
+        None
+    } else {
+        link_and_package(&logic, &obj, sdk, logic.product_id())?
+    };
+    Ok(BuildResult { logic, firmware })
+}
+
+fn device_base_url(host: &str) -> String {
     let base = if host.starts_with("http://") || host.starts_with("https://") {
         host.to_string()
     } else {
         format!("http://{host}")
     };
-    format!("{}/api/logic", base.trim_end_matches('/'))
+    base.trim_end_matches('/').to_string()
 }
 
 fn push(
     host: &str,
     target: &Target,
     sign: &SignArgs,
-    timeout: u64,
+    args: PushArgs,
     source: SdkSource,
 ) -> Result<()> {
-    let (_, _, bytes) = build_logic(target, sign, source)?;
-    let url = logic_url(host);
+    let base = device_base_url(host);
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(timeout)))
+        .timeout_global(Some(Duration::from_secs(args.timeout)))
         .http_status_as_error(false)
         .build()
         .into();
+
+    let logic = build_logic(target, sign, source)?;
+    let needed_mask = mf_linker::cluster_mask(logic.out.cluster_ids.iter().copied())?;
+    let status = ota::fetch_status(&agent, &format!("{base}/api/status"));
+    if let Some(max) = status.as_ref().map(ota::status_max_seq) {
+        if logic.seq <= max {
+            bail!(
+                "the device already accepted sequence {max}; anti-rollback rejects seq {} (pass --seq > {max})",
+                logic.seq
+            );
+        }
+    }
+    let plan = ota::plan_push(status.as_ref(), needed_mask, args.force_firmware);
+    println!("plan        {}: {}", plan.kind.as_str(), plan.reason);
+
+    let (payload, kind) = if plan.kind == mf_bundle::PayloadKind::Combo {
+        let product_id = ota::envelope_product_id(status.as_ref(), logic.product_id())?;
+        let obj = write_manifest_obj(&logic.out)?;
+        let fw = link_and_package(&logic, &obj, args.sdk.as_deref(), product_id)?;
+        match fw.and_then(|f| f.images) {
+            Some(images) => {
+                println!("payload     {}", images.combo.display());
+                (images.combo_bytes, "MFOT")
+            }
+            None => bail!(
+                "{} but no firmware image could be built: pass --sdk <dir> (or install the \
+                 SDK into ~/.matterforge/sdk)",
+                plan.reason
+            ),
+        }
+    } else {
+        (logic.bytes.clone(), "MTLG")
+    };
+
+    let url = format!("{base}/api/ota");
     let start = Instant::now();
     let mut resp = agent
         .post(&url)
         .header("Content-Type", "application/octet-stream")
-        .send(&bytes[..])
+        .send(&payload[..])
         .with_context(|| format!("POST {url}"))?;
     let status = resp.status();
     let body = resp.body_mut().read_to_string().unwrap_or_default();
@@ -494,8 +703,8 @@ fn push(
         bail!("{url} answered {status}: {}", body.trim());
     }
     println!(
-        "pushed      {} bytes to {url} in {:.0?} ({status}) {}",
-        bytes.len(),
+        "pushed      {kind} {} bytes to {url} in {:.0?} ({status}) {}",
+        payload.len(),
         start.elapsed(),
         body.trim()
     );
@@ -605,7 +814,7 @@ fn flash(target: &Target, sign: &SignArgs, args: FlashArgs, source: SdkSource) -
         espflash: None,
     };
     if args.logic_only {
-        let (out, lbc, _) = build_logic(target, sign, source)?;
+        let LogicArtifacts { out, lbc, .. } = build_logic(target, sign, source)?;
         let chip = chip_for_board(&out.ir().board)?;
         let mut manifest: mf_linker::SdkManifest =
             serde_json::from_str("{}").expect("SdkManifest defaults");
@@ -619,15 +828,15 @@ fn flash(target: &Target, sign: &SignArgs, args: FlashArgs, source: SdkSource) -
         return Ok(());
     }
     let res = build(target, sign, args.sdk.as_deref(), false, source)?;
-    let (Some(elf), Some(manifest)) = (res.elf, res.sdk) else {
+    let Some(fw) = res.firmware else {
         bail!("flashing firmware needs a prebuilt SDK (--sdk <dir>); use --logic-only to only update logic.lbc");
     };
-    mf_linker::flash_device(&manifest, &elf, Some(&res.lbc), &opts)?;
+    mf_linker::flash_device(&fw.sdk, &fw.elf, Some(&res.logic.lbc), &opts)?;
     println!(
         "flashed     {} + {} ({})",
-        elf.display(),
-        res.lbc.display(),
-        res.out.ir().name
+        fw.elf.display(),
+        res.logic.lbc.display(),
+        res.logic.out.ir().name
     );
     Ok(())
 }

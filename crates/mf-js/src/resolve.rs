@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 
 use oxc_resolver::{ResolveOptions, Resolver};
 
+use crate::modules::{embedded, file_source, is_builtin, load_virtual, missing_builtin};
+pub use crate::modules::{ModuleId, ModuleSource, VIRTUAL_PREFIX};
 use crate::transform::SourceLang;
 use crate::JsError;
-
-pub const VIRTUAL_PREFIX: &str = "mf-virtual:";
 
 /// Where built-in modules (`@matterforge/sdk`, `@matterforge/drivers/*`, `@matter/model`) come from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -21,73 +21,10 @@ pub enum SdkSource {
     Embedded,
 }
 
-const EMBEDDED: &[(&str, &str, SourceLang)] = &[
-    (
-        "@matterforge/sdk",
-        include_str!("js/sdk.js"),
-        SourceLang::Js,
-    ),
-    (
-        "@matterforge/sdk/runtime",
-        include_str!("js/runtime.device.js"),
-        SourceLang::Js,
-    ),
-    ("mf:model", include_str!("js/model.js"), SourceLang::Js),
-    ("@matter/model", include_str!("js/model.js"), SourceLang::Js),
-    (
-        "@matterforge/drivers/bme280",
-        include_str!("js/drivers/bme280.js"),
-        SourceLang::Js,
-    ),
-    (
-        "@matterforge/drivers/bme280/device",
-        include_str!("js/drivers/bme280.device.ts"),
-        SourceLang::Ts,
-    ),
-];
-
 pub(crate) const PRELUDE: &str = include_str!("js/prelude.js");
 
 /// Name of the optional prebuilt `@matter/model` bundle inside `packages/sdk/dist/`.
 pub const MATTER_MODEL_BUNDLE: &str = "matter-model.bundle.js";
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum ModuleId {
-    File(PathBuf),
-    Virtual(String),
-}
-
-impl ModuleId {
-    /// Module name as seen by rquickjs (absolute path or `mf-virtual:<spec>`).
-    pub fn to_name(&self) -> String {
-        match self {
-            ModuleId::File(p) => p.to_string_lossy().into_owned(),
-            ModuleId::Virtual(s) => format!("{VIRTUAL_PREFIX}{s}"),
-        }
-    }
-
-    pub fn from_name(name: &str) -> Self {
-        match name.strip_prefix(VIRTUAL_PREFIX) {
-            Some(v) => ModuleId::Virtual(v.to_string()),
-            None => ModuleId::File(PathBuf::from(name)),
-        }
-    }
-
-    pub fn display(&self) -> String {
-        match self {
-            ModuleId::File(p) => p.display().to_string(),
-            ModuleId::Virtual(s) => format!("<embedded {s}>"),
-        }
-    }
-}
-
-fn is_builtin(spec: &str) -> bool {
-    spec == "@matterforge/sdk"
-        || spec.starts_with("@matterforge/sdk/")
-        || spec.starts_with("@matterforge/drivers/")
-        || spec == "@matter/model"
-        || spec == "mf:model"
-}
 
 /// Walk up from `start` looking for a MatterForge `packages/sdk`.
 pub fn find_packages_dir(start: &Path) -> Option<PathBuf> {
@@ -254,47 +191,29 @@ impl ModuleResolver {
     /// Source text + language for a module.
     pub fn load(&self, id: &ModuleId) -> Result<(String, SourceLang), JsError> {
         match id {
-            ModuleId::Virtual(spec) => embedded(spec)
-                .map(|(src, lang)| (src.to_string(), lang))
-                .ok_or_else(|| missing_builtin(spec)),
+            ModuleId::Virtual(spec) => load_virtual(spec),
             ModuleId::File(p) => {
                 let src = std::fs::read_to_string(p)
                     .map_err(|e| JsError::Other(format!("cannot read {}: {e}", p.display())))?;
-                let name = p.to_string_lossy();
-                if name.ends_with(".json") {
-                    return Ok((format!("export default {};\n", src.trim()), SourceLang::Js));
-                }
-                if name.ends_with(".cjs") {
-                    return Ok((wrap_cjs(&src), SourceLang::Js));
-                }
-                Ok((src, SourceLang::from_path(&name)))
+                Ok(file_source(&p.to_string_lossy(), src))
             }
         }
     }
 }
 
-fn embedded(spec: &str) -> Option<(&'static str, SourceLang)> {
-    EMBEDDED
-        .iter()
-        .find(|(n, _, _)| *n == spec)
-        .map(|(_, s, l)| (*s, *l))
-}
+impl ModuleSource for ModuleResolver {
+    fn resolve(&self, importer: Option<&ModuleId>, spec: &str) -> Result<ModuleId, JsError> {
+        ModuleResolver::resolve(self, importer, spec)
+    }
 
-fn missing_builtin(spec: &str) -> JsError {
-    let known: Vec<&str> = EMBEDDED
-        .iter()
-        .map(|(n, _, _)| *n)
-        .filter(|n| !n.starts_with("mf:"))
-        .collect();
-    JsError::Other(format!(
-        "built-in module `{spec}` not found on disk (packages/ or node_modules) and not embedded (embedded: {})",
-        known.join(", ")
-    ))
-}
+    fn load(&self, id: &ModuleId) -> Result<(String, SourceLang), JsError> {
+        ModuleResolver::load(self, id)
+    }
 
-/// Minimal CommonJS → ESM shim for dependency-free `.cjs` files.
-fn wrap_cjs(src: &str) -> String {
-    format!(
-        "const module = {{ exports: {{}} }};\n(function (module, exports) {{\n{src}\n}})(module, module.exports);\nexport default module.exports;\n"
-    )
+    fn contains(&self, id: &ModuleId) -> bool {
+        match id {
+            ModuleId::File(p) => p.is_file(),
+            ModuleId::Virtual(_) => true,
+        }
+    }
 }

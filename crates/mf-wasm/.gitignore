@@ -1,0 +1,2 @@
+# wasm-bindgen output (`scripts`/`packages/web` consume it from here)
+/pkg/

@@ -1,17 +1,23 @@
 //! Prebuilt `chip × radio` SDK (`sdk-manifest.json` + stripped `.a` archives + `link.rsp` + GNU `ld`).
 
 use std::path::{Path, PathBuf};
+#[cfg(feature = "native")]
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(feature = "native")]
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{run_tool, which, LinkerError};
+use crate::LinkerError;
+#[cfg(feature = "native")]
+use crate::{run_tool, which};
 
 pub const SDK_MANIFEST_FILE: &str = "sdk-manifest.json";
 /// Optional token in `link.rsp` marking where `device_manifest.o` goes. Without it, the
 /// object is placed first so its `wrap_*` references are resolved from the archives that follow.
 pub const MANIFEST_OBJ_PLACEHOLDER: &str = "@DEVICE_MANIFEST_O@";
+#[cfg(feature = "native")]
 const DEFAULT_LD: &str = "riscv32-esp-elf-ld";
 
 fn default_schema() -> u32 {
@@ -156,6 +162,7 @@ impl SdkManifest {
     }
 
     /// The bundled `ld` if present, else `riscv32-esp-elf-ld` from `PATH`.
+    #[cfg(feature = "native")]
     pub fn ld_path(&self) -> Result<PathBuf, LinkerError> {
         if let Some(ld) = &self.ld {
             let p = self.root.join(ld);
@@ -213,6 +220,7 @@ pub struct LinkReport {
     pub command: String,
 }
 
+#[cfg(feature = "native")]
 fn rsp_quote(p: &Path) -> String {
     let s = p.to_string_lossy();
     if s.chars()
@@ -224,6 +232,7 @@ fn rsp_quote(p: &Path) -> String {
     }
 }
 
+#[cfg(feature = "native")]
 fn absolute(p: &Path) -> Result<PathBuf, LinkerError> {
     Ok(if p.is_absolute() {
         p.to_path_buf()
@@ -234,6 +243,7 @@ fn absolute(p: &Path) -> Result<PathBuf, LinkerError> {
 
 /// Link `firmware.elf` = prebuilt SDK archives + `device_manifest.o` via `ld @link.rsp`
 /// (run from the SDK root, so `link.rsp` may use SDK-relative paths).
+#[cfg(feature = "native")]
 pub fn link_firmware(
     sdk_dir: &Path,
     manifest_obj: &Path,

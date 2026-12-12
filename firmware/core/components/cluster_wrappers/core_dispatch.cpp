@@ -32,6 +32,21 @@ extern "C" const mf_cluster_reg_t *mf_core_find_cluster(uint32_t cluster_id)
     return nullptr;
 }
 
+extern "C" bool mf_core_has_cluster(uint32_t cluster_id)
+{
+    return mf_core_find_cluster(cluster_id) != nullptr;
+}
+
+extern "C" uint32_t mf_core_linked_cluster_mask(void)
+{
+    uint32_t mask = 0, n = mf_core_cluster_count();
+    for (uint32_t i = 0; i < n; i++) {
+        int bit = mf_cluster_canonical_bit(g_device_clusters[i].cluster_id);
+        if (bit >= 0 && g_device_clusters[i].create_fn) mask |= 1u << bit;
+    }
+    return mask;
+}
+
 extern "C" void *mf_core_create_cluster(void *endpoint, uint32_t cluster_id, void *config)
 {
     const mf_cluster_reg_t *reg = mf_core_find_cluster(cluster_id);

@@ -304,3 +304,17 @@ fn registry_is_consistent() {
         assert!(c.symbol.starts_with("wrap_"));
     }
 }
+
+#[test]
+fn cluster_mask_follows_registry_order() {
+    assert_eq!(cluster_mask([]).unwrap(), 0);
+    assert_eq!(cluster_mask([0x0402]).unwrap(), 1);
+    assert_eq!(cluster_mask([0x0006, 0x0008, 0x0006]).unwrap(), 0b11000);
+    assert_eq!(cluster_mask(CLUSTERS.iter().map(|c| c.id)).unwrap(), 0xFFF);
+    assert!(matches!(
+        cluster_mask([0x1234]),
+        Err(LinkerError::UnknownCluster(0x1234))
+    ));
+    let slugs: Vec<&str> = clusters_in_mask(0b11000).map(|c| c.slug).collect();
+    assert_eq!(slugs, ["on_off", "level_control"]);
+}

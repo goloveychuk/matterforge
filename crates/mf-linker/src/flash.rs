@@ -1,4 +1,4 @@
-//! Flashing and ESP app-image generation.
+//! Serial flashing, monitoring and SDK-aware `firmware.bin` generation (`native` feature).
 //!
 //! Uses the embedded `espflash` 4.x **library** (no external tools needed). An external `espflash`
 //! CLI can still be forced with [`FlashOptions::espflash`] / `$MATTERFORGE_ESPFLASH`, which is also
@@ -7,21 +7,16 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::str::FromStr;
 use std::time::Duration;
 
 use espflash::connection::{Connection, ResetAfterOperation, ResetBeforeOperation};
-use espflash::flasher::{FlashData, FlashFrequency, FlashMode, FlashSettings, FlashSize, Flasher};
+use espflash::flasher::Flasher;
 use espflash::image_format::idf::IdfBootloaderFormat;
-use espflash::target::{Chip, ProgressCallbacks, XtalFrequency};
+use espflash::target::{Chip, ProgressCallbacks};
 use serialport::{SerialPortType, UsbPortInfo};
 
-use crate::{run_interactive, run_tool, LinkerError, SdkManifest};
-
-/// `logic_a` partition offset (`DESIGN.md §3`).
-pub const LOGIC_A_OFFSET: u32 = 0x3E_0000;
-/// `logic_b` partition offset (`DESIGN.md §3`).
-pub const LOGIC_B_OFFSET: u32 = 0x3F_0000;
+use crate::image::{self, esp_err, flash_settings, image_bytes, parse_chip};
+use crate::{run_interactive, run_tool, LinkerError, SdkManifest, LOGIC_A_OFFSET};
 
 /// USB vendor IDs of common ESP32 serial bridges (Espressif USB-Serial-JTAG, CP210x, CH34x, FTDI).
 const ESP_USB_VIDS: [u16; 4] = [0x303A, 0x10C4, 0x1A86, 0x0403];
@@ -43,63 +38,28 @@ pub fn espflash_path(explicit: Option<&Path>) -> Option<PathBuf> {
         .or_else(|| std::env::var_os("MATTERFORGE_ESPFLASH").map(PathBuf::from))
 }
 
-fn esp_err(e: espflash::Error) -> LinkerError {
-    LinkerError::Flash(e.to_string())
-}
-
 fn chip(sdk: &SdkManifest) -> Result<Chip, LinkerError> {
-    Chip::from_str(&sdk.chip.to_ascii_lowercase())
-        .map_err(|_| LinkerError::Flash(format!("unsupported chip `{}`", sdk.chip)))
-}
-
-fn serde_enum<T: serde::de::DeserializeOwned>(s: String) -> Option<T> {
-    serde_json::from_value(serde_json::Value::String(s)).ok()
-}
-
-fn flash_settings(sdk: &SdkManifest) -> Result<FlashSettings, LinkerError> {
-    let size: FlashSize =
-        serde_enum(sdk.flash.flash_size.to_ascii_uppercase()).ok_or_else(|| {
-            LinkerError::Flash(format!("invalid flash size `{}`", sdk.flash.flash_size))
-        })?;
-    let mode = match &sdk.flash.flash_mode {
-        Some(m) => Some(
-            serde_enum::<FlashMode>(m.to_ascii_lowercase())
-                .ok_or_else(|| LinkerError::Flash(format!("invalid flash mode `{m}`")))?,
-        ),
-        None => None,
-    };
-    let freq = match &sdk.flash.flash_freq {
-        Some(f) => {
-            let digits: String = f.chars().take_while(|c| c.is_ascii_digit()).collect();
-            Some(
-                serde_enum::<FlashFrequency>(format!("{digits}MHz"))
-                    .ok_or_else(|| LinkerError::Flash(format!("invalid flash frequency `{f}`")))?,
-            )
-        }
-        None => None,
-    };
-    Ok(FlashSettings::new(mode, Some(size), freq))
+    parse_chip(&sdk.chip)
 }
 
 fn app_image<'a>(sdk: &SdkManifest, elf: &'a [u8]) -> Result<IdfBootloaderFormat<'a>, LinkerError> {
-    let flash_data = FlashData::new(
-        flash_settings(sdk)?,
-        0,
-        None,
-        chip(sdk)?,
-        XtalFrequency::_40Mhz,
-    );
+    let chip = chip(sdk)?;
+    let settings = flash_settings(
+        chip,
+        &sdk.flash.flash_size,
+        sdk.flash.flash_mode.as_deref(),
+        sdk.flash.flash_freq.as_deref(),
+    )?;
     let pt = sdk.file(&sdk.flash.partition_table);
     let bl = sdk.file(&sdk.flash.bootloader);
-    IdfBootloaderFormat::new(
+    image::app_image(
         elf,
-        &flash_data,
+        chip,
+        settings,
         pt.as_deref(),
         bl.as_deref(),
         Some(sdk.flash.partition_table_offset),
-        None,
     )
-    .map_err(esp_err)
 }
 
 /// `firmware.elf` → ESP app image `firmware.bin` (what `espflash save-image` produces).
@@ -134,11 +94,7 @@ pub fn elf_to_bin(
     }
     let data = std::fs::read(elf)?;
     let image = app_image(sdk, &data)?;
-    let mut out = Vec::new();
-    for seg in image.ota_segments() {
-        out.extend_from_slice(&seg.data);
-    }
-    std::fs::write(bin, out)?;
+    std::fs::write(bin, image_bytes(image))?;
     Ok(())
 }
 

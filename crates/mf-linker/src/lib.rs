@@ -1,26 +1,38 @@
 //! Compiler-free firmware linking for MatterForge ("Model L").
 //!
 //! * [`emit_device_manifest`] — pure-Rust ELF32 RISC-V `device_manifest.o` emitter.
+//! * [`elf_to_esp_bin`] — pure-Rust `firmware.elf` → ESP app image (`espflash` library).
 //! * [`SdkManifest`] / [`link_firmware`] — prebuilt SDK loader and `riscv32-esp-elf-ld @link.rsp` runner.
 //! * [`elf_to_bin`] / [`flash_device`] / [`flash_logic`] / [`monitor`] — embedded `espflash` library
 //!   (an external `espflash` CLI can be forced via [`FlashOptions::espflash`] / `$MATTERFORGE_ESPFLASH`).
+//!
+//! Everything that spawns processes or touches serial ports is behind the default `native` feature;
+//! with `default-features = false` the crate builds for `wasm32-unknown-unknown`.
 
 mod elf;
+#[cfg(feature = "native")]
 mod flash;
+mod image;
 mod sdk;
 
 pub use elf::{
     emit_device_manifest, manifest_clusters, EF_RISCV_RVC, EM_RISCV, ENTRY_SIZE, R_RISCV_32,
     SEC_COUNT, SEC_MANIFEST, SEC_MANIFEST_RELA, SEC_STR, SYM_CLUSTERS, SYM_COUNT,
 };
-pub use flash::{
-    elf_to_bin, espflash_path, flash_device, flash_logic, monitor, FlashOptions, LOGIC_A_OFFSET,
-    LOGIC_B_OFFSET,
-};
+#[cfg(feature = "native")]
+pub use flash::{elf_to_bin, espflash_path, flash_device, flash_logic, monitor, FlashOptions};
+pub use image::{elf_to_esp_bin, flash_settings, parse_chip};
+#[cfg(feature = "native")]
+pub use sdk::link_firmware;
 pub use sdk::{
-    default_sdk_cache_dir, link_firmware, resolve_sdk_dir, FlashLayout, LinkReport, SdkManifest,
+    default_sdk_cache_dir, resolve_sdk_dir, FlashLayout, LinkReport, SdkManifest,
     MANIFEST_OBJ_PLACEHOLDER, SDK_MANIFEST_FILE,
 };
+
+/// `logic_a` partition offset (`DESIGN.md §3`).
+pub const LOGIC_A_OFFSET: u32 = 0x3E_0000;
+/// `logic_b` partition offset (`DESIGN.md §3`).
+pub const LOGIC_B_OFFSET: u32 = 0x3F_0000;
 
 /// A v1 starter cluster: slug, Matter cluster ID and `libcluster_wrappers.a` constructor symbol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +114,26 @@ pub fn cluster_by_id(id: u32) -> Option<&'static ClusterDef> {
     CLUSTERS.iter().find(|c| c.id == id)
 }
 
+/// `fw_cluster_mask` of `mf_ota_header_t`: bit `i` is set when [`CLUSTERS`]`[i]` is linked.
+pub fn cluster_mask<I: IntoIterator<Item = u32>>(ids: I) -> Result<u32, LinkerError> {
+    ids.into_iter().try_fold(0u32, |mask, id| {
+        let i = CLUSTERS
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or(LinkerError::UnknownCluster(id))?;
+        Ok(mask | (1 << i))
+    })
+}
+
+/// The starter clusters selected by a `fw_cluster_mask`.
+pub fn clusters_in_mask(mask: u32) -> impl Iterator<Item = &'static ClusterDef> {
+    CLUSTERS
+        .iter()
+        .enumerate()
+        .filter(move |(i, _)| mask & (1 << i) != 0)
+        .map(|(_, c)| c)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LinkerError {
     #[error("cluster {id:#06x} has no v1 starter wrapper (supported: {list})", id = .0, list = supported_list())]
@@ -131,6 +163,7 @@ fn supported_list() -> String {
 }
 
 /// Locate an executable on `PATH`.
+#[cfg(feature = "native")]
 pub(crate) fn which(name: &str) -> Option<std::path::PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -139,6 +172,7 @@ pub(crate) fn which(name: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Run a command, capturing output; non-zero exit becomes [`LinkerError::ToolFailed`].
+#[cfg(feature = "native")]
 pub(crate) fn run_tool(cmd: &mut std::process::Command) -> Result<String, LinkerError> {
     let rendered = format!("{cmd:?}");
     let out = cmd.output()?;
@@ -155,6 +189,7 @@ pub(crate) fn run_tool(cmd: &mut std::process::Command) -> Result<String, Linker
 }
 
 /// Run an interactive command (progress bars, serial monitor) with inherited stdio.
+#[cfg(feature = "native")]
 pub(crate) fn run_interactive(cmd: &mut std::process::Command) -> Result<(), LinkerError> {
     let rendered = format!("{cmd:?}");
     let status = cmd.status()?;

@@ -17,8 +17,8 @@ serde_json.workspace = true
 hex.workspace = true
 ureq.workspace = true
 mf-bundle.workspace = true
-mf-linker.workspace = true
-mf-js.workspace = true
+mf-linker = { workspace = true, features = ["native"] }
+mf-js = { workspace = true, features = ["host"] }
 
 [dev-dependencies]
 serde_json.workspace = true

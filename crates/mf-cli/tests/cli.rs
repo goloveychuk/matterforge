@@ -120,6 +120,58 @@ fn build_sign_and_info() {
     let obj = std::fs::read(build.join("device_manifest.o")).unwrap();
     assert_eq!(&obj[..4], b"\x7fELF");
 
+    // fctry.bin: NVS v2 with the verify key and the per-project Matter ProductID.
+    let fctry = std::fs::read(build.join("fctry.bin")).unwrap();
+    assert_eq!(fctry.len(), 0x6000);
+    let entries = mf_bundle::parse_nvs(&fctry).unwrap();
+    let pubkey = std::fs::read_to_string(dir.join(".matterforge/signing.pub")).unwrap();
+    let pid = mf_bundle::product_id_for_name("demo");
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| (e.namespace.as_str(), e.key.as_str(), e.value.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "mf",
+                "logic_pubkey",
+                mf_bundle::NvsValue::Blob(hex::decode(pubkey.trim()).unwrap())
+            ),
+            ("mf", "product_id", mf_bundle::NvsValue::U16(pid)),
+        ]
+    );
+
+    // logic.ota: CSA Matter OTA image wrapping the signed MTLG bundle.
+    let ota = std::fs::read(build.join("logic.ota")).unwrap();
+    let parsed = mf_bundle::parse_matter_ota(&ota).unwrap();
+    assert_eq!(parsed.header.vendor_id, 0xFFF1);
+    assert_eq!(parsed.header.product_id, pid);
+    assert_eq!(parsed.header.software_version, 42);
+    assert_eq!(parsed.payload, bytes);
+    let out = ok(bin()
+        .arg("ota-info")
+        .arg(build.join("logic.ota"))
+        .output()
+        .unwrap());
+    assert!(
+        out.contains("CSA Matter OTA image") && out.contains("(VALID"),
+        "{out}"
+    );
+    assert!(
+        out.contains("MTLG logic bundle") && out.contains("signature     VALID"),
+        "{out}"
+    );
+    let mut t = ota.clone();
+    *t.last_mut().unwrap() ^= 1;
+    std::fs::write(build.join("tampered.ota"), &t).unwrap();
+    let out = bin()
+        .arg("ota-info")
+        .arg(build.join("tampered.ota"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("digest mismatch"));
+
     // `info` finds .matterforge/signing.key next to the build dir and verifies the signature.
     let out = ok(bin().arg("info").arg(&lbc).output().unwrap());
     assert!(out.contains("signature     VALID"), "{out}");
@@ -194,53 +246,111 @@ fn check_reports_isolation_errors() {
     );
 }
 
-#[test]
-fn push_posts_signed_bundle() {
-    let dir = init_project("push");
+/// Minimal HTTP server answering `responses` in order; returns `(request line, body)` per request.
+fn serve(
+    responses: Vec<&'static str>,
+) -> (String, std::thread::JoinHandle<Vec<(String, Vec<u8>)>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut sock, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(sock.try_clone().unwrap());
-        let mut request_line = String::new();
-        reader.read_line(&mut request_line).unwrap();
-        let mut len = 0usize;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" || line.is_empty() {
-                break;
+    let addr = listener.local_addr().unwrap().to_string();
+    let handle = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for body in responses {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(sock.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
             }
-            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                len = v.trim().parse().unwrap();
-            }
+            let mut req_body = vec![0u8; len];
+            reader.read_exact(&mut req_body).unwrap();
+            sock.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            seen.push((request_line, req_body));
         }
-        let mut body = vec![0u8; len];
-        reader.read_exact(&mut body).unwrap();
-        sock.write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"slot\":\"b\"}  ",
-        )
-        .unwrap();
-        (request_line, body)
+        seen
     });
+    (addr, handle)
+}
+
+fn status_json(mask: u32) -> &'static str {
+    Box::leak(
+        format!(
+            r#"{{"chip":"esp32c6","stdlib_fingerprint":"{}","linked_cluster_mask":{mask},"max_ota_seq":5,"product_id":{}}}"#,
+            mf_bundle::MF_STDLIB_FINGERPRINT_HEX.trim(),
+            mf_bundle::product_id_for_name("demo")
+        )
+        .into_boxed_str(),
+    )
+}
+
+#[test]
+fn push_posts_signed_logic_when_clusters_match() {
+    let dir = init_project("push");
+    // Firmware links on_off (bit 3) + level_control (bit 4): the logic-only update suffices.
+    let (addr, server) = serve(vec![
+        status_json(0b11000),
+        r#"{"ok":true,"slot":"logic_b"}"#,
+    ]);
     let out = ok(bin()
         .current_dir(&dir)
         .arg("push")
-        .arg(addr.to_string())
+        .arg(&addr)
         .output()
         .unwrap());
-    assert!(out.contains("pushed"), "{out}");
-    let (request_line, body) = server.join().unwrap();
     assert!(
-        request_line.starts_with("POST /api/logic "),
-        "{request_line}"
+        out.contains("plan        MTLG") && out.contains("pushed      MTLG"),
+        "{out}"
     );
+    let seen = server.join().unwrap();
+    assert!(seen[0].0.starts_with("GET /api/status "), "{}", seen[0].0);
+    assert!(seen[1].0.starts_with("POST /api/ota "), "{}", seen[1].0);
+    let body = &seen[1].1;
     assert_eq!(
         body,
-        std::fs::read(dir.join(".matterforge/build/logic.lbc")).unwrap()
+        &std::fs::read(dir.join(".matterforge/build/logic.lbc")).unwrap()
     );
     let key = mf_bundle::load_signing_key(&dir.join(".matterforge/signing.key")).unwrap();
-    mf_bundle::verify_bundle(&body, &key.verifying_key()).unwrap();
+    mf_bundle::verify_bundle(body, &key.verifying_key()).unwrap();
+}
+
+#[test]
+fn push_needing_new_cluster_requires_sdk() {
+    let dir = init_project("push-escalate");
+    let home = dir.parent().unwrap().join("mf-home");
+    // Firmware without on_off: escalation to MFOT needs an SDK to relink.
+    let (addr, server) = serve(vec![status_json(0b1)]);
+    let out = bin()
+        .current_dir(&dir)
+        .env("MATTERFORGE_HOME", &home)
+        .env_remove("MATTERFORGE_SDK")
+        .arg("push")
+        .arg(&addr)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("plan        MFOT") && stdout.contains("on_off"),
+        "{stdout}"
+    );
+    assert!(stderr.contains("--sdk"), "{stderr}");
+    assert_eq!(server.join().unwrap().len(), 1, "nothing was POSTed");
 }
 
 #[test]
@@ -335,7 +445,75 @@ fn build_links_firmware_elf_and_bin_with_sdk() {
         &std::fs::read(build.join("firmware.elf")).unwrap()[..4],
         b"\x7fELF"
     );
-    assert_eq!(std::fs::read(build.join("firmware.bin")).unwrap()[0], 0xE9);
+    let fw = std::fs::read(build.join("firmware.bin")).unwrap();
+    assert_eq!(fw[0], 0xE9);
+
+    // Signed OTA envelopes + the Matter .ota around the combo.
+    let key = mf_bundle::load_signing_key(&dir.join(".matterforge/signing.key")).unwrap();
+    let vk = key.verifying_key();
+    let lbc = std::fs::read(build.join("logic.lbc")).unwrap();
+    let mffw = std::fs::read(build.join("firmware.mffw")).unwrap();
+    mf_bundle::verify_envelope(&mffw, &vk).unwrap();
+    let d = mf_bundle::decode_envelope(&mffw).unwrap();
+    assert_eq!(d.header.kind, mf_bundle::OtaKind::Firmware);
+    assert_eq!(d.firmware, fw);
+    let combo = std::fs::read(build.join("combo.mfot")).unwrap();
+    mf_bundle::verify_envelope(&combo, &vk).unwrap();
+    let d = mf_bundle::decode_envelope(&combo).unwrap();
+    assert_eq!(d.header.kind, mf_bundle::OtaKind::Combo);
+    assert_eq!(d.header.chip_id, 0x000D);
+    assert_eq!(d.header.product_id, mf_bundle::product_id_for_name("demo"));
+    assert_eq!(d.header.fw_cluster_mask, 0b1000, "on_off");
+    assert_eq!(d.header.fw_stdlib_fp, mf_bundle::MF_STDLIB_FINGERPRINT);
+    assert_eq!(d.firmware, fw);
+    assert_eq!(d.logic, lbc);
+    let update =
+        mf_bundle::parse_matter_ota(&std::fs::read(build.join("update.ota")).unwrap()).unwrap();
+    assert_eq!(update.payload, combo);
+    assert_eq!(update.header.software_version, d.header.ota_seq);
+    let out = ok(bin()
+        .arg("ota-info")
+        .arg(build.join("update.ota"))
+        .output()
+        .unwrap());
+    assert!(out.contains("MFOT (signed firmware + logic"), "{out}");
+    assert!(
+        out.contains("chip          esp32c6 (0x000d)") && out.contains("on_off"),
+        "{out}"
+    );
+    assert_eq!(out.matches("signature     VALID").count(), 2, "{out}");
+    let other = dir.parent().unwrap().join("other.key");
+    ok(bin()
+        .args(["keygen", "--out"])
+        .arg(&other)
+        .output()
+        .unwrap());
+    let out = bin()
+        .arg("ota-info")
+        .arg(build.join("combo.mfot"))
+        .arg("--key")
+        .arg(&other)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("INVALID"));
+
+    // `push` escalates to MFOT when the running firmware lacks a needed cluster.
+    let (addr, server) = serve(vec![status_json(0), r#"{"ok":true,"reboot":true}"#]);
+    let out = ok(bin()
+        .current_dir(&dir)
+        .arg("push")
+        .arg(&addr)
+        .arg("--sdk")
+        .arg(&sdk)
+        .output()
+        .unwrap());
+    assert!(out.contains("pushed      MFOT"), "{out}");
+    let seen = server.join().unwrap();
+    assert!(seen[1].0.starts_with("POST /api/ota "));
+    mf_bundle::verify_envelope(&seen[1].1, &vk).unwrap();
+    assert_eq!(&seen[1].1[..4], b"MFOT");
+    assert_eq!(seen[1].1, std::fs::read(build.join("combo.mfot")).unwrap());
 
     // A wrong-chip SDK is refused.
     std::fs::write(

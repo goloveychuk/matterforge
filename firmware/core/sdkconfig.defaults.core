@@ -20,3 +20,7 @@ CONFIG_SUPPORT_POWER_TOPOLOGY_CLUSTER=y
 # Bridge / Aggregator (EP1) + bridged endpoints created from the logic bundle config section
 CONFIG_SUPPORT_BRIDGED_DEVICE_BASIC_INFORMATION_CLUSTER=y
 CONFIG_ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT=16
+
+# Unified OTA (mf_ota): Matter BasicInformation SoftwareVersion is the signed monotonic ota_seq kept in NVS
+# (mf_ota/sw_ver, default 1); the compile-time number below only seeds builds that never received an update.
+CONFIG_DEVICE_SOFTWARE_VERSION_NUMBER=1

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+# reproducible scratch output of scripts/verify-wasm-tools.ts
+.verify/
+# crates/mf-wasm wasm-bindgen output (npm run wasm:mf)
+src/wasm/mf_wasm.js
+src/wasm/mf_wasm.d.ts
+src/wasm/mf_wasm_bg.wasm
+src/wasm/mf_wasm_bg.wasm.d.ts

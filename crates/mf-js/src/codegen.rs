@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use mf_bundle::{BusKind, RouteEntry, SourceKind};
 
 use crate::ir::DeviceBuildIR;
-use crate::resolve::{ModuleId, ModuleResolver};
+use crate::modules::{ModuleId, ModuleSource};
 use crate::transform::{
     analyze_lambda, device_module_to_cjs, downlevel_to_es5, SourceLang, DEVICE_GLOBALS,
 };
@@ -75,7 +75,7 @@ struct BundledFile {
 }
 
 struct Bundler<'a> {
-    resolver: &'a ModuleResolver,
+    resolver: &'a dyn ModuleSource,
     index: BTreeMap<ModuleId, usize>,
     files: Vec<Option<BundledFile>>,
 }
@@ -120,14 +120,77 @@ impl Bundler<'_> {
     }
 }
 
+/// An implicit handler driving an endpoint's `output` bus from its OnOff attribute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputBinding {
+    pub endpoint_slug: String,
+    pub bus_id: u8,
+    /// ES5 handler body over `(ctx, env, arg)`.
+    pub body: String,
+    pub route: RouteEntry,
+}
+
+/// Implicit `output` bus bindings of an IR, numbered after the explicit lambdas. Their routes are
+/// what [`GeneratedRuntime::synthetic_routes`] holds; they depend only on the IR, so a `logic.lbc`
+/// can be packed (e.g. in the browser) without regenerating the runtime.
+pub fn output_bindings(ir: &DeviceBuildIR) -> Result<Vec<OutputBinding>, JsError> {
+    let mut out = Vec::new();
+    let mut next_handler = ir.lambdas.iter().map(|l| l.handler_id).max().unwrap_or(0);
+    for ep in &ir.endpoints {
+        let Some(bus_id) = ep.output_bus_id else {
+            continue;
+        };
+        if !ep.cluster_ids.contains(&0x0006) {
+            continue;
+        }
+        let Some(bus) = ir.buses.iter().find(|b| b.id == bus_id) else {
+            continue;
+        };
+        let body = match BusKind::parse(&bus.kind) {
+            Some(BusKind::GpioOut) => format!("__mf.gpioWrite({bus_id}, arg ? 1 : 0);"),
+            Some(BusKind::Pwm) => format!("__mf.pwmSet({bus_id}, arg ? 65535 : 0);"),
+            Some(BusKind::RmtLed) => {
+                let count = bus
+                    .params
+                    .get("ledCount")
+                    .or_else(|| bus.params.get("count"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1);
+                format!(
+                    "var n = {}, px = new Uint8Array(n), i; for (i = 0; i < n; i++) px[i] = arg ? 255 : 0; __mf.rmtWriteLeds({bus_id}, px);",
+                    count * 3
+                )
+            }
+            _ => continue,
+        };
+        next_handler = next_handler
+            .checked_add(1)
+            .ok_or_else(|| JsError::InvalidIr("too many handlers".into()))?;
+        out.push(OutputBinding {
+            endpoint_slug: ep.slug.clone(),
+            bus_id,
+            body,
+            route: RouteEntry {
+                source_id: ep.local_id,
+                source_kind: SourceKind::MatterAttr,
+                handler_id: next_handler,
+                param: 0x0000,
+            },
+        });
+    }
+    Ok(out)
+}
+
 fn js_string(s: &str) -> String {
     serde_json::to_string(s).unwrap()
 }
 
-/// Generate the device runtime from a validated IR.
+/// Generate the device runtime from a validated IR. `resolver` is the native
+/// [`ModuleResolver`](crate::ModuleResolver) or, in the browser, [`MemoryModules`](crate::MemoryModules);
+/// both produce the identical ES5 runtime for the same module sources.
 pub fn generate_runtime(
     ir: &DeviceBuildIR,
-    resolver: &ModuleResolver,
+    resolver: &dyn ModuleSource,
 ) -> Result<GeneratedRuntime, JsError> {
     ir.validate()?;
 
@@ -173,9 +236,10 @@ pub fn generate_runtime(
         let id = match m.resolved_path.as_deref().filter(|p| !p.is_empty()) {
             Some(p) => {
                 let id = ModuleId::from_name(p);
-                match &id {
-                    ModuleId::File(f) if !f.is_file() => resolver.resolve(None, &m.specifier)?,
-                    _ => id,
+                if resolver.contains(&id) {
+                    id
+                } else {
+                    resolver.resolve(None, &m.specifier)?
                 }
             }
             None => resolver.resolve(None, &m.specifier)?,
@@ -255,51 +319,21 @@ pub fn generate_runtime(
     }
 
     // Implicit handlers: endpoint `output` buses follow the OnOff attribute (Section 1 has no output field).
-    let mut synthetic_routes = Vec::new();
-    let mut next_handler = ir.lambdas.iter().map(|l| l.handler_id).max().unwrap_or(0);
-    for ep in &ir.endpoints {
-        let Some(bus_id) = ep.output_bus_id else {
-            continue;
-        };
-        if !ep.cluster_ids.contains(&0x0006) {
-            continue;
-        }
-        let Some(bus) = ir.buses.iter().find(|b| b.id == bus_id) else {
-            continue;
-        };
-        let body = match BusKind::parse(&bus.kind) {
-            Some(BusKind::GpioOut) => format!("__mf.gpioWrite({bus_id}, arg ? 1 : 0);"),
-            Some(BusKind::Pwm) => format!("__mf.pwmSet({bus_id}, arg ? 65535 : 0);"),
-            Some(BusKind::RmtLed) => {
-                let count = bus
-                    .params
-                    .get("ledCount")
-                    .or_else(|| bus.params.get("count"))
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(1);
-                format!(
-                    "var n = {}, px = new Uint8Array(n), i; for (i = 0; i < n; i++) px[i] = arg ? 255 : 0; __mf.rmtWriteLeds({bus_id}, px);",
-                    count * 3
-                )
-            }
-            _ => continue,
-        };
-        next_handler = next_handler
-            .checked_add(1)
-            .ok_or_else(|| JsError::InvalidIr("too many handlers".into()))?;
+    let bindings = output_bindings(ir)?;
+    for b in &bindings {
         let _ = writeln!(
             s,
-            "// output binding: endpoint {} OnOff -> bus {bus_id}",
-            ep.slug.replace('\n', " ")
+            "// output binding: endpoint {} OnOff -> bus {}",
+            b.endpoint_slug.replace('\n', " "),
+            b.bus_id
         );
-        let _ = writeln!(s, "__mf_lambdas.push({{ handlerId: {next_handler}, env: {{}}, fn: function (ctx, env, arg) {{ {body} }} }});");
-        synthetic_routes.push(RouteEntry {
-            source_id: ep.local_id,
-            source_kind: SourceKind::MatterAttr,
-            handler_id: next_handler,
-            param: 0x0000,
-        });
+        let _ = writeln!(
+            s,
+            "__mf_lambdas.push({{ handlerId: {}, env: {{}}, fn: function (ctx, env, arg) {{ {} }} }});",
+            b.route.handler_id, b.body
+        );
     }
+    let synthetic_routes = bindings.iter().map(|b| b.route).collect();
 
     s.push_str("var __mf_device_modules = [];\n");
     for (m, file_idx) in &module_entries {

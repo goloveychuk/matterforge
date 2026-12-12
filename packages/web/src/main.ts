@@ -1,0 +1,657 @@
+import "./styles.css";
+import type { DeviceBuildIR } from "@matterforge/sdk";
+import { DslEvaluator } from "./dsl/client.ts";
+import type { Diagnostic } from "./dsl/evaluate.ts";
+import { deviceStatus, LAN_PUSH_HINT, lanPushAvailable, pushOta } from "./ota/lan-push.ts";
+import { detectSupport, webSerialHint } from "./serial/compat.ts";
+import { flashImages, FULL_FLASH_LAYOUT, type FlashImage } from "./serial/flasher.ts";
+import { SerialLink } from "./serial/link.ts";
+import {
+    ed25519Supported,
+    exportKey,
+    generateProjectKey,
+    importKey,
+    loadProjectKey,
+    nextBundleSeq,
+    type ProjectKey,
+} from "./storage/keys.ts";
+import { FLASH, TARGETS, targetById, type TargetId } from "./targets.ts";
+import { TEMPLATES } from "./templates/index.ts";
+import { renderReport, renderSteps, type StepState } from "./ui/build-panel.ts";
+import { SerialConsole } from "./ui/console.ts";
+import { $, clear, h } from "./ui/dom.ts";
+import { createEditor } from "./ui/editor.ts";
+import { renderTopology } from "./ui/topology.ts";
+import { download, errorMessage, formatBytes, toHex } from "./util/format.ts";
+import type { BuildArtifacts, BuildReport, StepId, WorkerMessage, WorkerRequest } from "./worker/protocol.ts";
+
+const MATTER_TEST_VENDOR_ID = 0xfff1;
+const support = detectSupport();
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* state                                                                                                             */
+
+const store = {
+    get: (key: string) => localStorage.getItem(`matterforge.${key}`),
+    set: (key: string, value: string) => localStorage.setItem(`matterforge.${key}`, value),
+    del: (key: string) => localStorage.removeItem(`matterforge.${key}`),
+};
+
+const state = {
+    templateId: store.get("template") ?? TEMPLATES[0].id,
+    target: (store.get("target") as TargetId | null) ?? TEMPLATES[0].target,
+    ir: undefined as DeviceBuildIR | undefined,
+    diagnostics: [] as Diagnostic[],
+    warnings: [] as string[],
+    evalMs: undefined as number | undefined,
+    key: undefined as ProjectKey | undefined,
+    building: false,
+    buildId: 0,
+    steps: new Map<StepId, StepState>(),
+    log: [] as { level: string; text: string }[],
+    report: undefined as BuildReport | undefined,
+    artifacts: undefined as BuildArtifacts | undefined,
+    builtFor: undefined as string | undefined,
+    error: undefined as string | undefined,
+    flash: { busy: false, progress: 0, status: "" },
+    productId: store.get("productId") ?? "",
+    lanHost: store.get("lanHost") ?? "",
+    sdkStatus: "",
+};
+if (!TEMPLATES.some(t => t.id === state.templateId)) {
+    state.templateId = TEMPLATES[0].id;
+}
+if (!TARGETS.some(t => t.id === state.target)) {
+    state.target = "esp32c6-wifi";
+}
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* editor + live evaluation                                                                                          */
+
+const evaluator = new DslEvaluator();
+let evalTimer: ReturnType<typeof setTimeout> | undefined;
+let evalSeq = 0;
+
+const editor = createEditor(
+    $("#editor"),
+    source => {
+        store.set(`source.${state.templateId}`, source);
+        scheduleEval();
+    },
+    () => void startBuild(),
+);
+
+function scheduleEval() {
+    clearTimeout(evalTimer);
+    evalTimer = setTimeout(() => void runEval(), 350);
+}
+
+async function runEval() {
+    const seq = ++evalSeq;
+    const result = await evaluator.evaluate(editor.getSource());
+    if (seq !== evalSeq) {
+        return; // a newer edit is being evaluated
+    }
+    state.evalMs = result.ms;
+    if (result.ok) {
+        state.ir = result.ir;
+        state.diagnostics = [];
+        state.warnings = result.warnings;
+        void refreshKey();
+    } else {
+        state.diagnostics = result.diagnostics;
+        state.warnings = [];
+        state.ir = undefined;
+    }
+    editor.showDiagnostics(state.diagnostics, state.warnings);
+    renderTopologyTab();
+    renderHeader();
+}
+
+function loadTemplate(id: string, fresh = false) {
+    const template = TEMPLATES.find(t => t.id === id) ?? TEMPLATES[0];
+    state.templateId = template.id;
+    store.set("template", template.id);
+    const saved = fresh ? null : store.get(`source.${template.id}`);
+    if (fresh) {
+        store.del(`source.${template.id}`);
+    }
+    editor.setSource(saved ?? template.source);
+}
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* build worker                                                                                                      */
+
+const worker = new Worker(new URL("./worker/build.worker.ts", import.meta.url), { type: "module", name: "matterforge-build" });
+const send = (req: WorkerRequest) => worker.postMessage(req);
+
+worker.onmessage = (ev: MessageEvent<WorkerMessage>) => {
+    const msg = ev.data;
+    if (msg.type === "sdk") {
+        if (msg.target === state.target) {
+            state.sdkStatus =
+                msg.state === "missing" && msg.bytes === undefined
+                    ? `SDK ${msg.target} not packaged`
+                    : `SDK ${msg.target} ${msg.state === "cached" ? "cached" : msg.state}${msg.bytes ? ` (${formatBytes(msg.bytes)})` : ""}`;
+            renderHeader();
+        }
+        return;
+    }
+    if (msg.id !== state.buildId) {
+        return;
+    }
+    if (msg.type === "step") {
+        state.steps.set(msg.step, { status: msg.status, detail: msg.detail, ms: msg.ms, progress: msg.progress });
+    } else if (msg.type === "log") {
+        state.log.push({ level: msg.level, text: msg.text });
+    } else if (msg.type === "done") {
+        state.building = false;
+        state.error = msg.ok ? undefined : msg.error;
+        state.report = msg.report;
+        state.artifacts = msg.artifacts;
+        if (msg.ok) {
+            state.builtFor = state.ir?.name;
+            const r = msg.report!;
+            sconsole.note(
+                `build ok: firmware.bin ${r.firmwareBytes !== undefined ? formatBytes(r.firmwareBytes) : "—"}` +
+                    `${r.headroomBytes !== undefined ? ` (${formatBytes(r.headroomBytes)} headroom)` : ""}, link ${r.linkMs?.toFixed(0) ?? "—"} ms, total ${(r.totalMs / 1000).toFixed(2)} s`,
+            );
+        }
+        renderFlashTab();
+        renderHeader();
+    }
+    renderBuildTab();
+};
+worker.onerror = ev => {
+    state.building = false;
+    state.error = `build worker crashed: ${ev.message}`;
+    renderBuildTab();
+    renderHeader();
+};
+
+async function ensureKey(): Promise<ProjectKey> {
+    const project = state.ir!.name;
+    let key = await loadProjectKey(project);
+    if (!key) {
+        key = await generateProjectKey(project);
+        sconsole.note(`generated a new Ed25519 signing key for "${project}" — export a backup from the Signing key tab`, "warn");
+    }
+    state.key = key;
+    renderKeysTab();
+    return key;
+}
+
+async function startBuild() {
+    if (state.building) {
+        return;
+    }
+    if (!state.ir) {
+        selectTab("topology");
+        return;
+    }
+    selectTab("build");
+    state.building = true;
+    state.error = undefined;
+    state.report = undefined;
+    state.artifacts = undefined;
+    state.log = [];
+    state.steps = new Map();
+    state.buildId++;
+    renderBuildTab();
+    renderHeader();
+    try {
+        const key = await ensureKey();
+        const bundleSeq = await nextBundleSeq(key);
+        const productId = state.productId ? parseInt(state.productId, 16) : undefined;
+        send({
+            type: "build",
+            id: state.buildId,
+            ir: state.ir,
+            target: state.target,
+            signingSeed: key.seed,
+            publicKey: key.publicKey,
+            bundleSeq,
+            productId: Number.isFinite(productId) ? productId : undefined,
+            vendorId: MATTER_TEST_VENDOR_ID,
+        });
+    } catch (err) {
+        state.building = false;
+        state.error = errorMessage(err);
+        renderBuildTab();
+        renderHeader();
+    }
+}
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* serial                                                                                                            */
+
+const sconsole = new SerialConsole();
+$("#console").append(sconsole.element);
+
+const link = new SerialLink({
+    onData: text => sconsole.write(text),
+    onState: (s, detail) => {
+        $("#serial-state").textContent = `${s}${detail ? ` · ${detail}` : ""}`;
+        $("#console-connect").textContent = s === "monitoring" ? "Disconnect" : "Connect";
+        renderFlashTab();
+    },
+});
+
+async function connectConsole() {
+    try {
+        if (link.port && $("#console-connect").textContent === "Disconnect") {
+            await link.stopMonitor();
+            $("#serial-state").textContent = `connected · ${link.info}`;
+            $("#console-connect").textContent = "Connect";
+            return;
+        }
+        if (!link.port) {
+            await link.choose();
+        }
+        await link.startMonitor();
+    } catch (err) {
+        sconsole.note(errorMessage(err), "error");
+    }
+}
+
+function artifact(name: string): Uint8Array | undefined {
+    return state.artifacts?.files[name]?.data;
+}
+
+async function flash(kind: "full" | "logic") {
+    if (state.flash.busy) {
+        return;
+    }
+    const images: FlashImage[] = [];
+    if (kind === "full") {
+        for (const entry of FULL_FLASH_LAYOUT) {
+            const data = artifact(entry.name);
+            if (data) {
+                images.push({ name: entry.name, address: entry.address, data });
+            } else if (entry.required) {
+                sconsole.note(`full flash needs ${entry.name}: build first`, "error");
+                return;
+            } else {
+                sconsole.note(`${entry.name} not built (mf-wasm missing): flashing without it`, "warn");
+            }
+        }
+    } else {
+        const logic = artifact("logic.lbc");
+        if (!logic) {
+            sconsole.note("no logic.lbc: build with mf-wasm integrated first", "error");
+            return;
+        }
+        images.push({ name: "logic.lbc", address: FLASH.logicA, data: logic });
+    }
+    try {
+        if (!link.port) {
+            await link.choose();
+        }
+        state.flash = { busy: true, progress: 0, status: "connecting to the ROM bootloader…" };
+        renderFlashTab();
+        const result = await link.exclusive(port =>
+            flashImages(
+                port,
+                images,
+                {
+                    log: line => sconsole.note(`esptool: ${line}`),
+                    progress: p => {
+                        state.flash.progress = p.overall;
+                        state.flash.status = `${p.image.name} @ 0x${p.image.address.toString(16).toUpperCase()}: ${Math.round((p.written / p.total) * 100)}% (${p.index + 1}/${p.count})`;
+                        renderFlashProgress();
+                    },
+                },
+                { usbSerialJtag: link.isUsbSerialJtag },
+            ),
+        );
+        state.flash = { busy: false, progress: 1, status: `flashed ${formatBytes(result.bytes)} to ${result.chip} in ${(result.ms / 1000).toFixed(1)} s` };
+        sconsole.note(state.flash.status);
+    } catch (err) {
+        state.flash = { busy: false, progress: 0, status: `flash failed: ${errorMessage(err)}` };
+        sconsole.note(state.flash.status, "error");
+    }
+    renderFlashTab();
+}
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* rendering                                                                                                         */
+
+function selectTab(tab: string) {
+    for (const btn of document.querySelectorAll<HTMLButtonElement>("#tabs button")) {
+        btn.classList.toggle("active", btn.dataset.tab === tab);
+    }
+    for (const body of document.querySelectorAll<HTMLElement>(".tab-body")) {
+        body.hidden = body.id !== `tab-${tab}`;
+    }
+}
+
+function renderHeader() {
+    const status = $("#status");
+    const chips = [];
+    if (state.diagnostics.some(d => d.severity === "error")) {
+        chips.push(h("span", { class: "badge bad" }, `${state.diagnostics.length} error${state.diagnostics.length > 1 ? "s" : ""}`));
+    } else if (state.ir) {
+        chips.push(h("span", { class: "badge ok" }, `${state.ir.endpoints.length} endpoints · ${state.ir.lambdas.length} lambdas`));
+    }
+    if (state.building) {
+        chips.push(h("span", { class: "badge run" }, "building…"));
+    } else if (state.error) {
+        chips.push(h("span", { class: "badge bad", title: state.error }, "build failed"));
+    } else if (state.report?.firmwareBytes) {
+        chips.push(h("span", { class: "badge ok" }, `firmware.bin ${formatBytes(state.report.firmwareBytes)}`));
+    }
+    if (state.sdkStatus) {
+        chips.push(h("span", { class: "badge" }, state.sdkStatus));
+    }
+    clear(status, chips);
+    ($("#build") as HTMLButtonElement).disabled = state.building || !state.ir;
+}
+
+function renderTopologyTab() {
+    clear(
+        $("#tab-topology"),
+        renderTopology({ ir: state.ir, diagnostics: state.diagnostics, warnings: state.warnings, evalMs: state.evalMs, target: targetById(state.target) }),
+    );
+}
+
+function renderBuildTab() {
+    const report = state.report;
+    const mf = report?.mfWasm;
+    clear(
+        $("#tab-build"),
+        h(
+            "div",
+            { class: "build" },
+            h(
+                "div",
+                { class: "build-head" },
+                h("div", null, h("h2", null, state.ir ? `${state.ir.name} → ${state.target}` : "Build"), h("div", { class: "dim small" }, "Everything runs in this tab: no server, no toolchain install.")),
+                h("button", { class: "btn primary", disabled: state.building || !state.ir, onclick: () => void startBuild() }, state.building ? "Building…" : "Build"),
+            ),
+            state.error ? h("pre", { class: "diag errors" }, state.error) : null,
+            mf && !mf.available ? h("div", { class: "diag warnings" }, h("b", null, "mf-wasm not integrated. "), mf.reason ?? "") : null,
+            state.steps.size || state.building ? renderSteps(state.steps) : h("div", { class: "empty" }, "Press Build (Ctrl/⌘+Enter) to run the in-browser toolchain."),
+            report && state.artifacts ? renderReport(report, state.artifacts) : null,
+            state.log.length ? h("details", { class: "log" }, h("summary", null, `log (${state.log.length})`), h("pre", null, state.log.map(l => l.text).join("\n"))) : null,
+        ),
+    );
+}
+
+function renderFlashProgress() {
+    const bar = document.querySelector<HTMLProgressElement>("#flash-progress");
+    const label = document.querySelector<HTMLElement>("#flash-status");
+    if (bar) {
+        bar.value = state.flash.progress;
+    }
+    if (label) {
+        label.textContent = state.flash.status;
+    }
+}
+
+function renderFlashTab() {
+    const serialHint = webSerialHint(support);
+    const built = !!state.artifacts;
+    const stale = built && state.builtFor !== state.ir?.name;
+    const canLan = lanPushAvailable(support);
+    const busy = state.flash.busy;
+    const logicOta = artifact("logic.ota");
+    const updateOta = artifact("update.ota");
+    const logic = artifact("logic.lbc");
+    const combo = artifact("update.mfot") ?? artifact("update.mffw");
+
+    const lan = async (what: "logic" | "update" | "status") => {
+        const host = (document.querySelector<HTMLInputElement>("#lan-host")?.value ?? "").trim();
+        if (!host) {
+            sconsole.note("enter the device's IP address or mDNS name", "warn");
+            return;
+        }
+        state.lanHost = host;
+        store.set("lanHost", host);
+        try {
+            if (what === "status") {
+                sconsole.note(`GET ${host}/api/status → ${JSON.stringify(await deviceStatus(host, support))}`);
+                return;
+            }
+            const payload = what === "logic" ? logic : combo;
+            if (!payload) {
+                sconsole.note(`nothing to push: build ${what === "logic" ? "logic.lbc" : "update.mfot"} first`, "error");
+                return;
+            }
+            sconsole.note(`POST ${host}/api/ota (${formatBytes(payload.length)})…`);
+            sconsole.note(`device: ${JSON.stringify(await pushOta(host, payload, support))}`);
+        } catch (err) {
+            sconsole.note(`LAN push failed: ${errorMessage(err)}`, "error");
+        }
+    };
+
+    clear(
+        $("#tab-flash"),
+        h(
+            "div",
+            { class: "flash" },
+            h("h2", null, "USB flashing (Web Serial)"),
+            serialHint ? h("div", { class: "diag warnings" }, serialHint) : null,
+            !built ? h("div", { class: "diag" }, "Build first: flashing uses the artifacts of the last build.") : null,
+            stale ? h("div", { class: "diag warnings" }, `The last build is for "${state.builtFor}", the editor holds "${state.ir?.name}": rebuild before flashing.`) : null,
+            h(
+                "div",
+                { class: "row" },
+                h("button", { class: "btn", disabled: !support.webSerial || busy, onclick: () => void link.choose().catch(err => sconsole.note(errorMessage(err), "error")) }, link.port ? "Change device" : "Select device"),
+                h("span", { class: "dim small" }, link.port ? link.info : "ESP32-C6 USB-Serial/JTAG or USB-UART"),
+            ),
+            h(
+                "div",
+                { class: "flash-actions" },
+                h(
+                    "button",
+                    { class: "btn primary", disabled: !support.webSerial || !built || busy, onclick: () => void flash("full"), title: FULL_FLASH_LAYOUT.map(f => `0x${f.address.toString(16).toUpperCase()} ${f.name}`).join("\n") },
+                    "Full flash",
+                ),
+                h("button", { class: "btn", disabled: !support.webSerial || !logic || busy, onclick: () => void flash("logic") }, "Flash logic only"),
+            ),
+            h(
+                "div",
+                { class: "dim small" },
+                "Full flash: 0x0 bootloader · 0x8000 partition table · 0x16000 ota_data · 0x18000 fctry.bin · 0x20000 firmware.bin · 0x3E0000 logic.lbc. ",
+                "Logic only rewrites the 64 KiB logic_a slot (< 1 s) and leaves firmware.bin alone.",
+            ),
+            h("progress", { id: "flash-progress", max: 1, value: state.flash.progress, class: busy ? "active" : "" }),
+            h("div", { id: "flash-status", class: "small mono" }, state.flash.status),
+
+            h("h2", null, "Matter OTA files"),
+            h(
+                "div",
+                { class: "flash-actions" },
+                h("button", { class: "btn", disabled: !logicOta, onclick: () => logicOta && download(`${state.ir?.name ?? "device"}-logic.ota`, logicOta) }, "Download logic.ota"),
+                h("button", { class: "btn", disabled: !updateOta, onclick: () => updateOta && download(`${state.ir?.name ?? "device"}-update.ota`, updateOta) }, "Download update.ota"),
+            ),
+            h(
+                "div",
+                { class: "dim small" },
+                "CSA Matter OTA images (0x1BEEF11E) for Home Assistant's Matter Server dashboard or any OTA provider — works for Thread devices. ",
+                "logic.ota carries just the signed logic bundle; update.ota the MFOT envelope (firmware.bin + logic.lbc).",
+            ),
+            h(
+                "label",
+                { class: "field" },
+                "Product ID (hex) ",
+                h("input", {
+                    value: state.productId,
+                    placeholder: state.report?.productId !== undefined ? state.report.productId.toString(16) : "auto from name",
+                    size: 8,
+                    oninput: (ev: Event) => {
+                        state.productId = (ev.target as HTMLInputElement).value.trim();
+                        store.set("productId", state.productId);
+                    },
+                }),
+                h("span", { class: "dim small" }, ` vendor 0x${MATTER_TEST_VENDOR_ID.toString(16).toUpperCase()} (CSA test VID)`),
+            ),
+
+            h("h2", null, "LAN push (Wi-Fi devices)"),
+            canLan
+                ? h(
+                      "div",
+                      null,
+                      h(
+                          "div",
+                          { class: "row" },
+                          h("input", { id: "lan-host", value: state.lanHost, placeholder: "192.168.1.42 or living-room.local", size: 26 }),
+                          h("button", { class: "btn small", onclick: () => void lan("status") }, "Status"),
+                          h("button", { class: "btn small", disabled: !logic, onclick: () => void lan("logic") }, "Push logic"),
+                          h("button", { class: "btn small", disabled: !combo, onclick: () => void lan("update") }, "Push firmware + logic"),
+                      ),
+                      h(
+                          "div",
+                          { class: "dim small" },
+                          support.localNetworkAccess
+                              ? "Chrome Local Network Access: the first push asks for permission to reach devices on your network."
+                              : "Served from localhost: plain CORS fetch to the device.",
+                      ),
+                  )
+                : h("div", { class: "diag" }, LAN_PUSH_HINT),
+        ),
+    );
+}
+
+function renderKeysTab() {
+    const key = state.key;
+    const project = state.ir?.name;
+    const exportBackup = () => {
+        if (key) {
+            download(`${key.project}.matterforge-key.json`, JSON.stringify(exportKey(key), null, 2), "application/json");
+        }
+    };
+    const importBackup = () => {
+        if (!project) {
+            return;
+        }
+        const input = h("input", { type: "file", accept: ".json,.key,application/json,text/plain" });
+        input.onchange = async () => {
+            const file = input.files?.[0];
+            if (!file) {
+                return;
+            }
+            try {
+                state.key = await importKey(project, await file.text());
+                sconsole.note(`imported the signing key for "${project}" (public ${toHex(state.key.publicKey).slice(0, 16)}…)`);
+            } catch (err) {
+                sconsole.note(`key import failed: ${errorMessage(err)}`, "error");
+            }
+            renderKeysTab();
+        };
+        input.click();
+    };
+    const regenerate = async () => {
+        if (!project) {
+            return;
+        }
+        if (key && !confirm(`Replace the signing key of "${project}"? Devices provisioned with the current public key will reject every new bundle until re-flashed (fctry.bin). Export a backup first.`)) {
+            return;
+        }
+        state.key = await generateProjectKey(project);
+        renderKeysTab();
+    };
+    clear(
+        $("#tab-keys"),
+        h(
+            "div",
+            { class: "keys" },
+            h("h2", null, `Ed25519 signing key${project ? ` · ${project}` : ""}`),
+            h(
+                "div",
+                { class: "dim small" },
+                "Signs logic.lbc and the OTA envelopes; the public half goes into fctry.bin. Stored in this browser's IndexedDB per project — ",
+                h("b", null, "export a backup"),
+                ": clearing site data must never lock your devices out of OTA. Backups also import into the CLI (`signing_key_hex` is the `.matterforge/signing.key` format).",
+            ),
+            !project ? h("div", { class: "diag" }, "Fix device.ts first: keys are per device name.") : null,
+            key
+                ? h(
+                      "dl",
+                      { class: "kv" },
+                      h("dt", null, "public key"),
+                      h("dd", { class: "mono" }, toHex(key.publicKey), " ", h("button", { class: "btn small ghost", onclick: () => navigator.clipboard.writeText(toHex(key.publicKey)) }, "copy")),
+                      h("dt", null, "created"),
+                      h("dd", null, new Date(key.createdAt).toLocaleString()),
+                      h("dt", null, "last bundle_seq"),
+                      h("dd", { class: "mono" }, String(key.lastBundleSeq || "—")),
+                  )
+                : project
+                  ? h("div", { class: "diag" }, "No key yet: one is generated on the first build, or import a backup.")
+                  : null,
+            h(
+                "div",
+                { class: "flash-actions" },
+                h("button", { class: "btn", disabled: !key, onclick: exportBackup }, "Export JSON"),
+                h("button", { class: "btn", disabled: !project, onclick: importBackup }, "Import JSON / signing.key"),
+                h("button", { class: "btn ghost", disabled: !project, onclick: () => void regenerate() }, key ? "Generate new key…" : "Generate key"),
+            ),
+        ),
+    );
+}
+
+async function refreshKey() {
+    const project = state.ir?.name;
+    if (project && state.key?.project !== project) {
+        state.key = await loadProjectKey(project).catch(() => undefined);
+        renderKeysTab();
+    }
+}
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* boot                                                                                                              */
+
+function populateSelects() {
+    const template = $("#template") as HTMLSelectElement;
+    template.replaceChildren(...TEMPLATES.map(t => h("option", { value: t.id, title: t.description }, t.title)));
+    template.value = state.templateId;
+    template.onchange = () => {
+        loadTemplate(template.value);
+        const t = TEMPLATES.find(x => x.id === template.value)!;
+        setTarget(t.target);
+    };
+    const target = $("#target") as HTMLSelectElement;
+    target.replaceChildren(...TARGETS.map(t => h("option", { value: t.id, title: t.detail }, t.label)));
+    target.value = state.target;
+    target.onchange = () => setTarget(target.value as TargetId);
+}
+
+function setTarget(id: TargetId) {
+    state.target = id;
+    store.set("target", id);
+    ($("#target") as HTMLSelectElement).value = id;
+    state.sdkStatus = "";
+    send({ type: "warmup", target: id });
+    renderTopologyTab();
+    renderHeader();
+}
+
+for (const btn of document.querySelectorAll<HTMLButtonElement>("#tabs button")) {
+    btn.onclick = () => selectTab(btn.dataset.tab!);
+}
+$("#build").onclick = () => void startBuild();
+$("#reset-template").onclick = () => {
+    if (confirm("Discard your edits and reload the template?")) {
+        loadTemplate(state.templateId, true);
+    }
+};
+$("#console-connect").onclick = () => void connectConsole();
+$("#console-reset").onclick = () => void link.resetToApp().catch(err => sconsole.note(errorMessage(err), "error"));
+$("#console-clear").onclick = () => sconsole.clear();
+if (!support.webSerial) {
+    ($("#console-connect") as HTMLButtonElement).disabled = true;
+    ($("#console-reset") as HTMLButtonElement).disabled = true;
+    $("#serial-state").textContent = webSerialHint(support) ?? "";
+}
+
+populateSelects();
+loadTemplate(state.templateId);
+setTarget(state.target);
+renderBuildTab();
+renderFlashTab();
+renderKeysTab();
+void ed25519Supported().then(ok => {
+    if (!ok) {
+        sconsole.note("This browser's WebCrypto has no Ed25519: signing keys cannot be generated here (Chrome 137+, Firefox 129+, Safari 17+).", "error");
+    }
+});

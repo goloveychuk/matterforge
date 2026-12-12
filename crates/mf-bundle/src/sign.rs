@@ -6,10 +6,25 @@ pub use ed25519_dalek::{SigningKey, VerifyingKey};
 use crate::{BundleError, LogicHeader, Result, MF_LOGIC_SIGNED_OFF};
 
 /// Generate a fresh Ed25519 keypair from the OS CSPRNG.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub fn generate_keypair() -> SigningKey {
     let mut seed = [0u8; 32];
     getrandom::getrandom(&mut seed).expect("OS random number generator unavailable");
     SigningKey::from_bytes(&seed)
+}
+
+/// Keypair from caller-supplied entropy (e.g. browser `crypto.getRandomValues`).
+pub fn keypair_from_seed(seed: &[u8]) -> Result<SigningKey> {
+    let seed: [u8; 32] = seed
+        .try_into()
+        .map_err(|_| BundleError::BadKey(format!("expected a 32-byte seed, got {}", seed.len())))?;
+    Ok(SigningKey::from_bytes(&seed))
+}
+
+/// Parse a 64-char hex Ed25519 secret seed (the `.matterforge/signing.key` format).
+pub fn parse_signing_key(hex_str: &str) -> Result<SigningKey> {
+    let bytes = hex::decode(hex_str.trim()).map_err(|e| BundleError::BadKey(e.to_string()))?;
+    keypair_from_seed(&bytes)
 }
 
 /// Lower-case hex of the 32-byte secret seed (the `.matterforge/signing.key` format).

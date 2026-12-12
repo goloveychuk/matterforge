@@ -8,6 +8,12 @@ rust-version.workspace = true
 build = "build.rs"
 links = "mqjs_host"
 
+[features]
+default = ["host"]
+# rquickjs device.ts evaluation, oxc/disk module resolution and the C mquickjs compiler.
+# Without it only the pure-Rust IR / bundler / swc ES5 codegen remains (wasm32-compatible).
+host = ["dep:rquickjs", "dep:oxc_resolver", "dep:cc", "dep:object"]
+
 [dependencies]
 anyhow.workspace = true
 thiserror.workspace = true
@@ -15,10 +21,10 @@ serde.workspace = true
 serde_json.workspace = true
 mf-bundle.workspace = true
 mf-linker.workspace = true
-rquickjs.workspace = true
-oxc_resolver.workspace = true
+rquickjs = { workspace = true, optional = true }
+oxc_resolver = { workspace = true, optional = true }
 swc_core.workspace = true
 
 [build-dependencies]
-cc.workspace = true
-object = { version = "0.36", default-features = false, features = ["read", "elf", "macho", "coff", "std"] }
+cc = { workspace = true, optional = true }
+object = { version = "0.36", default-features = false, features = ["read", "elf", "macho", "coff", "std"], optional = true }

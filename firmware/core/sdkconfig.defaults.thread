@@ -1,0 +1,4 @@
+# MatterForge Core: Thread SKUs (esp32c6-thread, esp32c6-thread-mtd), applied after sdkconfig.defaults.core.
+# Thread devices update purely through Matter BDX OTA (MfOtaImageProcessor -> mf_ota): no local HTTP server, which
+# drops esp_http_server (+ its lwIP TCP use) and the 8 KB server task.
+CONFIG_MF_LOGIC_HTTP_ENABLE=n
