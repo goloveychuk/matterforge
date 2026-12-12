@@ -201,12 +201,19 @@ async function sha256Hex(data: Uint8Array): Promise<string> {
     return Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function download(entry: SdkIndexEntry, onProgress: (done: number, total: number) => void): Promise<Uint8Array> {
+const isGzip = (b: Uint8Array) => b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b;
+
+async function download(entry: SdkIndexEntry, onProgress: (done: number, total: number) => void): Promise<{ data: Uint8Array; gzipped: boolean }> {
     const res = await fetch(new URL(`sdks/${entry.file}`, baseUrl()));
     if (!res.ok || !res.body) {
         throw new Error(`downloading sdks/${entry.file}: HTTP ${res.status}`);
     }
-    const out = new Uint8Array(entry.bytes);
+    const contentEncoding = (res.headers.get("content-encoding") ?? "").toLowerCase();
+    const autoDecompressed = contentEncoding.includes("gzip");
+    const expectedTotal = autoDecompressed && entry.unpackedBytes > 0 ? entry.unpackedBytes : entry.bytes;
+    const hardCap = Math.max(entry.bytes, entry.unpackedBytes || entry.bytes * 6) + 8 * 1024 * 1024;
+
+    const chunks: Uint8Array[] = [];
     let done = 0;
     const reader = res.body.getReader();
     for (;;) {
@@ -214,21 +221,33 @@ async function download(entry: SdkIndexEntry, onProgress: (done: number, total: 
         if (end) {
             break;
         }
-        if (done + value.length > out.length) {
-            throw new Error(`sdks/${entry.file} is larger than index.json says (${entry.bytes} B)`);
+        if (done + value.length > hardCap) {
+            throw new Error(`sdks/${entry.file} exceeded safety limit (${hardCap} B)`);
         }
-        out.set(value, done);
+        chunks.push(value);
         done += value.length;
-        onProgress(done, entry.bytes);
+        onProgress(Math.min(done, expectedTotal), expectedTotal);
     }
-    if (done !== entry.bytes) {
-        throw new Error(`sdks/${entry.file}: got ${done} of ${entry.bytes} bytes`);
+    const out = new Uint8Array(done);
+    let offset = 0;
+    for (const c of chunks) {
+        out.set(c, offset);
+        offset += c.length;
     }
-    const digest = await sha256Hex(out);
-    if (digest !== entry.sha256) {
-        throw new Error(`sdks/${entry.file}: SHA-256 mismatch (${digest.slice(0, 16)} != ${entry.sha256.slice(0, 16)})`);
+
+    if (isGzip(out)) {
+        if (done !== entry.bytes) {
+            throw new Error(`sdks/${entry.file}: got ${done} of ${entry.bytes} bytes`);
+        }
+        const digest = await sha256Hex(out);
+        if (digest !== entry.sha256) {
+            throw new Error(`sdks/${entry.file}: SHA-256 mismatch (${digest.slice(0, 16)} != ${entry.sha256.slice(0, 16)})`);
+        }
+        return { data: out, gzipped: true };
     }
-    return out;
+
+    // Some static hosts/proxies set Content-Encoding: gzip on .tar.gz so fetch() hands us raw tar bytes.
+    return { data: out, gzipped: false };
 }
 
 export interface LoadedSdk {
@@ -260,16 +279,23 @@ export async function loadSdk(entry: SdkIndexEntry, onProgress: (done: number, t
     }
     let source: LoadedSdk["source"];
     let archive: Uint8Array;
+    let gzipped = true;
     const cached = await readCachedArchive(entry);
     if (cached) {
         archive = cached.data;
+        gzipped = isGzip(archive);
         source = cached.backend;
     } else {
-        archive = await download(entry, onProgress);
+        const fetched = await download(entry, onProgress);
+        archive = fetched.data;
+        gzipped = fetched.gzipped;
         source = "network";
-        await writeCachedArchive(entry, archive);
+        if (gzipped) {
+            await writeCachedArchive(entry, archive);
+        }
     }
-    const files = stripArchiveRoot(untar(await gunzip(archive)), entry.archiveRoot);
+    const tarBytes = gzipped ? await gunzip(archive) : archive;
+    const files = stripArchiveRoot(untar(tarBytes), entry.archiveRoot);
     const manifestBytes = files.get("sdk-manifest.json");
     if (!files.has("link.rsp") || !manifestBytes) {
         throw new Error(`sdks/${entry.file} is not a MatterForge SDK (no link.rsp / sdk-manifest.json)`);
