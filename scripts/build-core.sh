@@ -4,7 +4,7 @@
 #   scripts/build-core.sh <sdk> [idf.py action...]     (default action: build)
 #   scripts/build-core.sh --shell [sdk]                 (interactive shell with the same mounts/env)
 #
-# <sdk> = <chip>-<radio>:
+# <sdk> = <mcu>-<radio>[-debug], one of `scripts/sdk-matrix.sh --names`:
 #   esp32c6-wifi        Wi-Fi station          (bench wifi + tuned + wifi_tuned levers; HTTP POST /api/ota + Matter OTA)
 #   esp32c6-thread      Thread FTD             (bench tuned + thread_tuned levers; Matter OTA only)
 #   esp32c6-thread-mtd  Thread MTD (end device) (thread + levers/X_ot_mtd; Matter OTA only)
@@ -79,21 +79,23 @@ ensure_volumes() {
 }
 
 # Prints the ';'-separated SDKCONFIG_DEFAULTS chain (paths relative to firmware/core) for an SDK name
+# <mcu>-<radio>[-debug] (the chain is per radio; the Core config itself is ESP32-C6 specific)
 defaults_for() {
-    local bench=../bench
-    case "$1" in
-        esp32c6-wifi)
-            echo "sdkconfig.defaults;$bench/sdkconfig.defaults.wifi;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.wifi_tuned;sdkconfig.defaults.core" ;;
-        esp32c6-thread)
-            echo "sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;sdkconfig.defaults.core;sdkconfig.defaults.thread" ;;
-        esp32c6-thread-mtd)
-            echo "sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;$bench/levers/X_ot_mtd.defaults;sdkconfig.defaults.core;sdkconfig.defaults.thread" ;;
-        *-debug)
-            local base
-            base="$(defaults_for "${1%-debug}")" || return 1
-            echo "$base;sdkconfig.defaults.debug" ;;
+    local bench=../bench sdk="$1" radio chain
+    "$ROOT/scripts/sdk-matrix.sh" --check "$sdk" || return 1
+    radio="${sdk#*-}"
+    radio="${radio%-debug}"
+    case "$radio" in
+        wifi)
+            chain="sdkconfig.defaults;$bench/sdkconfig.defaults.wifi;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.wifi_tuned;sdkconfig.defaults.core" ;;
+        thread)
+            chain="sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;sdkconfig.defaults.core;sdkconfig.defaults.thread" ;;
+        thread-mtd)
+            chain="sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;$bench/levers/X_ot_mtd.defaults;sdkconfig.defaults.core;sdkconfig.defaults.thread" ;;
         *) return 1 ;;
     esac
+    [[ "$sdk" == *-debug ]] && chain="$chain;sdkconfig.defaults.debug"
+    echo "$chain"
 }
 
 if [[ "${1:-}" == "--shell" ]]; then
@@ -102,7 +104,7 @@ if [[ "${1:-}" == "--shell" ]]; then
     exec docker run -it "${docker_args[@]}" -e B="/build/core-$sdk" -e DEFAULTS="$(defaults_for "$sdk")" "$IMAGE" bash
 fi
 
-sdk="${1:?usage: build-core.sh <esp32c6-wifi|esp32c6-thread|esp32c6-thread-mtd> [idf.py action...]}"
+sdk="${1:?usage: build-core.sh <mcu>-<radio>[-debug] [idf.py action...]  (see scripts/sdk-matrix.sh --names)}"
 shift
 actions=("${@:-build}")
 defaults="$(defaults_for "$sdk")" || { echo "unknown sdk: $sdk" >&2; exit 2; }

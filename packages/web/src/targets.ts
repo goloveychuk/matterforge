@@ -1,55 +1,65 @@
 /**
- * Build targets (prebuilt `chip × radio` SDKs from scripts/package-sdk.sh) and the 4 MB dual-OTA flash layout
+ * Build targets (prebuilt `<mcu>-<radio>[-debug]` SDKs from scripts/package-sdk.sh) and the 4 MB dual-OTA flash layout
  * (DESIGN.md §3, firmware/core/partitions_4mb.csv).
  */
 
 import type { DeviceBuildIR } from "@matterforge/sdk";
 
-type BaseTargetId = "esp32c6-wifi" | "esp32c6-thread" | "esp32c6-thread-mtd";
-/** `<sdk>-debug`: the same SDK with verbose logging (scripts/build-core.sh appends sdkconfig.defaults.debug). */
-export type TargetId = BaseTargetId | `${BaseTargetId}-debug`;
+/** MCUs with a Core config: firmware/core is ESP32-C6 specific for now. */
+type Mcu = "esp32c6";
+/** SDK radio flavours; `thread-mtd` is the Minimal Thread Device build of the `thread` radio. */
+type SdkRadio = "wifi" | "thread" | "thread-mtd";
+/** `<mcu>-<radio>[-debug]`: the SDK names of scripts/sdk-matrix.sh (`-debug` appends sdkconfig.defaults.debug). */
+export type TargetId = `${Mcu}-${SdkRadio}` | `${Mcu}-${SdkRadio}-debug`;
 
 export interface Target {
     id: TargetId;
-    chip: "esp32c6";
+    chip: Mcu;
     /** `defineDevice({ radio })` value this SDK implements. */
     radio: DeviceBuildIR["radio"];
+    /** Verbose-logging variant (CHIP progress, ESP-IDF info, OpenThread note). */
+    debug: boolean;
     label: string;
     detail: string;
 }
 
-export const TARGETS: readonly Target[] = [
-    { id: "esp32c6-wifi", chip: "esp32c6", radio: "wifi", label: "ESP32-C6 · Wi-Fi", detail: "Matter over Wi-Fi 6 (2.4 GHz)" },
-    { id: "esp32c6-thread", chip: "esp32c6", radio: "thread", label: "ESP32-C6 · Thread FTD", detail: "Full Thread Device: mains-powered router" },
-    {
-        id: "esp32c6-thread-mtd",
-        chip: "esp32c6",
-        radio: "thread",
-        label: "ESP32-C6 · Thread MTD",
-        detail: "Minimal Thread Device: battery end device, smallest image",
-    },
-    {
-        id: "esp32c6-wifi-debug",
-        chip: "esp32c6",
-        radio: "wifi",
-        label: "ESP32-C6 · Wi-Fi (debug logs)",
-        detail: "Wi-Fi SDK with verbose CHIP progress / ESP-IDF info logs for bring-up (~50 KB larger image)",
-    },
-    {
-        id: "esp32c6-thread-debug",
-        chip: "esp32c6",
-        radio: "thread",
-        label: "ESP32-C6 · Thread FTD (debug logs)",
-        detail: "Thread FTD SDK with verbose CHIP progress / ESP-IDF info / OpenThread note logs (~50 KB larger image)",
-    },
-    {
-        id: "esp32c6-thread-mtd-debug",
-        chip: "esp32c6",
-        radio: "thread",
-        label: "ESP32-C6 · Thread MTD (debug logs)",
-        detail: "Thread MTD SDK with verbose CHIP progress / ESP-IDF info / OpenThread note logs (~50 KB larger image)",
-    },
+/** The valid MCU × radio × debug combinations, in scripts/sdk-matrix.sh order (CI checks they match). */
+const TARGET_IDS: readonly TargetId[] = [
+    "esp32c6-wifi",
+    "esp32c6-thread",
+    "esp32c6-thread-mtd",
+    "esp32c6-wifi-debug",
+    "esp32c6-thread-debug",
+    "esp32c6-thread-mtd-debug",
 ];
+
+const RADIOS: Record<SdkRadio, { label: string; detail: string }> = {
+    wifi: { label: "Wi-Fi", detail: "Matter over Wi-Fi 6 (2.4 GHz)" },
+    thread: { label: "Thread FTD", detail: "Full Thread Device: mains-powered router" },
+    "thread-mtd": { label: "Thread MTD", detail: "Minimal Thread Device: battery end device, smallest image" },
+};
+
+function describeTarget(id: TargetId): Target {
+    const debug = id.endsWith("-debug");
+    const base = debug ? id.slice(0, -"-debug".length) : id;
+    const chip = base.slice(0, base.indexOf("-")) as Mcu;
+    const sdkRadio = base.slice(chip.length + 1) as SdkRadio;
+    const radio = sdkRadio === "wifi" ? "wifi" : "thread";
+    const chipLabel = chip.toUpperCase().replace(/^ESP32(?=[A-Z])/, "ESP32-");
+    const logs = `CHIP progress / ESP-IDF info${radio === "thread" ? " / OpenThread note" : ""}`;
+    return {
+        id,
+        chip,
+        radio,
+        debug,
+        label: `${chipLabel} · ${RADIOS[sdkRadio].label}${debug ? " (debug logs)" : ""}`,
+        detail: debug
+            ? `${RADIOS[sdkRadio].label} SDK with verbose ${logs} logs for bring-up (~50 KB larger image)`
+            : RADIOS[sdkRadio].detail,
+    };
+}
+
+export const TARGETS: readonly Target[] = TARGET_IDS.map(describeTarget);
 
 export function targetById(id: string): Target {
     const target = TARGETS.find(t => t.id === id);

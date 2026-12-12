@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Packages the link-only MatterForge SDK for one <chip>-<radio> from the cached Core build.
 #
-#   scripts/package-sdk.sh <sdk>          e.g. esp32c6-wifi | esp32c6-thread | esp32c6-thread-mtd
+#   scripts/package-sdk.sh <sdk>          <mcu>-<radio>[-debug], e.g. esp32c6-wifi | esp32c6-thread-mtd-debug
+#                                         (valid names: scripts/sdk-matrix.sh --names)
 #
 # 1. runs scripts/build-core.sh <sdk> (incremental; SKIP_BUILD=1 to reuse the existing /build/core-<sdk>)
 # 2. extracts the exact ELF link of that build into dist/sdks/<sdk>/ (git-ignored):
@@ -32,14 +33,11 @@ main() {
     ROOT="$(cd "$(dirname "$0")/.." && pwd)"
     IMAGE=espressif/idf:v5.5.3
     local sdk radio chip dist
-    sdk="${1:?usage: package-sdk.sh <esp32c6-wifi|esp32c6-thread|esp32c6-thread-mtd>}"
-    case "${sdk%-debug}" in
-        esp32c6-wifi) radio=wifi ;;
-        esp32c6-thread) radio=thread ;;
-        esp32c6-thread-mtd) radio=thread-mtd ;;
-        *) echo "unknown sdk: $sdk" >&2; exit 2 ;;
-    esac
+    sdk="${1:?usage: package-sdk.sh <mcu>-<radio>[-debug]  (see scripts/sdk-matrix.sh --names)}"
+    "$ROOT/scripts/sdk-matrix.sh" --check "$sdk" || { echo "unknown sdk: $sdk" >&2; exit 2; }
     chip="${sdk%%-*}"
+    radio="${sdk#*-}"
+    radio="${radio%-debug}"
 
     if [[ -z "${SKIP_BUILD:-}" ]]; then
         "$ROOT/scripts/build-core.sh" "$sdk"

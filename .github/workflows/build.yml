@@ -1,6 +1,7 @@
-# Builds the six link-only Core SDKs (esp32c6-{wifi,thread,thread-mtd} + their verbose -debug variants) in ONE job
-# so every SKU reuses the same restored ccache / IDF component cache, then the in-browser toolchain (ld.wasm,
-# mquickjs.wasm, mf-wasm) and the web IDE, which is deployed to GitHub Pages with all six SDKs.
+# Builds one link-only Core SDK per MCU × radio × debug combination of scripts/sdk-matrix.sh (<mcu>-<radio>[-debug];
+# today esp32c6 × {wifi, thread, thread-mtd} × {release, debug}) in ONE job so every SDK reuses the same restored
+# ccache / IDF component cache, then the in-browser toolchain (ld.wasm, mquickjs.wasm, mf-wasm) and the web IDE,
+# which is deployed to GitHub Pages with all the SDKs.
 # Device firmware is never built here: users link it locally (`matterforge build --sdk <dir>`) or in the browser.
 name: Build SDKs & web IDE
 
@@ -18,7 +19,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SDKS: esp32c6-wifi esp32c6-thread esp32c6-thread-mtd esp32c6-wifi-debug esp32c6-thread-debug esp32c6-thread-mtd-debug
   IDF_IMAGE: espressif/idf:v5.5.3
   # Pinned so the cached binutils build dir (keyed by `emcc --version`) stays valid across runs
   EMSDK_IMAGE: emscripten/emsdk:7.0.5
@@ -44,6 +44,11 @@ jobs:
           echo "MF_CACHE_DIR=$dir" >>"$GITHUB_ENV"
           df -h / /mnt || true
 
+      - name: Read the SDK matrix
+        run: |
+          echo "SDKS=$(scripts/sdk-matrix.sh --names | xargs)" >>"$GITHUB_ENV"
+          scripts/sdk-matrix.sh
+
       - name: Restore build cache (ccache, IDF components, emsdk)
         id: cache
         uses: actions/cache/restore@v6
@@ -64,7 +69,7 @@ jobs:
 
       # The scripts run as root (sudo): the containers write root-owned files into the bind mounts that the host side
       # of the scripts then appends to / removes. Ownership goes back to the runner user afterwards.
-      - name: Build + package the 6 Core SDKs
+      - name: Build + package the Core SDKs
         run: |
           set -euo pipefail
           mkdir -p "$RELEASE_DIR"
@@ -75,28 +80,18 @@ jobs:
             echo "::group::$sdk: package-sdk (+ standalone relink verification)"
             sudo -E env SKIP_BUILD=1 scripts/package-sdk.sh "$sdk"
             echo "::endgroup::"
-            echo "::group::$sdk: package-web-sdk + release archives"
+            echo "::group::$sdk: package-web-sdk + release archive"
             sudo -E scripts/package-web-sdk.sh "$sdk"
             # Linkable SDK incl. bin/riscv32-esp-elf-ld (linux-x86_64): `matterforge build --sdk <dir>`
             tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C dist/sdks -cf - "$sdk" \
               | gzip -n -9 >"$RELEASE_DIR/$sdk-sdk.tar.gz"
-            # Prebuilt Core image + unstripped ELF (addr2line for crash backtraces); xz because the ELF is ~100 MB
-            core="$RELEASE_DIR/$sdk-core"
-            mkdir -p "$core"
-            for f in matterforge_core.bin matterforge_core.elf bootloader.bin partition-table.bin \
-                     ota_data_initial.bin sdkconfig size.txt summary.txt; do
-              cp "firmware/core/out/$sdk/$f" "$core/"
-            done
-            tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$RELEASE_DIR" -cf - "$sdk-core" \
-              | xz -6 -T0 >"$core.tar.xz"
-            rm -rf "$core"
             cat "firmware/core/out/$sdk/summary.txt"
-            # ~4 GB per SKU: only the caches are kept between SKUs
-            sudo rm -rf "$MF_CACHE_DIR/build/core-$sdk" "firmware/core/out/$sdk/matterforge_core.map"
+            # ~4 GB per SDK: only the caches are kept between SDKs
+            sudo rm -rf "$MF_CACHE_DIR/build/core-$sdk" "firmware/core/out/$sdk"
             echo "::endgroup::"
             df -h / "$MF_CACHE_DIR" | tail -n +2
           done
-          (cd "$RELEASE_DIR" && sha256sum -- *.tar.gz *.tar.xz | tee SHA256SUMS)
+          (cd "$RELEASE_DIR" && sha256sum -- *-sdk.tar.gz | tee SHA256SUMS)
           ls -l "$RELEASE_DIR" packages/web/public/sdks
 
       - name: Build ld.wasm + mquickjs.wasm
@@ -136,6 +131,12 @@ jobs:
           npm ci --no-audit --no-fund
           npm run wasm:mf
           npm run typecheck
+          # the IDE's target list must be exactly the SDK matrix
+          node --input-type=module <<'EOF'
+          const { TARGETS } = await import("./src/targets.ts");
+          const ids = TARGETS.map(t => t.id).join(" ");
+          if (ids !== process.env.SDKS) throw new Error(`targets.ts lists "${ids}", sdk-matrix.sh "${process.env.SDKS}"`);
+          EOF
           npm run build -- --base=/matterforge/
           python3 - <<'EOF'
           import json, os
@@ -158,16 +159,6 @@ jobs:
           name: sdks
           path: |
             ${{ env.RELEASE_DIR }}/*-sdk.tar.gz
-            ${{ env.RELEASE_DIR }}/SHA256SUMS
-          compression-level: 0
-          if-no-files-found: error
-
-      - name: Upload Core images (bin + unstripped ELF)
-        uses: actions/upload-artifact@v7
-        with:
-          name: core
-          path: |
-            ${{ env.RELEASE_DIR }}/*-core.tar.xz
             ${{ env.RELEASE_DIR }}/SHA256SUMS
           compression-level: 0
           if-no-files-found: error
@@ -231,17 +222,13 @@ jobs:
         with:
           name: sdks
           path: release
-      - uses: actions/download-artifact@v8
-        with:
-          name: core
-          path: release
-      - name: Attach SDKs + Core images to the GitHub Release
+      - name: Attach the SDKs to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ls -l release
-          files=(release/*-sdk.tar.gz release/*-core.tar.xz release/SHA256SUMS)
+          files=(release/*-sdk.tar.gz release/SHA256SUMS)
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           else

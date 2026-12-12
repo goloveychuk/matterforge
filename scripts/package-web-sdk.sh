@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Packages a link-only SDK (dist/sdks/<sdk>/, made by scripts/package-sdk.sh) for the browser flasher.
 #
-#   scripts/package-web-sdk.sh <sdk>      e.g. esp32c6-wifi | esp32c6-thread | esp32c6-thread-mtd
+#   scripts/package-web-sdk.sh <sdk>      <mcu>-<radio>[-debug], e.g. esp32c6-wifi | esp32c6-thread-mtd-debug
 #
 # Writes into packages/web/public/sdks/ (everything there except its .gitignore is build output, never committed):
 #   <sdk>.tar.gz   deterministic gzip'd tar of dist/sdks/<sdk>/ under a top-level "<sdk>/" directory
@@ -15,7 +15,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-sdk="${1:?usage: package-web-sdk.sh <esp32c6-wifi|esp32c6-thread|esp32c6-thread-mtd>}"
+sdk="${1:?usage: package-web-sdk.sh <mcu>-<radio>[-debug]}"
 src="$ROOT/dist/sdks/$sdk"
 out="$ROOT/packages/web/public/sdks"
 
