@@ -51,6 +51,28 @@ hit across build directories (all build dirs sit at the same depth, so relative 
 preprocessor-mode fallback keeps hits high even when `sdkconfig.h` changes. All `fragment` variants of a
 profile share one build dir, so toggling `+mqjs` is incremental.
 
+## CI / GitHub Pages
+
+[`.github/workflows/build.yml`](.github/workflows/build.yml) (push to `main`, `v*` tags, manual dispatch) builds,
+in one job that shares a single restored cache, the six link-only Core SDKs `esp32c6-wifi`, `esp32c6-thread`,
+`esp32c6-thread-mtd` and their `-debug` variants (`scripts/build-core.sh` → `scripts/package-sdk.sh`, whose
+standalone relink of the all-12 manifest is the link smoke test → `scripts/package-web-sdk.sh`), then
+`ld.wasm` / `mquickjs.wasm`, `crates/mf-wasm` and the web IDE.
+
+- **Web IDE:** <https://goloveychuk.github.io/matterforge/>, deployed with all six SDKs (`sdks/index.json`), so it
+  links and flashes entirely in the browser (WebSerial).
+- **Artifacts** (each run) / **Release assets** (`v*` tags): `<sdk>-sdk.tar.gz`, the linkable SDK including
+  `bin/riscv32-esp-elf-ld` (linux-x86_64) for `matterforge build --sdk <dir>`; `<sdk>-core.tar.xz`, the prebuilt Core
+  `matterforge_core.bin` + unstripped `.elf` (for `addr2line` on crash backtraces), bootloader, partition table,
+  otadata, `sdkconfig`, `size.txt`; `SHA256SUMS`. The `web-sdks` artifact holds the browser archives + `index.json`.
+- The SDKs are link-only bases: CI never builds device firmware. Each device is linked locally by the CLI or in the
+  browser IDE from its `device.ts`.
+- The `-debug` SDKs and Core bins have verbose logging (CHIP progress, ESP-IDF info, OpenThread note) and are about
+  50 KB larger.
+- `MF_CACHE_DIR=<dir>` makes `build-core.sh`, `package-sdk.sh` and `build-wasm-tools.sh` bind-mount
+  `<dir>/{ccache,idf-cache,build,emsdk}` instead of the named Docker volumes (CI caches all but the build dirs with
+  `actions/cache`); `MF_CCACHE_MAXSIZE` overrides the 30G ccache limit (CI: 6G).
+
 ## mquickjs
 
 `components/mquickjs/upstream/` is an unmodified copy of [bellard/mquickjs](https://github.com/bellard/mquickjs)

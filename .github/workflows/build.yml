@@ -1,0 +1,250 @@
+# Builds the six link-only Core SDKs (esp32c6-{wifi,thread,thread-mtd} + their verbose -debug variants) in ONE job
+# so every SKU reuses the same restored ccache / IDF component cache, then the in-browser toolchain (ld.wasm,
+# mquickjs.wasm, mf-wasm) and the web IDE, which is deployed to GitHub Pages with all six SDKs.
+# Device firmware is never built here: users link it locally (`matterforge build --sdk <dir>`) or in the browser.
+name: Build SDKs & web IDE
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SDKS: esp32c6-wifi esp32c6-thread esp32c6-thread-mtd esp32c6-wifi-debug esp32c6-thread-debug esp32c6-thread-mtd-debug
+  IDF_IMAGE: espressif/idf:v5.5.3
+  # Pinned so the cached binutils build dir (keyed by `emcc --version`) stays valid across runs
+  EMSDK_IMAGE: emscripten/emsdk:7.0.5
+  MF_CCACHE_MAXSIZE: 6G
+  RELEASE_DIR: dist/release
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          df -h / /mnt || true
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift /usr/local/share/powershell /usr/local/share/boost /opt/microsoft || true
+          docker image prune -af >/dev/null || true
+          # The Azure temp disk (/mnt) has the most room; the cache dir must be the same path on every run
+          if [[ -d /mnt ]] && sudo mkdir -p /mnt/mf-cache; then dir=/mnt/mf-cache; else dir="$HOME/mf-cache"; mkdir -p "$dir"; fi
+          sudo chown "$(id -u):$(id -g)" "$dir"
+          echo "MF_CACHE_DIR=$dir" >>"$GITHUB_ENV"
+          df -h / /mnt || true
+
+      - name: Restore build cache (ccache, IDF components, emsdk)
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ env.MF_CACHE_DIR }}/ccache
+            ${{ env.MF_CACHE_DIR }}/idf-cache
+            ${{ env.MF_CACHE_DIR }}/build/core_managed_components
+            ${{ env.MF_CACHE_DIR }}/emsdk
+          key: mf-${{ runner.os }}-idf553-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mf-${{ runner.os }}-idf553-
+
+      - name: Pull Docker images
+        run: |
+          docker pull -q "$IDF_IMAGE"
+          docker pull -q "$EMSDK_IMAGE"
+          du -sh "$MF_CACHE_DIR"/* 2>/dev/null || true
+
+      # The scripts run as root (sudo): the containers write root-owned files into the bind mounts that the host side
+      # of the scripts then appends to / removes. Ownership goes back to the runner user afterwards.
+      - name: Build + package the 6 Core SDKs
+        run: |
+          set -euo pipefail
+          mkdir -p "$RELEASE_DIR"
+          for sdk in $SDKS; do
+            echo "::group::$sdk: build-core"
+            sudo -E scripts/build-core.sh "$sdk"
+            echo "::endgroup::"
+            echo "::group::$sdk: package-sdk (+ standalone relink verification)"
+            sudo -E env SKIP_BUILD=1 scripts/package-sdk.sh "$sdk"
+            echo "::endgroup::"
+            echo "::group::$sdk: package-web-sdk + release archives"
+            sudo -E scripts/package-web-sdk.sh "$sdk"
+            # Linkable SDK incl. bin/riscv32-esp-elf-ld (linux-x86_64): `matterforge build --sdk <dir>`
+            tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C dist/sdks -cf - "$sdk" \
+              | gzip -n -9 >"$RELEASE_DIR/$sdk-sdk.tar.gz"
+            # Prebuilt Core image + unstripped ELF (addr2line for crash backtraces); xz because the ELF is ~100 MB
+            core="$RELEASE_DIR/$sdk-core"
+            mkdir -p "$core"
+            for f in matterforge_core.bin matterforge_core.elf bootloader.bin partition-table.bin \
+                     ota_data_initial.bin sdkconfig size.txt summary.txt; do
+              cp "firmware/core/out/$sdk/$f" "$core/"
+            done
+            tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$RELEASE_DIR" -cf - "$sdk-core" \
+              | xz -6 -T0 >"$core.tar.xz"
+            rm -rf "$core"
+            cat "firmware/core/out/$sdk/summary.txt"
+            # ~4 GB per SKU: only the caches are kept between SKUs
+            sudo rm -rf "$MF_CACHE_DIR/build/core-$sdk" "firmware/core/out/$sdk/matterforge_core.map"
+            echo "::endgroup::"
+            df -h / "$MF_CACHE_DIR" | tail -n +2
+          done
+          (cd "$RELEASE_DIR" && sha256sum -- *.tar.gz *.tar.xz | tee SHA256SUMS)
+          ls -l "$RELEASE_DIR" packages/web/public/sdks
+
+      - name: Build ld.wasm + mquickjs.wasm
+        run: sudo -E scripts/build-wasm-tools.sh
+
+      - name: Hand bind-mounted files back to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE" "$MF_CACHE_DIR"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # pinned wasm-bindgen-cli installed by crates/mf-wasm/build-pkg.sh
+          cache-directories: target/tools
+
+      - name: Build mf-wasm
+        run: crates/mf-wasm/build-pkg.sh
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            packages/web/package-lock.json
+
+      - name: Build the web IDE (base /matterforge/)
+        run: |
+          set -euo pipefail
+          # packages/sdk's matter-model bundle + the workspace links the web app's sources resolve through
+          npm ci --no-audit --no-fund
+          npm run build
+          cd packages/web
+          npm ci --no-audit --no-fund
+          npm run wasm:mf
+          npm run typecheck
+          npm run build -- --base=/matterforge/
+          python3 - <<'EOF'
+          import json, os
+          idx = json.load(open("dist/sdks/index.json"))
+          names = sorted(e["sdk"] for e in idx["sdks"])
+          want = sorted(os.environ["SDKS"].split())
+          assert names == want, f"index.json lists {names}, want {want}"
+          for e in idx["sdks"]:
+              assert os.path.getsize(f"dist/sdks/{e['archive']}") == e["tar_gz_bytes"], e["archive"]
+          for f in ("ld.wasm", "ld.mjs", "mquickjs.wasm", "mquickjs.mjs", "LICENSE-BINUTILS.txt"):
+              assert os.path.isfile(f"dist/wasm/{f}"), f
+          print("Pages site SDKs:", names)
+          EOF
+          rm -f dist/sdks/.gitignore dist/wasm/.gitignore
+          du -sh dist
+
+      - name: Upload linkable SDKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: sdks
+          path: |
+            ${{ env.RELEASE_DIR }}/*-sdk.tar.gz
+            ${{ env.RELEASE_DIR }}/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload Core images (bin + unstripped ELF)
+        uses: actions/upload-artifact@v7
+        with:
+          name: core
+          path: |
+            ${{ env.RELEASE_DIR }}/*-core.tar.xz
+            ${{ env.RELEASE_DIR }}/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload web SDK archives
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-sdks
+          path: |
+            packages/web/public/sdks/*.tar.gz
+            packages/web/public/sdks/*.json
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: packages/web/dist
+
+      - name: Cache stats
+        if: always()
+        run: du -sh "$MF_CACHE_DIR"/* "$MF_CACHE_DIR"/build/* 2>/dev/null || true
+
+      # Saved even when a SKU failed or the run was cancelled, so a partial ccache still speeds up the next run
+      - name: Save build cache
+        if: always() && steps.cache.outcome != 'skipped'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ env.MF_CACHE_DIR }}/ccache
+            ${{ env.MF_CACHE_DIR }}/idf-cache
+            ${{ env.MF_CACHE_DIR }}/build/core_managed_components
+            ${{ env.MF_CACHE_DIR }}/emsdk
+          key: mf-${{ runner.os }}-idf553-${{ github.run_id }}-${{ github.run_attempt }}
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdks
+          path: release
+      - uses: actions/download-artifact@v8
+        with:
+          name: core
+          path: release
+      - name: Attach SDKs + Core images to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -l release
+          files=(release/*-sdk.tar.gz release/*-core.tar.xz release/SHA256SUMS)
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY" --generate-notes \
+              --title "MatterForge $GITHUB_REF_NAME"
+          fi
