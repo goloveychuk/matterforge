@@ -12,11 +12,12 @@ use std::time::Duration;
 use espflash::connection::{Connection, ResetAfterOperation, ResetBeforeOperation};
 use espflash::flasher::Flasher;
 use espflash::image_format::idf::IdfBootloaderFormat;
+use espflash::image_format::Segment;
 use espflash::target::{Chip, ProgressCallbacks};
 use serialport::{SerialPortType, UsbPortInfo};
 
 use crate::image::{self, esp_err, flash_settings, image_bytes, parse_chip};
-use crate::{run_interactive, run_tool, LinkerError, SdkManifest, LOGIC_A_OFFSET};
+use crate::{run_interactive, run_tool, LinkerError, SdkManifest, FCTRY_OFFSET, LOGIC_A_OFFSET};
 
 /// USB vendor IDs of common ESP32 serial bridges (Espressif USB-Serial-JTAG, CP210x, CH34x, FTDI).
 const ESP_USB_VIDS: [u16; 4] = [0x303A, 0x10C4, 0x1A86, 0x0403];
@@ -50,16 +51,9 @@ fn app_image<'a>(sdk: &SdkManifest, elf: &'a [u8]) -> Result<IdfBootloaderFormat
         sdk.flash.flash_mode.as_deref(),
         sdk.flash.flash_freq.as_deref(),
     )?;
-    let pt = sdk.file(&sdk.flash.partition_table);
-    let bl = sdk.file(&sdk.flash.bootloader);
-    image::app_image(
-        elf,
-        chip,
-        settings,
-        pt.as_deref(),
-        bl.as_deref(),
-        Some(sdk.flash.partition_table_offset),
-    )
+    // The SDK's partition table is never handed to espflash: esp-idf-part 0.6 panics parsing the
+    // custom data subtype (0x41) of logic_a/logic_b. flash_device writes the SDK files verbatim.
+    image::app_image(elf, chip, settings, None, None, None)
 }
 
 /// `firmware.elf` → ESP app image `firmware.bin` (what `espflash save-image` produces).
@@ -207,14 +201,36 @@ fn cli_connect_args(cmd: &mut Command, sdk: &SdkManifest, opts: &FlashOptions) {
     }
 }
 
-/// Flash bootloader + partition table + `firmware.elf`, then optionally the signed `logic.lbc`
-/// into `logic_a`, and optionally attach a serial monitor.
+/// Data partitions written next to the app: the SDK's `ota_data_initial.bin` (so the bootloader
+/// picks `ota_0` again), `fctry.bin` and the signed `logic.lbc` in `logic_a`.
+fn extra_images(
+    sdk: &SdkManifest,
+    logic: Option<&Path>,
+    fctry: Option<&Path>,
+) -> Vec<(u32, String, PathBuf)> {
+    let mut out = Vec::new();
+    if let (Some(off), Some(p)) = (sdk.flash.ota_data_offset, sdk.file(&sdk.flash.ota_data)) {
+        out.push((off, "otadata".to_string(), p));
+    }
+    if let Some(p) = fctry {
+        out.push((FCTRY_OFFSET, "fctry".to_string(), p.to_path_buf()));
+    }
+    if let Some(p) = logic {
+        out.push((LOGIC_A_OFFSET, "logic.lbc".to_string(), p.to_path_buf()));
+    }
+    out
+}
+
+/// Flash bootloader + partition table + `firmware.elf` + otadata, then optionally `fctry.bin` and
+/// the signed `logic.lbc` into `logic_a`, and optionally attach a serial monitor.
 pub fn flash_device(
     sdk: &SdkManifest,
     elf: &Path,
     logic: Option<&Path>,
+    fctry: Option<&Path>,
     opts: &FlashOptions,
 ) -> Result<(), LinkerError> {
+    let extras = extra_images(sdk, logic, fctry);
     if let Some(cli) = espflash_path(opts.espflash.as_deref()) {
         let mut cmd = Command::new(&cli);
         cmd.arg("flash");
@@ -228,11 +244,11 @@ pub fn flash_device(
         }
         cmd.arg(elf);
         run_interactive(&mut cmd)?;
-        if let Some(logic) = logic {
+        for (offset, _, path) in &extras {
             flash_logic(
                 sdk,
-                logic,
-                LOGIC_A_OFFSET,
+                path,
+                *offset,
                 &FlashOptions {
                     monitor: false,
                     ..opts.clone()
@@ -247,31 +263,47 @@ pub fn flash_device(
 
     let data = std::fs::read(elf)?;
     let image = app_image(sdk, &data)?;
+    let bl = sdk.file(&sdk.flash.bootloader);
+    let pt = sdk.file(&sdk.flash.partition_table);
+    let mut segments: Vec<Segment<'_>> = match (bl, pt) {
+        (Some(bl), Some(pt)) => vec![
+            Segment {
+                addr: sdk.flash.bootloader_offset,
+                data: std::fs::read(bl)?.into(),
+            },
+            Segment {
+                addr: sdk.flash.partition_table_offset,
+                data: std::fs::read(pt)?.into(),
+            },
+            Segment {
+                addr: sdk.flash.app_offset,
+                data: image_bytes(image).into(),
+            },
+        ],
+        // Minimal SDK without its own images: espflash's bootloader + single-app table
+        _ => image.flash_segments().collect(),
+    };
+    for (offset, label, path) in &extras {
+        let mut bytes = std::fs::read(path)?;
+        bytes.resize(bytes.len().next_multiple_of(4), 0xFF);
+        eprintln!("{label} -> {offset:#08x} ({} bytes)", bytes.len());
+        segments.push(Segment {
+            addr: *offset,
+            data: bytes.into(),
+        });
+    }
+    // One flashing session: a second begin after the app's FLASH_DEFL_END fails on USB-Serial-JTAG
     let mut flasher = connect(sdk, opts)?;
     flasher
-        .load_image_to_flash(
+        .write_bins_to_flash(
+            &segments,
             &mut Progress {
-                label: "firmware".into(),
+                label: "flash".into(),
                 total: 1,
                 last: 0,
             },
-            image.into(),
         )
         .map_err(esp_err)?;
-    if let Some(logic) = logic {
-        let bytes = std::fs::read(logic)?;
-        flasher
-            .write_bin_to_flash(
-                LOGIC_A_OFFSET,
-                &bytes,
-                &mut Progress {
-                    label: "logic.lbc".into(),
-                    total: 1,
-                    last: 0,
-                },
-            )
-            .map_err(esp_err)?;
-    }
     finish(flasher, opts)
 }
 

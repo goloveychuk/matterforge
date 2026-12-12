@@ -169,12 +169,25 @@ fn elf_to_bin_and_flash_invoke_espflash_cli() {
     );
     std::fs::write(dir.join("link.rsp"), "").unwrap();
     std::fs::write(dir.join("bootloader.bin"), b"bl").unwrap();
+    std::fs::write(dir.join("partition-table.bin"), b"pt").unwrap();
+    std::fs::write(dir.join("ota_data_initial.bin"), b"od").unwrap();
+    // The layout scripts/package-sdk.sh writes
     std::fs::write(
         dir.join(SDK_MANIFEST_FILE),
-        r#"{ "chip": "esp32c6", "flash": { "bootloader": "bootloader.bin", "flashSize": "4mb" } }"#,
+        r#"{ "chip": "esp32c6", "flash": {
+             "settings": { "flash_mode": "dio", "flash_size": "4MB", "flash_freq": "80m" },
+             "files": { "bootloader.bin": "0x0", "partition-table.bin": "0x8000",
+                        "ota_data_initial.bin": "0x16000", "firmware.bin": "0x20000" } } }"#,
     )
     .unwrap();
     let sdk = SdkManifest::load(&dir).unwrap();
+    assert_eq!(sdk.flash.bootloader.as_deref(), Some("bootloader.bin"));
+    assert_eq!(sdk.flash.partition_table.as_deref(), Some("partition-table.bin"));
+    assert_eq!(sdk.flash.partition_table_offset, 0x8000);
+    assert_eq!(sdk.flash.ota_data_offset, Some(0x16000));
+    assert_eq!(sdk.flash.app_offset, 0x20000);
+    assert_eq!(sdk.flash.flash_mode.as_deref(), Some("dio"));
+    assert_eq!(sdk.flash.flash_freq.as_deref(), Some("80m"));
     let elf = dir.join("firmware.elf");
     std::fs::write(&elf, b"\x7fELF").unwrap();
     let bin = dir.join("firmware.bin");
@@ -183,18 +196,20 @@ fn elf_to_bin_and_flash_invoke_espflash_cli() {
 
     let logic = dir.join("logic.lbc");
     std::fs::write(&logic, b"MTLG").unwrap();
+    let fctry = dir.join("fctry.bin");
+    std::fs::write(&fctry, b"NVS").unwrap();
     let opts = FlashOptions {
         port: Some("/dev/ttyUSB0".into()),
         espflash: Some(fake.clone()),
         ..Default::default()
     };
-    flash_device(&sdk, &elf, Some(&logic), &opts).unwrap();
+    flash_device(&sdk, &elf, Some(&logic), Some(&fctry), &opts).unwrap();
 
     let calls = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = calls.lines().collect();
-    assert_eq!(lines.len(), 3, "{calls}");
+    assert_eq!(lines.len(), 5, "{calls}");
     assert!(
-        lines[0].starts_with("save-image --chip esp32c6 --flash-size 4mb"),
+        lines[0].starts_with("save-image --chip esp32c6 --flash-size 4MB --flash-mode dio --flash-freq 80m"),
         "{}",
         lines[0]
     );
@@ -204,16 +219,24 @@ fn elf_to_bin_and_flash_invoke_espflash_cli() {
         lines[1]
     );
     assert!(
-        lines[1].contains("--bootloader") && lines[1].ends_with("firmware.elf"),
+        lines[1].contains("--bootloader")
+            && lines[1].contains("--partition-table")
+            && lines[1].ends_with("firmware.elf"),
         "{}",
         lines[1]
     );
-    assert!(
-        lines[2].starts_with("write-bin --chip esp32c6 --port /dev/ttyUSB0 0x3e0000"),
-        "{}",
-        lines[2]
-    );
-    assert!(lines[2].ends_with("logic.lbc"));
+    let writes = [
+        ("0x16000", "ota_data_initial.bin"),
+        ("0x18000", "fctry.bin"),
+        ("0x3e0000", "logic.lbc"),
+    ];
+    for (line, (offset, file)) in lines[2..].iter().zip(writes) {
+        assert!(
+            line.starts_with(&format!("write-bin --chip esp32c6 --port /dev/ttyUSB0 {offset}"))
+                && line.ends_with(file),
+            "{line}"
+        );
+    }
 }
 
 /// Link the all-12 manifest into a C6-addressed ELF with `rust-lld` (no SDK involved).

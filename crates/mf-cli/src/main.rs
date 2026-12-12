@@ -831,10 +831,12 @@ fn flash(target: &Target, sign: &SignArgs, args: FlashArgs, source: SdkSource) -
     let Some(fw) = res.firmware else {
         bail!("flashing firmware needs a prebuilt SDK (--sdk <dir>); use --logic-only to only update logic.lbc");
     };
-    mf_linker::flash_device(&fw.sdk, &fw.elf, Some(&res.logic.lbc), &opts)?;
+    let fctry = res.logic.out.out_dir.join("fctry.bin");
+    mf_linker::flash_device(&fw.sdk, &fw.elf, Some(&res.logic.lbc), Some(&fctry), &opts)?;
     println!(
-        "flashed     {} + {} ({})",
+        "flashed     {} + {} + {} ({})",
         fw.elf.display(),
+        fctry.display(),
         res.logic.lbc.display(),
         res.logic.out.ir().name
     );

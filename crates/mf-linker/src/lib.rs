@@ -31,6 +31,8 @@ pub use sdk::{
 
 /// `logic_a` partition offset (`DESIGN.md §3`).
 pub const LOGIC_A_OFFSET: u32 = 0x3E_0000;
+/// `fctry` NVS partition (logic verify key, ProductID, commissioning credentials).
+pub const FCTRY_OFFSET: u32 = 0x1_8000;
 /// `logic_b` partition offset (`DESIGN.md §3`).
 pub const LOGIC_B_OFFSET: u32 = 0x3F_0000;
 

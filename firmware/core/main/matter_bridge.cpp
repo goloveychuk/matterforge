@@ -428,6 +428,11 @@ const mf_vm_host_ops_t *matter_bridge_host_ops(void)
 esp_err_t matter_bridge_init(void)
 {
     /* SetConfigurationMgr() + CommissionableDataProvider + OTA requestor: before node::create() and esp_matter::start() */
+    /* vm_task (prio 4) starts before matter_bridge_start() and may call matter_bridge_instantiate() at once */
+    static StaticQueue_t q;
+    static uint8_t storage[8 * sizeof(mt_msg_t)];
+    if (!s_mt_queue) s_mt_queue = xQueueCreateStatic(8, sizeof(mt_msg_t), storage, &q);
+
     esp_err_t err = mf_commissioning_init();
     if (err != ESP_OK) ESP_LOGE(TAG, "Matter commissioning init: %s", esp_err_to_name(err));
     err = mf_matter_ota_init();
@@ -454,9 +459,6 @@ esp_err_t matter_bridge_init(void)
 
 esp_err_t matter_bridge_start(void)
 {
-    static StaticQueue_t q;
-    static uint8_t storage[8 * sizeof(mt_msg_t)];
-    s_mt_queue = xQueueCreateStatic(8, sizeof(mt_msg_t), storage, &q);
     esp_err_t err = esp_matter::start(app_event_cb);
     if (err != ESP_OK) return err;
     mf_commissioning_print_codes();
@@ -465,6 +467,7 @@ esp_err_t matter_bridge_start(void)
 
 esp_err_t matter_bridge_instantiate(const mf_logic_config_t *cfg)
 {
+    if (!s_mt_queue) return ESP_ERR_INVALID_STATE;
     esp_err_t result = ESP_FAIL;
     mt_msg_t m = {};
     m.type = MT_INSTANTIATE;

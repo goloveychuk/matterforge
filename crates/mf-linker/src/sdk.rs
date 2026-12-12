@@ -1,5 +1,6 @@
 //! Prebuilt `chip × radio` SDK (`sdk-manifest.json` + stripped `.a` archives + `link.rsp` + GNU `ld`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "native")]
 use std::process::Command;
@@ -75,6 +76,52 @@ pub struct FlashLayout {
     pub flash_freq: Option<String>,
     #[serde(default)]
     pub settings: Option<FlashSettingsOverride>,
+    #[serde(default, alias = "ota_data")]
+    pub ota_data: Option<String>,
+    #[serde(default, alias = "ota_data_offset")]
+    pub ota_data_offset: Option<u32>,
+    /// `scripts/package-sdk.sh` layout: `{ "bootloader.bin": "0x0", "firmware.bin": "0x20000", ... }`.
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
+}
+
+impl FlashLayout {
+    /// Folds the packaged `files` / `settings` form into the flat fields the flasher reads.
+    fn normalize(&mut self) -> Result<(), LinkerError> {
+        for (name, off) in &self.files {
+            let hex = off.trim().trim_start_matches("0x").trim_start_matches("0X");
+            let off = u32::from_str_radix(hex, 16)
+                .map_err(|_| LinkerError::Sdk(format!("flash.files.{name}: bad offset `{off}`")))?;
+            match name.as_str() {
+                "bootloader.bin" => {
+                    self.bootloader.get_or_insert_with(|| name.clone());
+                    self.bootloader_offset = off;
+                }
+                "partition-table.bin" => {
+                    self.partition_table.get_or_insert_with(|| name.clone());
+                    self.partition_table_offset = off;
+                }
+                "ota_data_initial.bin" => {
+                    self.ota_data.get_or_insert_with(|| name.clone());
+                    self.ota_data_offset = Some(off);
+                }
+                "firmware.bin" => self.app_offset = off,
+                _ => {}
+            }
+        }
+        if let Some(s) = &self.settings {
+            if let Some(size) = &s.flash_size {
+                self.flash_size = size.clone();
+            }
+            if self.flash_mode.is_none() {
+                self.flash_mode = s.flash_mode.clone();
+            }
+            if self.flash_freq.is_none() {
+                self.flash_freq = s.flash_freq.clone();
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Default for FlashLayout {
@@ -89,6 +136,9 @@ impl Default for FlashLayout {
             flash_mode: None,
             flash_freq: None,
             settings: None,
+            ota_data: None,
+            ota_data_offset: None,
+            files: BTreeMap::new(),
         }
     }
 }
@@ -146,6 +196,7 @@ impl SdkManifest {
             .map_err(|e| LinkerError::Sdk(format!("cannot read {}: {e}", path.display())))?;
         let mut m: SdkManifest = serde_json::from_str(&text)
             .map_err(|e| LinkerError::Sdk(format!("{}: {e}", path.display())))?;
+        m.flash.normalize()?;
         m.root = sdk_dir.to_path_buf();
         Ok(m)
     }
