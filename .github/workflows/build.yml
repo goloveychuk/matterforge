@@ -99,7 +99,10 @@ jobs:
 
       - name: Hand bind-mounted files back to the runner user
         if: always()
-        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE" "$MF_CACHE_DIR"
+        run: |
+          # A cancelled/failed step leaves its container running and still writing into the ccache
+          docker ps -q | xargs -r docker kill >/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE" "$MF_CACHE_DIR"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
