@@ -68,7 +68,7 @@ const state = {
     flash: { busy: false, progress: 0, status: "" },
     productId: store.get("productId") ?? "",
     lanHost: store.get("lanHost") ?? "",
-    factoryReset: store.get("factoryReset") !== "0",
+    factoryReset: store.get("factoryReset") === "1",
     sdkStatus: "",
 };
 if (!TEMPLATES.some(t => t.id === state.templateId)) {

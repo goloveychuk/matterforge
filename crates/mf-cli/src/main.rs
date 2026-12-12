@@ -133,10 +133,10 @@ enum Command {
         /// Only write logic.lbc into the logic_a partition (no firmware link/flash).
         #[arg(long)]
         logic_only: bool,
-        /// Keep the nvs partition (Matter fabrics, Thread network). By default a full flash factory-resets
-        /// the device: one that is still paired does not advertise over BLE and cannot be paired again.
+        /// Factory reset: also erase the nvs partition (Matter fabrics, Thread network). A device that is
+        /// still paired does not advertise over BLE, so this is needed before pairing it again.
         #[arg(long)]
-        keep_nvs: bool,
+        factory_reset: bool,
         /// Open the serial monitor afterwards.
         #[arg(long)]
         monitor: bool,
@@ -174,7 +174,7 @@ struct FlashArgs {
     port: Option<String>,
     baud: Option<u32>,
     logic_only: bool,
-    keep_nvs: bool,
+    factory_reset: bool,
     monitor: bool,
 }
 
@@ -239,7 +239,7 @@ fn run(cmd: Command, source: SdkSource) -> Result<()> {
             port,
             baud,
             logic_only,
-            keep_nvs,
+            factory_reset,
             monitor,
         } => flash(
             &target,
@@ -249,7 +249,7 @@ fn run(cmd: Command, source: SdkSource) -> Result<()> {
                 port,
                 baud,
                 logic_only,
-                keep_nvs,
+                factory_reset,
                 monitor,
             },
             source,
@@ -818,7 +818,7 @@ fn flash(target: &Target, sign: &SignArgs, args: FlashArgs, source: SdkSource) -
         port: args.port,
         baud: args.baud,
         monitor: args.monitor,
-        erase_nvs: !args.keep_nvs && !args.logic_only,
+        erase_nvs: args.factory_reset && !args.logic_only,
         espflash: None,
     };
     if args.logic_only {
