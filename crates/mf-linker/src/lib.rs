@@ -31,6 +31,9 @@ pub use sdk::{
 
 /// `logic_a` partition offset (`DESIGN.md §3`).
 pub const LOGIC_A_OFFSET: u32 = 0x3E_0000;
+/// `nvs` partition (Matter fabrics, Thread dataset, endpoint map): erased by a factory reset.
+pub const NVS_OFFSET: u32 = 0x9000;
+pub const NVS_SIZE: u32 = 0xD000;
 /// `fctry` NVS partition (logic verify key, ProductID, commissioning credentials).
 pub const FCTRY_OFFSET: u32 = 0x1_8000;
 /// `logic_b` partition offset (`DESIGN.md §3`).

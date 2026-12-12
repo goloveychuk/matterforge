@@ -72,6 +72,8 @@ export function targetById(id: string): Target {
 export const FLASH = {
     bootloader: 0x0,
     partitionTable: 0x8000,
+    /** Matter fabrics, Thread dataset, endpoint map: erased by a factory reset. */
+    nvs: 0x9000,
     otaData: 0x16000,
     fctry: 0x18000,
     ota0: 0x20000,
@@ -83,4 +85,6 @@ export const FLASH = {
     logicSlotBytes: 0x10000,
     /** `fctry` NVS size: 24 KiB. */
     fctryBytes: 0x6000,
+    /** `nvs` size: 52 KiB. */
+    nvsBytes: 0xd000,
 } as const;

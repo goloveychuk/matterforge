@@ -4,7 +4,7 @@ import { DslEvaluator } from "./dsl/client.ts";
 import type { Diagnostic } from "./dsl/evaluate.ts";
 import { deviceStatus, LAN_PUSH_HINT, lanPushAvailable, pushOta } from "./ota/lan-push.ts";
 import { detectSupport, webSerialHint } from "./serial/compat.ts";
-import { flashImages, FULL_FLASH_LAYOUT, type FlashImage } from "./serial/flasher.ts";
+import { flashImages, FULL_FLASH_LAYOUT, nvsEraseImage, type FlashImage } from "./serial/flasher.ts";
 import { SerialLink } from "./serial/link.ts";
 import {
     ed25519Supported,
@@ -68,6 +68,7 @@ const state = {
     flash: { busy: false, progress: 0, status: "" },
     productId: store.get("productId") ?? "",
     lanHost: store.get("lanHost") ?? "",
+    factoryReset: store.get("factoryReset") !== "0",
     sdkStatus: "",
 };
 if (!TEMPLATES.some(t => t.id === state.templateId)) {
@@ -272,12 +273,17 @@ function artifact(name: string): Uint8Array | undefined {
     return state.artifacts?.files[name]?.data;
 }
 
-async function flash(kind: "full" | "logic") {
+async function flash(kind: "full" | "logic" | "reset") {
     if (state.flash.busy) {
         return;
     }
     const images: FlashImage[] = [];
-    if (kind === "full") {
+    if (kind === "reset") {
+        images.push(nvsEraseImage());
+    } else if (kind === "full") {
+        if (state.factoryReset) {
+            images.push(nvsEraseImage());
+        }
         for (const entry of FULL_FLASH_LAYOUT) {
             const data = artifact(entry.name);
             if (data) {
@@ -527,12 +533,31 @@ function renderFlashTab() {
                     "Full flash",
                 ),
                 h("button", { class: "btn", disabled: !support.webSerial || !logic || busy, onclick: () => void flash("logic") }, "Flash logic only"),
+                h(
+                    "button",
+                    { class: "btn ghost", disabled: !support.webSerial || busy, onclick: () => void flash("reset"), title: "Erase the nvs partition (0x9000, 52 KiB) only" },
+                    "Factory reset",
+                ),
+            ),
+            h(
+                "label",
+                { class: "field" },
+                h("input", {
+                    type: "checkbox",
+                    checked: state.factoryReset,
+                    onchange: (e: Event) => {
+                        state.factoryReset = (e.target as HTMLInputElement).checked;
+                        store.set("factoryReset", state.factoryReset ? "1" : "0");
+                    },
+                }),
+                " Factory reset on full flash (forget Matter fabrics and the Thread network)",
             ),
             h(
                 "div",
                 { class: "dim small" },
                 "Full flash: 0x0 bootloader · 0x8000 partition table · 0x16000 ota_data · 0x18000 fctry.bin · 0x20000 firmware.bin · 0x3E0000 logic.lbc. ",
-                "Logic only rewrites the 64 KiB logic_a slot (< 1 s) and leaves firmware.bin alone.",
+                "Logic only rewrites the 64 KiB logic_a slot (< 1 s) and leaves firmware.bin alone. ",
+                "A device that is still paired to a controller does not advertise over BLE: factory reset it before pairing again.",
             ),
             h("progress", { id: "flash-progress", max: 1, value: state.flash.progress, class: busy ? "active" : "" }),
             h("div", { id: "flash-status", class: "small mono" }, state.flash.status),

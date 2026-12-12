@@ -182,7 +182,10 @@ fn elf_to_bin_and_flash_invoke_espflash_cli() {
     .unwrap();
     let sdk = SdkManifest::load(&dir).unwrap();
     assert_eq!(sdk.flash.bootloader.as_deref(), Some("bootloader.bin"));
-    assert_eq!(sdk.flash.partition_table.as_deref(), Some("partition-table.bin"));
+    assert_eq!(
+        sdk.flash.partition_table.as_deref(),
+        Some("partition-table.bin")
+    );
     assert_eq!(sdk.flash.partition_table_offset, 0x8000);
     assert_eq!(sdk.flash.ota_data_offset, Some(0x16000));
     assert_eq!(sdk.flash.app_offset, 0x20000);
@@ -201,15 +204,18 @@ fn elf_to_bin_and_flash_invoke_espflash_cli() {
     let opts = FlashOptions {
         port: Some("/dev/ttyUSB0".into()),
         espflash: Some(fake.clone()),
+        erase_nvs: true,
         ..Default::default()
     };
     flash_device(&sdk, &elf, Some(&logic), Some(&fctry), &opts).unwrap();
 
     let calls = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = calls.lines().collect();
-    assert_eq!(lines.len(), 5, "{calls}");
+    assert_eq!(lines.len(), 6, "{calls}");
     assert!(
-        lines[0].starts_with("save-image --chip esp32c6 --flash-size 4MB --flash-mode dio --flash-freq 80m"),
+        lines[0].starts_with(
+            "save-image --chip esp32c6 --flash-size 4MB --flash-mode dio --flash-freq 80m"
+        ),
         "{}",
         lines[0]
     );
@@ -225,15 +231,20 @@ fn elf_to_bin_and_flash_invoke_espflash_cli() {
         "{}",
         lines[1]
     );
+    assert_eq!(
+        lines[2], "erase-region --chip esp32c6 --port /dev/ttyUSB0 0x9000 0xd000",
+        "factory reset"
+    );
     let writes = [
         ("0x16000", "ota_data_initial.bin"),
         ("0x18000", "fctry.bin"),
         ("0x3e0000", "logic.lbc"),
     ];
-    for (line, (offset, file)) in lines[2..].iter().zip(writes) {
+    for (line, (offset, file)) in lines[3..].iter().zip(writes) {
         assert!(
-            line.starts_with(&format!("write-bin --chip esp32c6 --port /dev/ttyUSB0 {offset}"))
-                && line.ends_with(file),
+            line.starts_with(&format!(
+                "write-bin --chip esp32c6 --port /dev/ttyUSB0 {offset}"
+            )) && line.ends_with(file),
             "{line}"
         );
     }

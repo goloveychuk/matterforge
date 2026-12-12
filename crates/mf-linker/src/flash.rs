@@ -17,7 +17,10 @@ use espflash::target::{Chip, ProgressCallbacks};
 use serialport::{SerialPortType, UsbPortInfo};
 
 use crate::image::{self, esp_err, flash_settings, image_bytes, parse_chip};
-use crate::{run_interactive, run_tool, LinkerError, SdkManifest, FCTRY_OFFSET, LOGIC_A_OFFSET};
+use crate::{
+    run_interactive, run_tool, LinkerError, SdkManifest, FCTRY_OFFSET, LOGIC_A_OFFSET, NVS_OFFSET,
+    NVS_SIZE,
+};
 
 /// USB vendor IDs of common ESP32 serial bridges (Espressif USB-Serial-JTAG, CP210x, CH34x, FTDI).
 const ESP_USB_VIDS: [u16; 4] = [0x303A, 0x10C4, 0x1A86, 0x0403];
@@ -27,6 +30,9 @@ pub struct FlashOptions {
     pub port: Option<String>,
     pub baud: Option<u32>,
     pub monitor: bool,
+    /// Factory reset: blank the `nvs` partition, so the device forgets its Matter fabrics and Thread
+    /// network (with a fabric present it never re-opens BLE commissioning).
+    pub erase_nvs: bool,
     /// Use this external `espflash` executable instead of the embedded library
     /// (also settable via `$MATTERFORGE_ESPFLASH`).
     pub espflash: Option<PathBuf>,
@@ -244,6 +250,14 @@ pub fn flash_device(
         }
         cmd.arg(elf);
         run_interactive(&mut cmd)?;
+        if opts.erase_nvs {
+            let mut cmd = Command::new(&cli);
+            cmd.arg("erase-region");
+            cli_connect_args(&mut cmd, sdk, opts);
+            cmd.arg(format!("{NVS_OFFSET:#x}"))
+                .arg(format!("{NVS_SIZE:#x}"));
+            run_interactive(&mut cmd)?;
+        }
         for (offset, _, path) in &extras {
             flash_logic(
                 sdk,
@@ -283,6 +297,13 @@ pub fn flash_device(
         // Minimal SDK without its own images: espflash's bootloader + single-app table
         _ => image.flash_segments().collect(),
     };
+    if opts.erase_nvs {
+        eprintln!("nvs -> {NVS_OFFSET:#08x} (factory reset, {NVS_SIZE} bytes of 0xFF)");
+        segments.push(Segment {
+            addr: NVS_OFFSET,
+            data: vec![0xFF; NVS_SIZE as usize].into(),
+        });
+    }
     for (offset, label, path) in &extras {
         let mut bytes = std::fs::read(path)?;
         bytes.resize(bytes.len().next_multiple_of(4), 0xFF);
