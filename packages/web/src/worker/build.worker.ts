@@ -120,6 +120,7 @@ async function build(req: BuildRequest) {
 
     // 2. ES5 → canonical 32-bit bytecode (+ load/run smoke test on a 32-bit engine)
     let bytecode: Uint8Array | undefined;
+    let bcVersion = 1;
     if (es5 !== undefined) {
         const source = es5;
         bytecode = await step(
@@ -127,10 +128,11 @@ async function build(req: BuildRequest) {
             async () => {
                 const compiler = await mqjs();
                 const bc = compiler.compile(source);
+                bcVersion = bc.version;
                 compiler.smokeTest(bc.bytes);
                 return bc.bytes;
             },
-            v => `${v.length} B, magic 0xacfb v1 base_addr 0, smoke test ok`,
+            v => `${v.length} B, magic 0xacfb v${bcVersion} base_addr 0, smoke test ok`,
         );
         report.bytecodeBytes = bytecode.length;
     } else {
@@ -144,7 +146,7 @@ async function build(req: BuildRequest) {
         logic = await step(
             "logic",
             () => {
-                const lbc = mf.buildLogicBundle(irJson, bc, req.bundleSeq, req.signingSeed);
+                const lbc = mf.buildLogicBundle(irJson, bc, req.bundleSeq, req.signingSeed, bcVersion);
                 if (lbc.length > FLASH.logicSlotBytes) {
                     throw new Error(`logic.lbc is ${lbc.length} B, the logic slot holds ${FLASH.logicSlotBytes} B`);
                 }
@@ -257,7 +259,9 @@ async function build(req: BuildRequest) {
             () => {
                 const version = Number(req.bundleSeq & 0xffffffffn);
                 const versionString = `${ir.name}-${req.bundleSeq}`;
-                const combo = mf.packOtaEnvelope(firmware, logic, req.signingSeed);
+                const chipId = mf.chipIdForName(sdk.manifest.chip);
+                const cMask = mf.clusterMask(clusterIds);
+                const combo = mf.packOtaEnvelope(firmware, logic, req.signingSeed, version, chipId, pid, cMask);
                 // raw signed envelope: the body of the LAN push (POST /api/ota)
                 files[logic ? "update.mfot" : "update.mffw"] = { data: combo };
                 files["update.ota"] = { data: mf.packMatterOta(combo, req.vendorId, pid, version, versionString) };

@@ -21,6 +21,8 @@
  *   public_key_from_seed(seed: Uint8Array) -> Uint8Array
  */
 
+import { toHex } from "../util/format.ts";
+
 type AnyFn = (...args: unknown[]) => unknown;
 
 interface MfWasmModule {
@@ -35,7 +37,9 @@ const CANDIDATES = {
     elfToEsp32Bin: ["elf_to_esp32_bin", "elf_to_bin", "elf2image"],
     generateFctry: ["generate_fctry_nvs", "generate_fctry", "fctry_nvs", "build_fctry"],
     packOtaEnvelope: ["pack_ota_envelope", "pack_ota", "build_ota_envelope"],
-    packMatterOta: ["pack_matter_ota", "matter_ota"],
+    packMatterOta: ["pack_matter_ota", "wrap_matter_ota", "matter_ota"],
+    clusterMask: ["cluster_mask"],
+    chipIdForName: ["chip_id_for_name"],
     productIdForName: ["product_id_for_name"],
     publicKeyFromSeed: ["public_key_from_seed", "verifying_key_from_seed", "public_key"],
     version: ["version", "mf_wasm_version"],
@@ -133,12 +137,21 @@ export class MfWasm {
     }
 
     /** Signed `logic.lbc` (DESIGN.md §2.2) around canonical 32-bit bytecode. */
-    buildLogicBundle(irJson: string, bytecode: Uint8Array, bundleSeq: bigint, signingSeed: Uint8Array): Uint8Array {
-        return bytes(this.#call("buildLogicBundle", irJson, bytecode, bundleSeq, signingSeed));
+    buildLogicBundle(irJson: string, bytecode: Uint8Array, bundleSeq: bigint, signingSeed: Uint8Array, bcVersion = 1): Uint8Array {
+        const seq = Number(bundleSeq & 0xffffffffn);
+        return bytes(this.#call("buildLogicBundle", irJson, bytecode, toHex(signingSeed), seq, bcVersion));
     }
 
     emitDeviceManifest(clusterIds: readonly number[]): Uint8Array {
         return bytes(this.#call("emitDeviceManifest", Uint32Array.from(clusterIds)));
+    }
+
+    clusterMask(clusterIds: readonly number[]): number {
+        return Number(this.#call("clusterMask", Uint32Array.from(clusterIds)));
+    }
+
+    chipIdForName(chip: string): number {
+        return Number(this.#call("chipIdForName", chip));
     }
 
     elfToEsp32Bin(elf: Uint8Array, sdkManifestJson: string): Uint8Array {
@@ -151,8 +164,18 @@ export class MfWasm {
     }
 
     /** Signed `MFOT` (firmware + logic) or `MFFW` (firmware only) envelope. */
-    packOtaEnvelope(firmware: Uint8Array, logic: Uint8Array | undefined, signingSeed: Uint8Array): Uint8Array {
-        return bytes(this.#call("packOtaEnvelope", firmware, logic, signingSeed));
+    packOtaEnvelope(
+        firmware: Uint8Array,
+        logic: Uint8Array | undefined,
+        signingSeed: Uint8Array,
+        otaSeq: number,
+        chipId: number,
+        productId: number,
+        clusterMask: number,
+    ): Uint8Array {
+        const kind = logic && logic.length > 0 ? "MFOT" : "MFFW";
+        const logicBytes = logic ?? new Uint8Array(0);
+        return bytes(this.#call("packOtaEnvelope", kind, firmware, logicBytes, toHex(signingSeed), otaSeq, chipId, productId, clusterMask));
     }
 
     /** CSA Matter OTA image (`0x1BEEF11E`) around a signed MTLG / MFFW / MFOT payload. */

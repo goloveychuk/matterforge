@@ -42,6 +42,17 @@ fn default_flash_size() -> String {
     "4mb".into()
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlashSettingsOverride {
+    #[serde(default, alias = "flash_size")]
+    pub flash_size: Option<String>,
+    #[serde(default, alias = "flash_mode")]
+    pub flash_mode: Option<String>,
+    #[serde(default, alias = "flash_freq")]
+    pub flash_freq: Option<String>,
+}
+
 /// Flash images and offsets shipped with the SDK.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,6 +73,8 @@ pub struct FlashLayout {
     pub flash_mode: Option<String>,
     #[serde(default, alias = "flash_freq")]
     pub flash_freq: Option<String>,
+    #[serde(default)]
+    pub settings: Option<FlashSettingsOverride>,
 }
 
 impl Default for FlashLayout {
@@ -75,8 +88,20 @@ impl Default for FlashLayout {
             flash_size: default_flash_size(),
             flash_mode: None,
             flash_freq: None,
+            settings: None,
         }
     }
+}
+
+fn deserialize_ld_opt<'de, D>(de: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(de)?;
+    Ok(match val {
+        serde_json::Value::String(s) => Some(s),
+        _ => None, // `scripts/package-sdk.sh` puts metadata under `"ld": { ... }` and path under `"ld_rel_path"`
+    })
 }
 
 /// `sdk-manifest.json` (accepts camelCase or snake_case keys).
@@ -101,8 +126,10 @@ pub struct SdkManifest {
     #[serde(default, alias = "mquickjs_bc_version")]
     pub mquickjs_bc_version: Option<u16>,
     /// GNU `ld`, relative to the SDK root (falls back to `riscv32-esp-elf-ld` on `PATH`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_ld_opt")]
     pub ld: Option<String>,
+    #[serde(default, alias = "ld_rel_path")]
+    pub ld_rel_path: Option<String>,
     #[serde(default = "default_link_rsp", alias = "link_rsp")]
     pub link_rsp: String,
     #[serde(default)]
@@ -164,7 +191,7 @@ impl SdkManifest {
     /// The bundled `ld` if present, else `riscv32-esp-elf-ld` from `PATH`.
     #[cfg(feature = "native")]
     pub fn ld_path(&self) -> Result<PathBuf, LinkerError> {
-        if let Some(ld) = &self.ld {
+        if let Some(ld) = self.ld.as_deref().or(self.ld_rel_path.as_deref()) {
             let p = self.root.join(ld);
             if p.is_file() {
                 return Ok(p);

@@ -13,6 +13,7 @@ export interface SdkIndexEntry {
     sha256: string;
     unpackedBytes: number;
     files: number;
+    archiveRoot?: string;
     idfVersion?: string;
     espMatterVersion?: string;
     binBytes?: number;
@@ -21,6 +22,54 @@ export interface SdkIndexEntry {
 export interface SdkIndex {
     schema: 1;
     sdks: SdkIndexEntry[];
+}
+
+function normalizeEntry(raw: Record<string, unknown>): SdkIndexEntry {
+    const target = String(raw.target ?? raw.sdk ?? "");
+    const file = String(raw.file ?? raw.archive ?? `${target}.tar.gz`);
+    const bytes = Number(raw.bytes ?? raw.tar_gz_bytes ?? 0);
+    const sha256 = String(raw.sha256 ?? raw.tar_gz_sha256 ?? "");
+    const unpackedBytes = Number(raw.unpackedBytes ?? raw.unpacked_bytes ?? 0);
+    const files = Number(raw.files ?? raw.file_count ?? 0);
+    const archiveRoot = typeof raw.archive_root === "string" ? raw.archive_root : undefined;
+    return {
+        target,
+        file,
+        bytes,
+        sha256,
+        unpackedBytes,
+        files,
+        archiveRoot,
+        idfVersion: typeof (raw.idfVersion ?? raw.idf_version) === "string" ? String(raw.idfVersion ?? raw.idf_version) : undefined,
+        espMatterVersion:
+            typeof (raw.espMatterVersion ?? raw.esp_matter_version) === "string"
+                ? String(raw.espMatterVersion ?? raw.esp_matter_version)
+                : undefined,
+        binBytes: typeof (raw.binBytes ?? raw.core_bin_bytes) === "number" ? Number(raw.binBytes ?? raw.core_bin_bytes) : undefined,
+    };
+}
+
+export function stripArchiveRoot(raw: Map<string, Uint8Array>, archiveRoot?: string): Map<string, Uint8Array> {
+    if (raw.has("sdk-manifest.json") && raw.has("link.rsp")) {
+        return raw;
+    }
+    let prefix = archiveRoot;
+    if (!prefix) {
+        for (const k of raw.keys()) {
+            if (k.endsWith("/sdk-manifest.json")) {
+                prefix = k.slice(0, k.length - "sdk-manifest.json".length);
+                break;
+            }
+        }
+    }
+    if (!prefix) {
+        return raw;
+    }
+    const stripped = new Map<string, Uint8Array>();
+    for (const [k, v] of raw) {
+        stripped.set(k.startsWith(prefix) ? k.slice(prefix.length) : k, v);
+    }
+    return stripped;
 }
 
 const DB_NAME = "matterforge-sdk-cache";
@@ -36,7 +85,11 @@ export async function fetchSdkIndex(): Promise<SdkIndex | undefined> {
         return undefined;
     }
     try {
-        return (await res.json()) as SdkIndex;
+        const parsed = (await res.json()) as { schema?: number; sdks?: Record<string, unknown>[] };
+        return {
+            schema: 1,
+            sdks: Array.isArray(parsed.sdks) ? parsed.sdks.map(normalizeEntry) : [],
+        };
     } catch {
         return undefined;
     }
@@ -216,7 +269,7 @@ export async function loadSdk(entry: SdkIndexEntry, onProgress: (done: number, t
         source = "network";
         await writeCachedArchive(entry, archive);
     }
-    const files = untar(await gunzip(archive));
+    const files = stripArchiveRoot(untar(await gunzip(archive)), entry.archiveRoot);
     const manifestBytes = files.get("sdk-manifest.json");
     if (!files.has("link.rsp") || !manifestBytes) {
         throw new Error(`sdks/${entry.file} is not a MatterForge SDK (no link.rsp / sdk-manifest.json)`);
