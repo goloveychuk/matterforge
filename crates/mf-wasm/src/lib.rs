@@ -184,10 +184,15 @@ pub fn elf_to_esp32_bin_with(
     .map_err(js_err)
 }
 
-/// 24 KiB NVS v2 `fctry.bin` with `mf/logic_pubkey` and `mf/product_id`. `pubkey_hex`: 64 hex
-/// chars, or the 32 raw key bytes as a `Uint8Array`.
+/// 24 KiB NVS v2 `fctry.bin` with `mf/logic_pubkey`, `mf/product_id`, and optional per-device
+/// Matter commissioning credentials (`mf/passcode`, `mf/discrim`).
 #[wasm_bindgen]
-pub fn generate_fctry_nvs(pubkey_hex: JsValue, product_id: u16) -> Result<Vec<u8>, JsValue> {
+pub fn generate_fctry_nvs(
+    pubkey_hex: JsValue,
+    product_id: u16,
+    passcode: Option<u32>,
+    discriminator: Option<u16>,
+) -> Result<Vec<u8>, JsValue> {
     let pubkey = match pubkey_hex.as_string() {
         Some(hex) => core::parse_pubkey_hex(&hex).map_err(js_err)?,
         None => js_sys::Uint8Array::new(&pubkey_hex)
@@ -195,7 +200,7 @@ pub fn generate_fctry_nvs(pubkey_hex: JsValue, product_id: u16) -> Result<Vec<u8
             .try_into()
             .map_err(|_| js_err("public key must be 32 bytes".into()))?,
     };
-    core::generate_fctry_nvs(&pubkey, product_id).map_err(js_err)
+    core::generate_fctry_nvs(&pubkey, product_id, passcode, discriminator).map_err(js_err)
 }
 
 /// The 32-byte Ed25519 public key of a 32-byte secret seed.

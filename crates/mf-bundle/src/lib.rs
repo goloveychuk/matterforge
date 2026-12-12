@@ -21,7 +21,10 @@ pub use matter_ota::{
     is_matter_ota, pack_matter_ota, parse_matter_ota, MatterOtaFile, MatterOtaHeader,
     MatterOtaOptions, MATTER_OTA_MAGIC,
 };
-pub use nvs::{generate_fctry_nvs, parse_nvs, NvsEntry, NvsImage, NvsValue};
+pub use nvs::{
+    generate_fctry_nvs, generate_fctry_nvs_with_commissioning, is_valid_matter_passcode, parse_nvs,
+    NvsEntry, NvsImage, NvsValue, DEFAULT_MATTER_DISCRIMINATOR, DEFAULT_MATTER_PASSCODE,
+};
 pub use ota_envelope::{
     chip_id_for_name, chip_name_for_id, decode_envelope, detect_payload, product_id_for_name,
     sign_envelope, verify_envelope, DecodedEnvelope, OtaEnvelope, OtaHeader, OtaKind, PayloadKind,

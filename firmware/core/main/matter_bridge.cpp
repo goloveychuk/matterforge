@@ -427,8 +427,10 @@ const mf_vm_host_ops_t *matter_bridge_host_ops(void)
 
 esp_err_t matter_bridge_init(void)
 {
-    /* SetConfigurationMgr() + OTA requestor image processor: before node::create() and esp_matter::start() */
-    esp_err_t err = mf_matter_ota_init();
+    /* SetConfigurationMgr() + CommissionableDataProvider + OTA requestor: before node::create() and esp_matter::start() */
+    esp_err_t err = mf_commissioning_init();
+    if (err != ESP_OK) ESP_LOGE(TAG, "Matter commissioning init: %s", esp_err_to_name(err));
+    err = mf_matter_ota_init();
     if (err != ESP_OK) ESP_LOGE(TAG, "Matter OTA glue: %s", esp_err_to_name(err));
 
     node::config_t node_config;
@@ -457,6 +459,7 @@ esp_err_t matter_bridge_start(void)
     s_mt_queue = xQueueCreateStatic(8, sizeof(mt_msg_t), storage, &q);
     esp_err_t err = esp_matter::start(app_event_cb);
     if (err != ESP_OK) return err;
+    mf_commissioning_print_codes();
     return xTaskCreate(matter_task, "matter_task", 4096, nullptr, 5, &s_mt_task) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 

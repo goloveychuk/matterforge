@@ -8,6 +8,12 @@
  */
 
 import { fromHex, toHex } from "../util/format.ts";
+import {
+    DEFAULT_MATTER_DISCRIMINATOR,
+    DEFAULT_MATTER_PASSCODE,
+    generateRandomMatterCredentials,
+    isValidMatterPasscode,
+} from "../util/matter-qr.ts";
 
 export interface ProjectKey {
     project: string;
@@ -16,6 +22,9 @@ export interface ProjectKey {
     publicKey: Uint8Array;
     createdAt: string;
     lastBundleSeq: number;
+    /** Per-device Matter commissioning credentials flashed into `fctry.bin` (`mf/passcode`, `mf/discrim`). */
+    passcode: number;
+    discriminator: number;
 }
 
 export interface KeyBackup {
@@ -28,6 +37,8 @@ export interface KeyBackup {
     /** 32-byte verify key provisioned into the `fctry` partition. */
     public_key_hex: string;
     last_bundle_seq: number;
+    passcode?: number;
+    discriminator?: number;
 }
 
 const DB = "matterforge";
@@ -80,20 +91,63 @@ export async function publicKeyFromSeed(seed: Uint8Array): Promise<Uint8Array> {
 
 export async function generateProjectKey(project: string): Promise<ProjectKey> {
     const seed = crypto.getRandomValues(new Uint8Array(32));
+    const { passcode, discriminator } = generateRandomMatterCredentials();
     const key: ProjectKey = {
         project,
         seed,
         publicKey: await publicKeyFromSeed(seed),
         createdAt: new Date().toISOString(),
         lastBundleSeq: 0,
+        passcode,
+        discriminator,
     };
     await saveProjectKey(key);
     return key;
 }
 
 export async function loadProjectKey(project: string): Promise<ProjectKey | undefined> {
-    const row = await tx<ProjectKey | undefined>("readonly", s => s.get(project) as IDBRequest<ProjectKey | undefined>);
-    return row ? { ...row, seed: new Uint8Array(row.seed), publicKey: new Uint8Array(row.publicKey) } : undefined;
+    const row = await tx<Partial<ProjectKey> | undefined>("readonly", s => s.get(project) as IDBRequest<Partial<ProjectKey> | undefined>);
+    if (!row || !row.seed || !row.publicKey) {
+        return undefined;
+    }
+    let passcode = row.passcode;
+    let discriminator = row.discriminator;
+    let migrated = false;
+    if (typeof passcode !== "number" || !isValidMatterPasscode(passcode) || typeof discriminator !== "number" || discriminator < 0 || discriminator > 0x0fff) {
+        const fresh = generateRandomMatterCredentials();
+        passcode = fresh.passcode;
+        discriminator = fresh.discriminator;
+        migrated = true;
+    }
+    const key: ProjectKey = {
+        project: row.project ?? project,
+        seed: new Uint8Array(row.seed),
+        publicKey: new Uint8Array(row.publicKey),
+        createdAt: row.createdAt ?? new Date().toISOString(),
+        lastBundleSeq: row.lastBundleSeq ?? 0,
+        passcode,
+        discriminator,
+    };
+    if (migrated) {
+        await saveProjectKey(key);
+    }
+    return key;
+}
+
+export async function setPairingCredentials(key: ProjectKey, passcode: number, discriminator: number): Promise<ProjectKey> {
+    key.passcode = passcode;
+    key.discriminator = discriminator;
+    await saveProjectKey(key);
+    return key;
+}
+
+export async function regeneratePairingCredentials(key: ProjectKey): Promise<ProjectKey> {
+    const { passcode, discriminator } = generateRandomMatterCredentials();
+    return setPairingCredentials(key, passcode, discriminator);
+}
+
+export async function useDefaultPairingCredentials(key: ProjectKey): Promise<ProjectKey> {
+    return setPairingCredentials(key, DEFAULT_MATTER_PASSCODE, DEFAULT_MATTER_DISCRIMINATOR);
 }
 
 export async function saveProjectKey(key: ProjectKey): Promise<void> {
@@ -121,6 +175,8 @@ export function exportKey(key: ProjectKey): KeyBackup {
         signing_key_hex: toHex(key.seed),
         public_key_hex: toHex(key.publicKey),
         last_bundle_seq: key.lastBundleSeq,
+        passcode: key.passcode,
+        discriminator: key.discriminator,
     };
 }
 
@@ -147,12 +203,20 @@ export async function importKey(project: string, text: string): Promise<ProjectK
         throw new Error("backup is corrupted: public_key_hex does not match signing_key_hex");
     }
     const existing = await loadProjectKey(project);
+    const creds =
+        typeof backup.passcode === "number" && isValidMatterPasscode(backup.passcode) && typeof backup.discriminator === "number"
+            ? { passcode: backup.passcode, discriminator: backup.discriminator & 0x0fff }
+            : existing
+              ? { passcode: existing.passcode, discriminator: existing.discriminator }
+              : generateRandomMatterCredentials();
     const key: ProjectKey = {
         project,
         seed,
         publicKey,
         createdAt: backup.created_at ?? new Date().toISOString(),
         lastBundleSeq: Math.max(backup.last_bundle_seq ?? 0, existing?.lastBundleSeq ?? 0),
+        passcode: creds.passcode,
+        discriminator: creds.discriminator,
     };
     await saveProjectKey(key);
     return key;

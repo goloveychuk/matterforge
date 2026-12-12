@@ -15,6 +15,9 @@ export interface BuildRequest {
     /** Matter ProductID for fctry.bin / .ota; undefined = mf-wasm `product_id_for_name(ir.name)`. */
     productId?: number;
     vendorId: number;
+    /** Per-device Matter commissioning credentials flashed into `fctry.bin`. */
+    passcode?: number;
+    discriminator?: number;
 }
 
 export interface WarmupRequest {

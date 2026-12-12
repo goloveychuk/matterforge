@@ -21,6 +21,10 @@ CONFIG_SUPPORT_POWER_TOPOLOGY_CLUSTER=y
 CONFIG_SUPPORT_BRIDGED_DEVICE_BASIC_INFORMATION_CLUSTER=y
 CONFIG_ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT=16
 
+# Custom commissionable data provider: reads per-device passcode & discriminator from fctry NVS (mf/passcode,
+# mf/discrim) with fallback to standard test credentials (20202021 / 3840).
+CONFIG_CUSTOM_COMMISSIONABLE_DATA_PROVIDER=y
+
 # Unified OTA (mf_ota): Matter BasicInformation SoftwareVersion is the signed monotonic ota_seq kept in NVS
 # (mf_ota/sw_ver, default 1); the compile-time number below only seeds builds that never received an update.
 CONFIG_DEVICE_SOFTWARE_VERSION_NUMBER=1

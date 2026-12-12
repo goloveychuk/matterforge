@@ -112,6 +112,9 @@ size_t vm_status_json(char *buf, size_t len);
 /* For the health gate: slot currently executing and when it was loaded (esp_timer µs), -1 = none */
 int vm_running_slot(int64_t *loaded_at_us);
 
+esp_err_t mf_commissioning_init(void);
+void mf_commissioning_print_codes(void);
+
 /* ---- matter bridge ---- */
 
 esp_err_t matter_bridge_init(void);  /* OTA glue + node + EP0 + aggregator EP1 (before esp_matter::start) */

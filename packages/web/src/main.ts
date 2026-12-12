@@ -13,8 +13,20 @@ import {
     importKey,
     loadProjectKey,
     nextBundleSeq,
+    regeneratePairingCredentials,
+    useDefaultPairingCredentials,
     type ProjectKey,
 } from "./storage/keys.ts";
+import {
+    DEFAULT_MATTER_DISCRIMINATOR,
+    DEFAULT_MATTER_PASSCODE,
+    DEFAULT_MATTER_PID,
+    DEFAULT_MATTER_VID,
+    encodeManualPairingCode,
+    encodeMatterQrPayload,
+    formatManualCode,
+    renderQrSvg,
+} from "./util/matter-qr.ts";
 import { FLASH, TARGETS, targetById, type TargetId } from "./targets.ts";
 import { TEMPLATES } from "./templates/index.ts";
 import { renderReport, renderSteps, type StepState } from "./ui/build-panel.ts";
@@ -213,6 +225,8 @@ async function startBuild() {
             bundleSeq,
             productId: Number.isFinite(productId) ? productId : undefined,
             vendorId: MATTER_TEST_VENDOR_ID,
+            passcode: key.passcode,
+            discriminator: key.discriminator,
         });
     } catch (err) {
         state.building = false;
@@ -424,11 +438,76 @@ function renderFlashTab() {
         }
     };
 
+    const passcode = state.key?.passcode ?? DEFAULT_MATTER_PASSCODE;
+    const discriminator = state.key?.discriminator ?? DEFAULT_MATTER_DISCRIMINATOR;
+    const manualRaw = encodeManualPairingCode(discriminator, passcode);
+    const manualFormatted = formatManualCode(manualRaw);
+    const qrPayload = encodeMatterQrPayload(DEFAULT_MATTER_VID, DEFAULT_MATTER_PID, discriminator, passcode, 0x02);
+    const isDefaultCreds = passcode === DEFAULT_MATTER_PASSCODE && discriminator === DEFAULT_MATTER_DISCRIMINATOR;
+    const qrHost = h("div", { class: "qr-box" }, h("span", { class: "dim small" }, "rendering…"));
+    void renderQrSvg(qrPayload)
+        .then(svg => {
+            qrHost.innerHTML = svg;
+        })
+        .catch(() => {
+            qrHost.textContent = qrPayload;
+        });
+
+    const regenPairing = async () => {
+        if (!state.ir) return;
+        const key = await ensureKey();
+        await regeneratePairingCredentials(key);
+        sconsole.note(`new Matter pairing code for "${key.project}": ${formatManualCode(encodeManualPairingCode(key.discriminator, key.passcode))} — rebuild & full-flash to write fctry.bin`);
+        renderFlashTab();
+        renderKeysTab();
+    };
+    const resetDefaultPairing = async () => {
+        if (!state.ir) return;
+        const key = await ensureKey();
+        await useDefaultPairingCredentials(key);
+        sconsole.note(`switched "${key.project}" to default CSA test code 3497-011-2332 — rebuild & full-flash to write fctry.bin`);
+        renderFlashTab();
+        renderKeysTab();
+    };
+
     clear(
         $("#tab-flash"),
         h(
             "div",
             { class: "flash" },
+            h("h2", null, "Matter pairing code"),
+            h(
+                "div",
+                { class: "qr-card" },
+                qrHost,
+                h(
+                    "div",
+                    { class: "qr-meta" },
+                    h("div", { class: "qr-manual-row" }, h("span", { class: "qr-manual" }, manualFormatted), h("button", { class: "btn small ghost", onclick: () => void navigator.clipboard.writeText(manualRaw) }, "Copy")),
+                    h("div", { class: "qr-payload-row" }, h("code", { class: "mono small" }, qrPayload), h("button", { class: "btn small ghost", onclick: () => void navigator.clipboard.writeText(qrPayload) }, "Copy")),
+                    h(
+                        "div",
+                        { class: "dim small mono" },
+                        `PIN ${passcode} · Disc ${discriminator} (0x${discriminator.toString(16).toUpperCase().padStart(3, "0")}) · VID 0x${DEFAULT_MATTER_VID.toString(16).toUpperCase()} · PID 0x${DEFAULT_MATTER_PID.toString(16).toUpperCase()}`,
+                    ),
+                    h(
+                        "div",
+                        { class: "dim small" },
+                        state.key
+                            ? isDefaultCreds
+                                ? "Using default test credentials (works even without flashing fctry.bin)."
+                                : "Unique per-device code written into fctry.bin on Full Flash."
+                            : "Default test code (build once or click Regenerate for a unique per-device code).",
+                    ),
+                    h(
+                        "div",
+                        { class: "flash-actions" },
+                        h("button", { class: "btn small", disabled: !state.ir || busy, onclick: () => void regenPairing() }, "Regenerate unique"),
+                        h("button", { class: "btn small ghost", disabled: !state.ir || busy || isDefaultCreds, onclick: () => void resetDefaultPairing() }, "Use default test"),
+                    ),
+                ),
+            ),
+
             h("h2", null, "USB flashing (Web Serial)"),
             serialHint ? h("div", { class: "diag warnings" }, serialHint) : null,
             !built ? h("div", { class: "diag" }, "Build first: flashing uses the artifacts of the last build.") : null,
@@ -595,6 +674,7 @@ async function refreshKey() {
     if (project && state.key?.project !== project) {
         state.key = await loadProjectKey(project).catch(() => undefined);
         renderKeysTab();
+        renderFlashTab();
     }
 }
 

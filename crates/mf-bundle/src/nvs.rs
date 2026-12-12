@@ -47,6 +47,32 @@ pub const FCTRY_PARTITION_SIZE: usize = 0x6000;
 pub const FCTRY_NAMESPACE: &str = "mf";
 pub const FCTRY_KEY_LOGIC_PUBKEY: &str = "logic_pubkey";
 pub const FCTRY_KEY_PRODUCT_ID: &str = "product_id";
+pub const FCTRY_KEY_PASSCODE: &str = "passcode";
+pub const FCTRY_KEY_DISCRIMINATOR: &str = "discrim";
+
+pub const DEFAULT_MATTER_PASSCODE: u32 = 20_202_021;
+pub const DEFAULT_MATTER_DISCRIMINATOR: u16 = 3840;
+
+/// Matter Core Spec §5.1.1.6 invalid passcode filter.
+pub fn is_valid_matter_passcode(p: u32) -> bool {
+    if p == 0 || p > 99_999_998 {
+        return false;
+    }
+    !matches!(
+        p,
+        11_111_111
+            | 22_222_222
+            | 33_333_333
+            | 44_444_444
+            | 55_555_555
+            | 66_666_666
+            | 77_777_777
+            | 88_888_888
+            | 99_999_999
+            | 12_345_678
+            | 87_654_321
+    )
+}
 
 /// ESP-IDF NVS CRC: `esp_rom_crc32_le(UINT32_MAX, …)` over the concatenated parts.
 pub fn nvs_crc32(parts: &[&[u8]]) -> u32 {
@@ -332,8 +358,14 @@ impl NvsImage {
 }
 
 /// `fctry.bin` (24 KiB, NVS v2): namespace `mf` with blob `logic_pubkey` (32-byte Ed25519
-/// verify key) and `u16 product_id` (Matter ProductID).
-pub fn generate_fctry_nvs(logic_pubkey: &[u8; 32], product_id: u16) -> Result<Vec<u8>> {
+/// verify key), `u16 product_id`, and optional per-device Matter commissioning credentials
+/// (`u32 passcode`, `u16 discrim`).
+pub fn generate_fctry_nvs_with_commissioning(
+    logic_pubkey: &[u8; 32],
+    product_id: u16,
+    passcode: Option<u32>,
+    discriminator: Option<u16>,
+) -> Result<Vec<u8>> {
     let mut img = NvsImage::new(FCTRY_PARTITION_SIZE)?;
     img.namespace(FCTRY_NAMESPACE)?
         .set(
@@ -341,7 +373,25 @@ pub fn generate_fctry_nvs(logic_pubkey: &[u8; 32], product_id: u16) -> Result<Ve
             NvsValue::Blob(logic_pubkey.to_vec()),
         )?
         .set(FCTRY_KEY_PRODUCT_ID, NvsValue::U16(product_id))?;
+    if let Some(p) = passcode {
+        if !is_valid_matter_passcode(p) {
+            return Err(nvs_err(format!("invalid Matter setup passcode {p}")));
+        }
+        img.set(FCTRY_KEY_PASSCODE, NvsValue::U32(p))?;
+    }
+    if let Some(d) = discriminator {
+        if d > 0x0FFF {
+            return Err(nvs_err(format!("discriminator {d} exceeds 12-bit max 4095")));
+        }
+        img.set(FCTRY_KEY_DISCRIMINATOR, NvsValue::U16(d))?;
+    }
     Ok(img.finish())
+}
+
+/// `fctry.bin` (24 KiB, NVS v2): namespace `mf` with blob `logic_pubkey` (32-byte Ed25519
+/// verify key) and `u16 product_id` (Matter ProductID).
+pub fn generate_fctry_nvs(logic_pubkey: &[u8; 32], product_id: u16) -> Result<Vec<u8>> {
+    generate_fctry_nvs_with_commissioning(logic_pubkey, product_id, None, None)
 }
 
 fn entry_state(page: &[u8], i: usize) -> u8 {

@@ -158,9 +158,9 @@ export class MfWasm {
         return bytes(this.#call("elfToEsp32Bin", elf, sdkManifestJson));
     }
 
-    /** `fctry` NVS partition image holding `mf/logic_pubkey` (+ product id). */
-    generateFctry(publicKey: Uint8Array, productId: number): Uint8Array {
-        return bytes(this.#call("generateFctry", publicKey, productId));
+    /** `fctry` NVS partition image holding `mf/logic_pubkey`, `mf/product_id`, and optional commissioning credentials. */
+    generateFctry(publicKey: Uint8Array, productId: number, passcode?: number, discriminator?: number): Uint8Array {
+        return bytes(this.#call("generateFctry", publicKey, productId, passcode, discriminator));
     }
 
     /** Signed `MFOT` (firmware + logic) or `MFFW` (firmware only) envelope. */

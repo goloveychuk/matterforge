@@ -199,8 +199,14 @@ pub fn parse_pubkey_hex(pubkey_hex: &str) -> Result<[u8; 32]> {
     Ok(vk.to_bytes())
 }
 
-pub fn generate_fctry_nvs(pubkey: &[u8; 32], product_id: u16) -> Result<Vec<u8>> {
-    mf_bundle::generate_fctry_nvs(pubkey, product_id).map_err(err)
+pub fn generate_fctry_nvs(
+    pubkey: &[u8; 32],
+    product_id: u16,
+    passcode: Option<u32>,
+    discriminator: Option<u16>,
+) -> Result<Vec<u8>> {
+    mf_bundle::generate_fctry_nvs_with_commissioning(pubkey, product_id, passcode, discriminator)
+        .map_err(err)
 }
 
 pub fn public_key_from_seed(seed: &[u8]) -> Result<Vec<u8>> {

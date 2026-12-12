@@ -168,7 +168,13 @@ async function build(req: BuildRequest) {
     report.productId = productId;
     if (mf?.has("generateFctry") && productId !== undefined) {
         const pid = productId;
-        const fctry = await step("fctry", () => mf.generateFctry(req.publicKey, pid), v => `${v.length} B NVS, product 0x${pid.toString(16)}`);
+        const fctry = await step(
+            "fctry",
+            () => mf.generateFctry(req.publicKey, pid, req.passcode, req.discriminator),
+            v =>
+                `${v.length} B NVS, product 0x${pid.toString(16)}` +
+                (req.passcode !== undefined ? `, pin ${req.passcode} disc ${req.discriminator ?? 3840}` : ""),
+        );
         files["fctry.bin"] = { data: fctry, offset: FLASH.fctry };
     } else {
         skip("fctry", needMf("generate_fctry_nvs"));
