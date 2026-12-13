@@ -9,7 +9,7 @@ import { boards, defineDevice } from "@matterforge/sdk";
  * - WS2812 accent lamp strip on GPIO21 as an Extended Color Light
  * - automation: when the room gets hotter than 28 °C, the accent lamp turns on in red as a warning
  */
-export default defineDevice({ name: "living-room", board: boards.esp32c6_devkit, radio: "wifi" }, dev => {
+export default defineDevice({ name: "Living Room", board: boards.esp32c6_devkit, radio: "wifi" }, dev => {
     const i2c = dev.i2c({ sda: 6, scl: 7, freqHz: 400_000 });
     const climate = dev.use(bme280({ bus: i2c, id: "climate", name: "Living Room", pollIntervalMs: 30_000 }));
 

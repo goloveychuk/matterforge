@@ -4,7 +4,7 @@ ESP-IDF v5.5.3 + `espressif/esp_matter` 1.6.1 + bellard/mquickjs. The Core is sh
 link-only SDK (`scripts/package-sdk.sh`); `matterforge build` relinks it with a generated `device_manifest.o`.
 
 ```sh
-scripts/build-core.sh esp32c6-wifi          # esp32c6-wifi | esp32c6-thread | esp32c6-thread-mtd
+scripts/build-core.sh esp32c6-wifi          # any `scripts/sdk-matrix.sh --names`: esp32c6-{wifi,thread,thread-mtd}, esp32h2-{thread,thread-mtd}[-debug]
 scripts/package-sdk.sh esp32c6-wifi         # -> dist/sdks/esp32c6-wifi (+ standalone relink verification)
 scripts/package-web-sdk.sh esp32c6-wifi     # -> packages/web/public/sdks/esp32c6-wifi.tar.gz + index.json (git-ignored)
 firmware/core/test/host/run.sh              # host unit test of the OTA verification code
@@ -14,7 +14,16 @@ The sdkconfig is regenerated on every build from `sdkconfig.defaults` → the pr
 (`../bench/sdkconfig.defaults.{wifi,tuned,wifi_tuned,thread_tuned}`, `../bench/levers/X_ot_mtd.defaults`) →
 `sdkconfig.defaults.core` (12 starter clusters, bridged endpoints, `CONFIG_DEVICE_SOFTWARE_VERSION_NUMBER=1`) →
 `sdkconfig.defaults.thread` on the Thread SKUs (`CONFIG_MF_LOGIC_HTTP_ENABLE=n`). Flash layout: `partitions_4mb.csv`
-(DESIGN.md §3).
+(DESIGN.md §3). Component versions are locked per target (`dependencies.lock.<mcu>`, selected in `CMakeLists.txt`).
+
+**ESP32-H2** (320 KB SRAM; static RAM must fit `sram_seg`, 258,000 B, and the heap is 327,680 B − static): IDF applies
+`sdkconfig.defaults.core.esp32h2` right after `sdkconfig.defaults.core` on H2 only. It switches the VM to
+`CONFIG_MF_VM_BC_HEAP` (grow-only exact-size heap block for the bytecode instead of the 40 KB static buffer) with a
+24 KB arena, moves the BLE controller, FreeRTOS/ringbuf and the flash driver (ROM) out of IRAM, shrinks the Matter
+event log, CHIP pools (`main/mf_chip_project_config.h`), NimBLE pools and task stacks, and caps the node at 8 dynamic
+endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `../bench/levers/X_ot_mtd.defaults.esp32h2`
+(44 OpenThread message buffers, 12 802.15.4 RX buffers). At the 30 s health gate the Core logs one
+`health: heap free=… min=… largest=…; stack free: …` line (warning level) with the real margins.
 
 ## Components
 
@@ -23,7 +32,7 @@ The sdkconfig is regenerated on every build from `sdkconfig.defaults` → the pr
 | `mf_abi` | header-only: `shared/include/mf_abi.h` + generated stdlib fingerprint |
 | `cluster_wrappers` | `libcluster_wrappers.a`: `core_dispatch.cpp` (weak empty `g_device_clusters` / `g_device_cluster_count`) + one object per `wrap_*` |
 | `hal_bridge` | 7 HAL primitives (gpio, i2c, pwm, adc, uart, rmt, kv); IRAM GPIO ISR → 16-byte events in a static DRAM queue |
-| `mquickjs_rt` | mquickjs built from `../bench/components/mquickjs/upstream` + `shared/mquickjs/generated/mf_stdlib_32.h`; 19 `__mf.*` host functions; static 32 KB arena + 24 KB bytecode buffer; 50 ms interrupt watchdog |
+| `mquickjs_rt` | mquickjs built from `../bench/components/mquickjs/upstream` + `shared/mquickjs/generated/mf_stdlib_32.h`; 19 `__mf.*` host functions; static `CONFIG_MF_VM_ARENA_SIZE` arena (32 KB C6, 24 KB H2) + bytecode copy of at most `CONFIG_MF_VM_BC_MAX_SIZE` (40 KB; static buffer on C6, heap block on H2); 50 ms interrupt watchdog |
 | `logic_loader` | `logic.lbc` validation + Ed25519 (self-contained one-shot/streaming verifier), A/B slot state with firmware binding, unified `mf_ota` engine, HTTP endpoint (Wi-Fi) |
 | `main` | `hw_irq_dispatch_task`, `matter_task` (aggregator EP1, bridged endpoints, Shadow Attribute Cache), `vm_task` (EventBus routing, timers, hot reload), `ota_storage_task`, `mf_matter_ota.cpp` (Matter OTA requestor glue) |
 
@@ -92,8 +101,13 @@ with fewer than 3 watchdog trips (or both logic slots are blank). If its logic f
 `PayloadSize` + SHA-256 `ImageDigest` and the CSA `SoftwareVersion == ota_seq`, and streams the payload into
 `mf_ota`. `MfConfigurationManager` reports `SoftwareVersion` = NVS `mf_ota/sw_ver` (last applied `ota_seq`, default
 1, restored if the bootloader rolled a firmware back). `ProductID` for the envelope check = fctry `mf/product_id`
-(u16), else `CONFIG_DEVICE_PRODUCT_ID`; it is also advertised in Basic Information when
-`CONFIG_CUSTOM_DEVICE_INSTANCE_INFO_PROVIDER` is selected (needs a DAC/CD for that PID).
+(u16), else `CONFIG_DEVICE_PRODUCT_ID`. Basic Information keeps reporting `CONFIG_DEVICE_VENDOR_ID` /
+`CONFIG_DEVICE_PRODUCT_ID`, the IDs the example DAC / Certification Declaration cover.
+
+**Basic Information names** — `MfDeviceInstanceInfoProvider` (`CONFIG_CUSTOM_DEVICE_INSTANCE_INFO_PROVIDER`) reports
+VendorName `"MatterForge"` and ProductName = fctry `mf/product_name` (the `defineDevice` name, at most 32 bytes; default
+`"MatterForge Device"`). NodeLabel stays empty for controllers to set, so Home Assistant names the device after the
+ProductName.
 
 **HTTP** (Wi-Fi SKU only, port 80, CORS `*` + `OPTIONS /api/*` preflight) — `GET /api/status` → JSON (chip, radio,
 firmware, `sw_ver`, `max_ota_seq`, `product_id`, running partition + state, stdlib_fingerprint, slots incl.

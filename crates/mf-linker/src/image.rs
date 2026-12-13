@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use espflash::flasher::{FlashData, FlashFrequency, FlashMode, FlashSettings, FlashSize};
 use espflash::image_format::idf::IdfBootloaderFormat;
-use espflash::target::{Chip, XtalFrequency};
+use espflash::target::Chip;
 
 use crate::LinkerError;
 
@@ -71,7 +71,7 @@ pub(crate) fn app_image<'a>(
     bootloader: Option<&Path>,
     partition_table_offset: Option<u32>,
 ) -> Result<IdfBootloaderFormat<'a>, LinkerError> {
-    let flash_data = FlashData::new(settings, 0, None, chip, XtalFrequency::_40Mhz);
+    let flash_data = FlashData::new(settings, 0, None, chip, chip.default_xtal_frequency());
     IdfBootloaderFormat::new(
         elf,
         &flash_data,

@@ -63,10 +63,12 @@ static esp_err_t start_bundle(int slot, const mf_logic_view_t *view, char *msg, 
     /* Endpoints are created once per boot; topology changes go through a reboot (see vm_reload) */
     if (cfg.endpoint_count && !matter_bridge_has_endpoints()) matter_bridge_instantiate(&cfg);
     event_bus_set_routes(view->routes, view->routes_len);
-    if (mf_vm_load_bytecode(view->bytecode, view->bytecode_len) != ESP_OK) {
+    /* The VM's own error: ESP_ERR_NO_MEM means "short of RAM", not "bad bundle" */
+    esp_err_t vm_err = mf_vm_load_bytecode(view->bytecode, view->bytecode_len);
+    if (vm_err != ESP_OK) {
         snprintf(msg, msg_len, "js: %s", mf_vm_last_error());
         stop_bundle();
-        return ESP_FAIL;
+        return vm_err;
     }
     s_slot = slot;
     s_view = *view;

@@ -19,19 +19,21 @@
 #      bootloader.bin partition-table.bin ota_data_initial.bin partitions_4mb.csv
 #      sdk-manifest.json                 chip, radio, stdlib_fingerprint, mquickjs_bc_version, abi_version,
 #                                        bin_bytes, ld_rel_path, elf2image + flash layout, wrapper table,
-#                                        OTA capabilities (Matter BDX, HTTP POST /api/ota, envelopes, cluster bits)
+#                                        OTA capabilities (Matter BDX, HTTP POST /api/ota, envelopes, cluster bits),
+#                                        VM capacities (vm.arena_bytes / bytecode_max_bytes / bytecode_storage) and
+#                                        limits.max_device_endpoints, all read from the build's sdkconfig
 # 3. verifies in a fresh network-less container that only sees the SDK directory:
 #      cd dist/sdks/<sdk> && bin/riscv32-esp-elf-ld @link.rsp -o firmware.elf
 #    reproduces the Core image byte-for-byte (elf2image), and that the all-12 manifest relinks and fits ota_0.
 #    Results: dist/sdks/<sdk>/verify.json
 #
-# Uses the same image and persistent named volumes as scripts/build-core.sh and never deletes them
+# Uses the same image (IDF_IMAGE) and persistent named volumes as scripts/build-core.sh and never deletes them
 # (or the MF_CACHE_DIR host directories when that is set, like scripts/build-core.sh).
 set -euo pipefail
 
 main() {
     ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-    IMAGE=espressif/idf:v5.5.3
+    IMAGE="${IDF_IMAGE:-espressif/idf:v5.5.3}"
     local sdk radio chip dist
     sdk="${1:?usage: package-sdk.sh <mcu>-<radio>[-debug]  (see scripts/sdk-matrix.sh --names)}"
     "$ROOT/scripts/sdk-matrix.sh" --check "$sdk" || { echo "unknown sdk: $sdk" >&2; exit 2; }
@@ -351,7 +353,7 @@ def kconfig(name, default=None):
 http_ota = kconfig("MF_LOGIC_HTTP_ENABLE") == "y"
 idf_ver = re.search(r'IDF_VER=\\?"([^"\\]+)', ninja_txt)
 esp_matter_ver = re.search(r"espressif/esp_matter:\n(?:.*\n)*?    version: ([\d.]+)",
-                           open("/project/firmware/core/dependencies.lock").read())
+                           open(f"/project/firmware/core/dependencies.lock.{CHIP}").read())
 bin_bytes = os.path.getsize(os.path.join(B, "matterforge_core.bin"))
 
 manifest = {
@@ -410,6 +412,17 @@ manifest = {
                  "routes": ["GET /api/status", "POST /api/ota", "POST /api/logic", "OPTIONS /api/*"] if http_ota else [],
                  "cors": http_ota},
         "health_gate_ms": int(kconfig("MF_LOGIC_HEALTH_GATE_MS", "30000")),
+    },
+    # Capacities the firmware was built with (components/mquickjs_rt/Kconfig): the CLI / web IDE reject bundles that
+    # exceed them instead of letting the device roll them back at load time
+    "vm": {
+        "arena_bytes": int(kconfig("MF_VM_ARENA_SIZE", "32768")),
+        "bytecode_max_bytes": int(kconfig("MF_VM_BC_MAX_SIZE", "40960")),
+        "bytecode_storage": "heap" if kconfig("MF_VM_BC_HEAP") == "y" else "static",
+    },
+    "limits": {
+        # MF_MAX_ENDPOINTS (main/mf_core.h) = ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT - root EP0 - aggregator EP1
+        "max_device_endpoints": int(kconfig("ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT", "16")) - 2,
     },
     "contents": {
         "archives": len(archives),

@@ -228,3 +228,24 @@ describe("scopes and lambdas", () => {
         assert.equal(ir.lambdas[0].param, 5);
     });
 });
+
+describe("device name", () => {
+    const named = (name: string) => defineDevice({ name, board: boards.esp32c6_devkit }, lamp);
+
+    it("is the Matter ProductName and derives the device slug", () => {
+        assert.deepEqual([named("Smart Plug").name, named("Smart Plug").displayName], ["smart-plug", "Smart Plug"]);
+        assert.equal(named("living-room").name, "living-room", "an existing slug keeps its ProductID and paths");
+        assert.equal(named("Café  Lamp #2").name, "cafe-lamp-2");
+        assert.equal(named(" Kitchen Plug ").name, "kitchen-plug");
+        assert.match(named("Розетка").name, /^device-[0-9a-f]{8}$/);
+        assert.notEqual(named("Розетка").name, named("Лампа").name);
+    });
+
+    it("rejects names that do not fit ProductName", () => {
+        assert.throws(() => named(""), /must be 1-32 bytes/);
+        assert.throws(() => named("   "), /must be 1-32 bytes/);
+        assert.equal(named("Розетка на кухні!").displayName, "Розетка на кухні!"); // 31 bytes
+        assert.throws(() => named("Розетка у вітальні"), /must be 1-32 bytes/); // 18 characters, 33 bytes
+        assert.throws(() => named("Tab\tName"), /without control characters/);
+    });
+});

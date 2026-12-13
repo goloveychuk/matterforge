@@ -1,0 +1,5 @@
+# ESP32-H2 MTD only (IDF applies this sibling right after X_ot_mtd.defaults when IDF_TARGET=esp32h2): smaller radio
+# buffers. An end device does not route, so the FTD SDK keeps the ESP-IDF sizes.
+# OpenThread's upstream default (ESP-IDF raises it to 65): ~11 x 128 B buffers per full 1280 B IPv6 datagram
+CONFIG_OPENTHREAD_NUM_MESSAGE_BUFFERS=44
+CONFIG_IEEE802154_RX_BUFFER_SIZE=12

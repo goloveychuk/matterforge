@@ -121,8 +121,9 @@ const uint8_t *mf_logic_mapped_image(int slot);
  * committed, so a half-written or uncommitted upload is never adopted at boot. */
 esp_err_t mf_logic_upload_begin(size_t total_len, uint64_t bundle_seq, int *slot, const char **err);
 esp_err_t mf_logic_upload_write(int slot, size_t offset, const void *data, size_t len);
-/* Maps + fully verifies the uploaded slot (signature, `fingerprint` NULL = running stdlib, clusters via `has`)
- * and enforces anti-rollback (bundle_seq > every known seq). No metadata change; unmaps on failure. */
+/* Maps + fully verifies the uploaded slot (signature, `fingerprint` NULL = running stdlib, clusters via `has`,
+ * bytecode_len <= CONFIG_MF_VM_BC_MAX_SIZE) and enforces anti-rollback (bundle_seq > every known seq). No metadata
+ * change; unmaps on failure. */
 esp_err_t mf_logic_upload_verify(int slot, const uint8_t fingerprint[8], mf_cluster_pred_t has, void *ctx,
                                  mf_logic_view_t *out, const char **err);
 /* Marks a verified upload PendingVerify, bound to `bound_ota`, and raises the anti-rollback floor. */

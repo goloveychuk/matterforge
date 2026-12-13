@@ -120,7 +120,7 @@ fn build_sign_and_info() {
     let obj = std::fs::read(build.join("device_manifest.o")).unwrap();
     assert_eq!(&obj[..4], b"\x7fELF");
 
-    // fctry.bin: NVS v2 with the verify key and the per-project Matter ProductID.
+    // fctry.bin: NVS v2 with the verify key, the per-project Matter ProductID and the ProductName.
     let fctry = std::fs::read(build.join("fctry.bin")).unwrap();
     assert_eq!(fctry.len(), 0x6000);
     let entries = mf_bundle::parse_nvs(&fctry).unwrap();
@@ -138,6 +138,11 @@ fn build_sign_and_info() {
                 mf_bundle::NvsValue::Blob(hex::decode(pubkey.trim()).unwrap())
             ),
             ("mf", "product_id", mf_bundle::NvsValue::U16(pid)),
+            (
+                "mf",
+                "product_name",
+                mf_bundle::NvsValue::Str("demo".into())
+            ),
         ]
     );
 
@@ -530,4 +535,67 @@ fn build_links_firmware_elf_and_bin_with_sdk() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("targets esp32c3"));
+}
+
+#[test]
+fn build_rejects_a_bundle_over_the_sdk_limits_before_linking() {
+    let dir = init_project("sdk-limits");
+    let sdk = dir.parent().unwrap().join("sdk");
+    std::fs::create_dir_all(&sdk).unwrap();
+    // The limits are checked before `ld` is needed, so no toolchain is involved.
+    std::fs::write(sdk.join("link.rsp"), "").unwrap();
+    let build_fails_with = |manifest: &str| {
+        std::fs::write(sdk.join("sdk-manifest.json"), manifest).unwrap();
+        let out = bin()
+            .current_dir(&dir)
+            .arg("build")
+            .arg("--sdk")
+            .arg(&sdk)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+
+    let err = build_fails_with(
+        r#"{ "sdk": "esp32c6-wifi", "chip": "esp32c6", "radio": "wifi",
+             "vm": { "arena_bytes": 24576, "bytecode_max_bytes": 64, "bytecode_storage": "heap" } }"#,
+    );
+    assert!(
+        err.contains("esp32c6-wifi SDK holds at most 64 bytes")
+            && err.contains("vm.bytecode_max_bytes"),
+        "{err}"
+    );
+
+    let err = build_fails_with(
+        r#"{ "sdk": "esp32c6-wifi", "chip": "esp32c6", "radio": "wifi", "limits": { "max_device_endpoints": 0 } }"#,
+    );
+    assert!(
+        err.contains("1 endpoints, but the esp32c6-wifi SDK supports at most 0")
+            && err.contains("limits.max_device_endpoints"),
+        "{err}"
+    );
+    assert!(!dir.join(".matterforge/build/firmware.elf").exists());
+}
+
+#[test]
+fn check_accepts_the_esp32h2_board_with_its_thread_default() {
+    let dir = init_project("h2-board");
+    std::fs::write(
+        dir.join("device.ts"),
+        r#"import { boards, defineDevice } from "@matterforge/sdk";
+export default defineDevice({ name: "h2", board: boards.esp32h2_devkit }, (dev) => {
+  dev.matter.onOffLight({ id: "light", output: dev.gpioOut({ pin: 22 }) });
+});
+"#,
+    )
+    .unwrap();
+    let out = ok(bin()
+        .current_dir(&dir)
+        .args(["check", "--json"])
+        .output()
+        .unwrap());
+    let summary: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(summary["board"], "esp32h2-devkit");
+    assert_eq!(summary["radio"], "thread");
 }

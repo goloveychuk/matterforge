@@ -2,7 +2,9 @@
  * Node verification of the Emscripten toolchain in public/wasm/ (built by scripts/build-wasm-tools.sh), using the
  * same typed bridges as the browser worker (src/toolchain/*.ts):
  *
- *   node scripts/verify-wasm-tools.ts [--sdk esp32c6-wifi] [--native]
+ *   node scripts/verify-wasm-tools.ts [--sdk esp32c6-wifi | esp32h2-thread-mtd | …] [--native]
+ *
+ * The chip (esp32c6 / esp32h2) comes from the SDK's sdk-manifest.json, never from the SDK name.
  *
  * 1. mquickjs.wasm compiles ES5 to `0xacfb` / version 1 / base_addr 0 32-bit bytecode that relocates and runs on a
  *    32-bit engine, and — when the host CLI (target/release/matterforge) is built — compiles the living-room runtime
@@ -20,7 +22,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { parseElf32, SHF_ALLOC } from "../src/toolchain/elf.ts";
-import { elf2image, elf2imageOptionsFromArgs } from "../src/toolchain/elf2image.ts";
+import { elf2image, elf2imageOptionsFromArgs, type Elf2ImageOptions } from "../src/toolchain/elf2image.ts";
 import type { EmscriptenFactory } from "../src/toolchain/emscripten.ts";
 import { linkedWrappers, withManifest, WasmLinker, type LdModule } from "../src/toolchain/ld.ts";
 import { BYTECODE_HEADER_LEN, JS_BYTECODE_MAGIC, JS_BYTECODE_VERSION_32, MqjsCompiler, type MqjsModule } from "../src/toolchain/mqjs.ts";
@@ -170,7 +172,7 @@ async function verifyLd() {
     }
 
     const manifest = JSON.parse(new TextDecoder().decode(files.get("sdk-manifest.json"))) as {
-        chip: "esp32c6";
+        chip: Elf2ImageOptions["chip"];
         ota_slot_bytes: number;
         elf2image: { args: string[] };
     };

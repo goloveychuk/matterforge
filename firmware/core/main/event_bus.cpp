@@ -132,7 +132,7 @@ esp_err_t mf_parse_config(const uint8_t *cfg, size_t len, mf_logic_config_t *out
     }
     uint16_t n_ep = mf_rd16(cfg), n_bus = mf_rd16(cfg + 2);
     if (n_ep > MF_MAX_ENDPOINTS) {
-        *err = "too many endpoints (max 14 bridged endpoints)";
+        *err = "too many endpoints for this firmware (sdk-manifest limits.max_device_endpoints)";
         return ESP_ERR_INVALID_SIZE;
     }
 #define NEED(n)                                     \

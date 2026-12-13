@@ -49,6 +49,9 @@ pub const FCTRY_KEY_LOGIC_PUBKEY: &str = "logic_pubkey";
 pub const FCTRY_KEY_PRODUCT_ID: &str = "product_id";
 pub const FCTRY_KEY_PASSCODE: &str = "passcode";
 pub const FCTRY_KEY_DISCRIMINATOR: &str = "discrim";
+/// Matter BasicInformation ProductName (string, at most [`MAX_PRODUCT_NAME_LEN`] bytes).
+pub const FCTRY_KEY_PRODUCT_NAME: &str = "product_name";
+pub const MAX_PRODUCT_NAME_LEN: usize = 32;
 
 pub const DEFAULT_MATTER_PASSCODE: u32 = 20_202_021;
 pub const DEFAULT_MATTER_DISCRIMINATOR: u16 = 3840;
@@ -358,11 +361,12 @@ impl NvsImage {
 }
 
 /// `fctry.bin` (24 KiB, NVS v2): namespace `mf` with blob `logic_pubkey` (32-byte Ed25519
-/// verify key), `u16 product_id`, and optional per-device Matter commissioning credentials
-/// (`u32 passcode`, `u16 discrim`).
+/// verify key), `u16 product_id`, optional string `product_name` (Matter ProductName), and
+/// optional per-device Matter commissioning credentials (`u32 passcode`, `u16 discrim`).
 pub fn generate_fctry_nvs_with_commissioning(
     logic_pubkey: &[u8; 32],
     product_id: u16,
+    product_name: Option<&str>,
     passcode: Option<u32>,
     discriminator: Option<u16>,
 ) -> Result<Vec<u8>> {
@@ -373,6 +377,14 @@ pub fn generate_fctry_nvs_with_commissioning(
             NvsValue::Blob(logic_pubkey.to_vec()),
         )?
         .set(FCTRY_KEY_PRODUCT_ID, NvsValue::U16(product_id))?;
+    if let Some(name) = product_name {
+        if name.trim().is_empty() || name.len() > MAX_PRODUCT_NAME_LEN {
+            return Err(nvs_err(format!(
+                "product name {name:?} must be 1-{MAX_PRODUCT_NAME_LEN} bytes"
+            )));
+        }
+        img.set(FCTRY_KEY_PRODUCT_NAME, NvsValue::Str(name.to_string()))?;
+    }
     if let Some(p) = passcode {
         if !is_valid_matter_passcode(p) {
             return Err(nvs_err(format!("invalid Matter setup passcode {p}")));
@@ -389,9 +401,13 @@ pub fn generate_fctry_nvs_with_commissioning(
 }
 
 /// `fctry.bin` (24 KiB, NVS v2): namespace `mf` with blob `logic_pubkey` (32-byte Ed25519
-/// verify key) and `u16 product_id` (Matter ProductID).
-pub fn generate_fctry_nvs(logic_pubkey: &[u8; 32], product_id: u16) -> Result<Vec<u8>> {
-    generate_fctry_nvs_with_commissioning(logic_pubkey, product_id, None, None)
+/// verify key), `u16 product_id` (Matter ProductID) and optional string `product_name`.
+pub fn generate_fctry_nvs(
+    logic_pubkey: &[u8; 32],
+    product_id: u16,
+    product_name: Option<&str>,
+) -> Result<Vec<u8>> {
+    generate_fctry_nvs_with_commissioning(logic_pubkey, product_id, product_name, None, None)
 }
 
 fn entry_state(page: &[u8], i: usize) -> u8 {
@@ -613,7 +629,7 @@ mod tests {
 
     #[test]
     fn fctry_layout_is_esp_idf_nvs_v2() {
-        let img = generate_fctry_nvs(&PUBKEY, 0x8123).unwrap();
+        let img = generate_fctry_nvs(&PUBKEY, 0x8123, None).unwrap();
         assert_eq!(img.len(), 0x6000);
 
         // Page 0 header: ACTIVE, seq 0, version 0xFE, reserved 0xFF, CRC over [4..28).
@@ -663,7 +679,7 @@ mod tests {
 
     #[test]
     fn fctry_roundtrips_through_parser() {
-        let img = generate_fctry_nvs(&PUBKEY, 0xBEEF).unwrap();
+        let img = generate_fctry_nvs(&PUBKEY, 0xBEEF, None).unwrap();
         let entries = parse_nvs(&img).unwrap();
         assert_eq!(
             entries,
@@ -683,8 +699,26 @@ mod tests {
     }
 
     #[test]
+    fn fctry_product_name_roundtrips_and_is_bounded() {
+        let name = "Розетка Kitchen"; // 22 bytes of UTF-8
+        let img = generate_fctry_nvs(&PUBKEY, 0x8000, Some(name)).unwrap();
+        let entries = parse_nvs(&img).unwrap();
+        assert_eq!(
+            entries.last(),
+            Some(&NvsEntry {
+                namespace: "mf".into(),
+                key: "product_name".into(),
+                value: NvsValue::Str(name.into()),
+            })
+        );
+        assert!(generate_fctry_nvs(&PUBKEY, 0x8000, Some(&"x".repeat(32))).is_ok());
+        assert!(generate_fctry_nvs(&PUBKEY, 0x8000, Some(&"x".repeat(33))).is_err());
+        assert!(generate_fctry_nvs(&PUBKEY, 0x8000, Some(" ")).is_err());
+    }
+
+    #[test]
     fn parser_rejects_corruption() {
-        let img = generate_fctry_nvs(&PUBKEY, 1).unwrap();
+        let img = generate_fctry_nvs(&PUBKEY, 1, None).unwrap();
         for (off, what) in [
             (5, "page header"),
             (64 + 32 + 10, "entry header"),

@@ -1,7 +1,8 @@
 # MatterForge Core: common to every chip x radio SDK (applied FIRST).
 # scripts/build-core.sh then appends the proven bench fragments (../bench/sdkconfig.defaults.{wifi,tuned,
 # wifi_tuned,thread_tuned}, ../bench/levers/X_ot_mtd.defaults) and finally sdkconfig.defaults.core.
-CONFIG_IDF_TARGET="esp32c6"
+# The target comes from `idf.py -D IDF_TARGET=<mcu>` (build-core.sh); per-target overrides live in `*.<mcu>` sibling
+# fragments (e.g. sdkconfig.defaults.core.esp32h2), which IDF applies right after the fragment they extend.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 
 # DESIGN.md §3 dual-OTA layout (partition table at the default 0x8000, nvs at 0x9000)

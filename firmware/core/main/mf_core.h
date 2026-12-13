@@ -21,13 +21,16 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "sdkconfig.h"
 
 #include "mf_abi.h"
 #include "mf_logic.h"
 #include "mf_ota.h"
 #include "mf_vm.h"
 
-#define MF_MAX_ENDPOINTS 14 /* ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT (16) - root EP0 - aggregator EP1 */
+/* Device endpoints a bundle may declare: every esp_matter endpoint is dynamic, minus root EP0 and aggregator EP1
+ * (14 on ESP32-C6, 6 on ESP32-H2; exported as sdk-manifest.json limits.max_device_endpoints) */
+#define MF_MAX_ENDPOINTS (CONFIG_ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT - 2)
 
 /* ---- Parsed Section 1 (config): zero-copy views into the memory-mapped bundle ---- */
 

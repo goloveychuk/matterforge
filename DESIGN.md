@@ -82,6 +82,12 @@ typedef struct __attribute__((packed)) {
 } mf_logic_header_t;
 ```
 
+Capacities are per SDK, not part of the format (they never enter `stdlib_fingerprint` or `abi_version`): each
+`sdk-manifest.json` exports `vm.bytecode_max_bytes` (Section 3 is copied to RAM and relocated: 40 KB, a static buffer
+on ESP32-C6 and an exact-size heap block on ESP32-H2), `vm.arena_bytes` (JS heap: 32 KB C6, 24 KB H2) and
+`limits.max_device_endpoints` (`endpoint_count`: 14 C6, 6 H2). The firmware rejects a larger bundle before activating
+its slot.
+
 **Section 1 (`config` — binary HAL + Endpoint table, little-endian):**
 - `u16 endpoint_count`, `u16 bus_count`
 - Repeated `endpoint_count` times:
@@ -133,6 +139,7 @@ When `rquickjs` evaluates `device.ts`, `defineDevice()` produces this JSON objec
 {
   "schemaVersion": 1,
   "name": "living-room",
+  "displayName": "Living Room",
   "board": "esp32c6-devkit",
   "radio": "wifi",
   "bridge": true,
@@ -167,6 +174,9 @@ When `rquickjs` evaluates `device.ts`, `defineDevice()` produces this JSON objec
   ]
 }
 ```
+
+`displayName` is the `defineDevice` name (Matter BasicInformation ProductName, 1–32 bytes, written to fctry
+`mf/product_name`); `name` is the slug derived from it (output paths, ProductID hash, OTA version strings).
 
 ---
 

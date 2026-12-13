@@ -6,7 +6,7 @@ import { boards, defineDevice } from "@matterforge/sdk";
  * - Bosch BME280 on I2C (GPIO6 SDA / GPIO7 SCL), polled every 15 s → Temperature + Humidity sensor endpoints
  * - status LED on GPIO23 turns on while the air is too humid (mould warning)
  */
-export default defineDevice({ name: "climate-sensor", board: boards.esp32c6_devkit, radio: "wifi" }, dev => {
+export default defineDevice({ name: "Climate Sensor", board: boards.esp32c6_devkit, radio: "wifi" }, dev => {
     const i2c = dev.i2c({ sda: 6, scl: 7, freqHz: 400_000 });
     const climate = dev.use(bme280({ bus: i2c, id: "climate", name: "Bedroom", pollIntervalMs: 15_000 }));
     const led = dev.gpioOut({ pin: 23, label: "humidity-led" });

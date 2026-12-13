@@ -1,6 +1,6 @@
 # matterforge
 
-ESP32-C6 Matter firmware experiments on ESP-IDF v5.5.3 + `espressif/esp_matter` 1.6.1 (IDF Component Registry).
+ESP32-C6 / ESP32-H2 Matter firmware experiments on ESP-IDF v5.5.3 + `espressif/esp_matter` 1.6.1 (IDF Component Registry).
 
 ## Layout
 
@@ -54,27 +54,66 @@ profile share one build dir, so toggling `+mqjs` is incremental.
 ## CI / GitHub Pages
 
 The Core firmware is published as link-only SDKs named `<mcu>-<radio>[-debug]`, one per valid MCU × radio × debug
-combination listed once in [`scripts/sdk-matrix.sh`](scripts/sdk-matrix.sh) (`--names` prints them). Today that is
-`esp32c6` × {`wifi`, `thread`, `thread-mtd`} × {release, `-debug`}; the Core config is ESP32-C6 specific, and radio
-support depends on the chip, so only valid rows are listed. The scripts and `packages/web/src/targets.ts` derive the
-chip and radio from the name.
+combination listed once in [`scripts/sdk-matrix.sh`](scripts/sdk-matrix.sh) (`--names` prints them, `--json` the CI
+matrix). Today that is
+`esp32c6` × {`wifi`, `thread`, `thread-mtd`} and `esp32h2` × {`thread`, `thread-mtd`}, each × {release, `-debug`};
+radio support depends on the chip, so only valid rows are listed. The scripts and `packages/web/src/targets.ts` derive
+the chip and radio from the name. The defaults chain is per radio; per-target overrides live in `*.<mcu>` sibling
+fragments that IDF applies right after the fragment they extend, and component versions are locked per target in
+`firmware/core/dependencies.lock.<mcu>` (same versions on both chips).
 
-[`.github/workflows/build.yml`](.github/workflows/build.yml) (push to `main`, `v*` tags, manual dispatch) loops over
-the matrix in one job that shares a single restored cache: `scripts/build-core.sh` → `scripts/package-sdk.sh` (its
-standalone relink of the all-12 manifest is the link smoke test) → `scripts/package-web-sdk.sh`, then builds
-`ld.wasm` / `mquickjs.wasm`, `crates/mf-wasm` and the web IDE.
+ESP32-H2 has 320 KB of SRAM against the C6's 512 KB, so `firmware/core/sdkconfig.defaults.core.esp32h2` moves the
+bytecode copy to an exact-size heap block, shrinks the JS arena to 24 KB, caps a device at 6 endpoints and moves
+BLE-controller, FreeRTOS and flash-driver code out of IRAM (the MTD SDK also trims the radio buffers). That leaves
+about 180 KB of heap (MTD) / 170 KB (FTD) instead of 72 KB; each SDK's `sdk-manifest.json` exports the resulting
+`vm` capacities and `limits.max_device_endpoints`, which the CLI and web IDE check before flashing.
+
+[`.github/workflows/build.yml`](.github/workflows/build.yml) (push to `main`, `v*` tags, manual dispatch) runs in
+parallel:
+
+- **`sdk`**, one matrix job per SDK: [`scripts/release-sdk.sh <sdk>`](scripts/release-sdk.sh) = `scripts/build-core.sh`
+  → `scripts/package-sdk.sh` (its standalone relink of the all-12 manifest is the link smoke test) →
+  `scripts/package-web-sdk.sh` → the release archive (both archives compressed with `pigz`). Run it locally to
+  reproduce one leg (needs Docker + GNU tar).
+- **`wasm-tools`** (`ld.wasm` / `mquickjs.wasm`), **`mf-wasm`** (`crates/mf-wasm`, prebuilt `wasm-bindgen` pinned by
+  `Cargo.lock`) and **`test`** (`cargo test --workspace`, `npm test`), none of which need the firmware caches.
+- Then **`site`** merges the SDKs into one `index.json` (`package-web-sdk.sh --index`) + `SHA256SUMS`, builds the web
+  IDE, attests, and feeds `deploy` (Pages, `main`) / `release` (`v*` tags).
+
+Caching: an `sdk` leg whose inputs (everything `release-sdk.sh` reads: `firmware/core`, the bench fragments, the
+mquickjs sources, `shared/`, the scripts, the digest-pinned IDF image) hash to a cached output restores it and skips
+Docker and the build entirely; `wasm-tools` does the same. Tags never use these output caches, so every released
+byte is built (with warm ccache) in the run that attests it. Each SDK has its own ccache (variants share almost
+nothing), saved under a run-scoped key even when the leg fails; the IDF component cache is shared per MCU (keyed on
+its `dependencies.lock.<mcu>`); bump
+`OUTPUT_CACHE_VERSION` in the workflow to force a full rebuild.
 
 - **Web IDE:** <https://goloveychuk.github.io/matterforge/>, deployed with every SDK (`sdks/index.json`), so it links
   and flashes entirely in the browser (WebSerial). The `-debug` SDKs are selectable targets.
 - **Artifacts** (each run) / **Release assets** (`v*` tags): `<mcu>-<radio>[-debug]-sdk.tar.gz`, the linkable SDK
   including `bin/riscv32-esp-elf-ld` (linux-x86_64) for `matterforge build --sdk <dir>`, plus `SHA256SUMS`. The
   `web-sdks` artifact holds the browser archives + `index.json`.
+- **Provenance:** every SDK archive, `SHA256SUMS` and every file of the Pages site (web SDKs, `ld.wasm`,
+  `mquickjs.wasm`, the IDE bundle) gets a Sigstore-signed [SLSA build provenance](https://slsa.dev/spec/v1.0/provenance)
+  attestation from `actions/attest`, binding its sha256 to this repo, the exact commit, the workflow file and the run.
+  Verify a download (needs the [GitHub CLI](https://cli.github.com/)):
+
+  ```sh
+  gh attestation verify esp32c6-thread-sdk.tar.gz --repo goloveychuk/matterforge
+  # stricter: only accept release builds made by this workflow from a v* tag
+  gh attestation verify esp32c6-thread-sdk.tar.gz --repo goloveychuk/matterforge \
+    --signer-workflow goloveychuk/matterforge/.github/workflows/build.yml --source-ref refs/tags/v0.1.0
+  ```
+
+  The attestations are listed under the repo's **Actions → Attestations**; each links to the commit and run that built
+  the file.
 - The SDKs are link-only bases: CI never builds device firmware. Each device is linked locally by the CLI or in the
   browser IDE from its `device.ts`.
 - `-debug` SDKs have verbose logs (CHIP progress, ESP-IDF info, OpenThread note) and are about 50 KB larger.
 - `MF_CACHE_DIR=<dir>` makes `build-core.sh`, `package-sdk.sh` and `build-wasm-tools.sh` bind-mount
   `<dir>/{ccache,idf-cache,build,emsdk}` instead of the named Docker volumes (CI caches all but the build dirs with
-  `actions/cache`); `MF_CCACHE_MAXSIZE` overrides the 30G ccache limit (CI: 6G).
+  `actions/cache`); `MF_CCACHE_MAXSIZE` overrides the 30G ccache limit (CI: 2G per SDK); `IDF_IMAGE` overrides the
+  `espressif/idf:v5.5.3` image (CI pins it by digest).
 
 ## mquickjs
 

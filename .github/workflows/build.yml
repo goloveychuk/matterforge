@@ -1,8 +1,15 @@
-# Builds one link-only Core SDK per MCU × radio × debug combination of scripts/sdk-matrix.sh (<mcu>-<radio>[-debug];
-# today esp32c6 × {wifi, thread, thread-mtd} × {release, debug}) in ONE job so every SDK reuses the same restored
-# ccache / IDF component cache, then the in-browser toolchain (ld.wasm, mquickjs.wasm, mf-wasm) and the web IDE,
-# which is deployed to GitHub Pages with all the SDKs.
-# Device firmware is never built here: users link it locally (`matterforge build --sdk <dir>`) or in the browser.
+# Builds every link-only Core SDK of scripts/sdk-matrix.sh (<mcu>-<radio>[-debug]; today esp32c6 × {wifi, thread,
+# thread-mtd} and esp32h2 × {thread, thread-mtd}, each × {release, debug}), the in-browser toolchain (ld.wasm,
+# mquickjs.wasm, mf-wasm) and the web IDE, which is deployed to GitHub Pages with all the SDKs. Device firmware is
+# never built here: users link it locally (`matterforge build --sdk <dir>`) or in the browser.
+#
+#   setup ──► sdk (one job per SDK) ──┐
+#   wasm-tools ───────────────────────┼──► site (assemble + attest) ──► deploy (main) / release (v* tags)
+#   mf-wasm ──────────────────────────┤
+#   test ─────────────────────────────┘
+#
+# An SDK leg (and wasm-tools) whose inputs hash to an already cached output skips Docker and the build entirely.
+# Tags never use those output caches, so every released byte is built in the run that attests it.
 name: Build SDKs & web IDE
 
 on:
@@ -16,105 +23,272 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: false
+  # main (every push deploys) and tags (releases) always finish; superseded runs on other refs are cancelled
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 env:
-  IDF_IMAGE: espressif/idf:v5.5.3
+  # v5.5.3 pinned by digest: the cache keys and the provenance then name one exact toolchain
+  IDF_IMAGE: espressif/idf:v5.5.3@sha256:8ccd4d2ce413889c6c2bba57e986c670302094efb91c913c6091152e317a7805
   # Pinned so the cached binutils build dir (keyed by `emcc --version`) stays valid across runs
   EMSDK_IMAGE: emscripten/emsdk:7.0.5
-  MF_CCACHE_MAXSIZE: 6G
+  # Same path on every run; the scripts bind-mount <dir>/{ccache,idf-cache,build,emsdk} instead of Docker volumes
+  MF_CACHE_DIR: /home/runner/mf-cache
+  # One SDK's ccache is ~100 MB
+  MF_CCACHE_MAXSIZE: 2G
   RELEASE_DIR: dist/release
+  # Bump to invalidate every cached SDK / wasm-tools output by hand
+  OUTPUT_CACHE_VERSION: v1
+  IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  build:
+  setup:
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      sdks: ${{ steps.m.outputs.sdks }}
+      idf: ${{ steps.m.outputs.idf }}
+      sdk-inputs: ${{ steps.m.outputs.sdk-inputs }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: m
+        env:
+          # Everything scripts/release-sdk.sh reads (firmware sources, sdkconfig fragments, shared ABI/stdlib, scripts).
+          # A missing input here would ship a stale SDK from the output cache.
+          SDK_INPUTS: ${{ hashFiles('firmware/core/CMakeLists.txt', 'firmware/core/main/**', 'firmware/core/components/**',
+            'firmware/core/sdkconfig.defaults*', 'firmware/core/partitions_4mb.csv', 'firmware/core/dependencies.lock.*',
+            'firmware/bench/sdkconfig.defaults*', 'firmware/bench/levers/**',
+            'firmware/bench/components/mquickjs/upstream/**', 'shared/include/**', 'shared/mquickjs/generated/**',
+            'scripts/sdk-matrix.sh', 'scripts/build-core.sh', 'scripts/package-sdk.sh', 'scripts/package-web-sdk.sh',
+            'scripts/release-sdk.sh') }}
+        run: |
+          set -euo pipefail
+          scripts/sdk-matrix.sh
+          echo "matrix=$(scripts/sdk-matrix.sh --json)" >>"$GITHUB_OUTPUT"
+          echo "sdks=$(scripts/sdk-matrix.sh --names | xargs)" >>"$GITHUB_OUTPUT"
+          # Short, cache-key-safe id of the exact IDF image
+          echo "idf=$(printf %s "$IDF_IMAGE" | sha256sum | cut -c1-12)" >>"$GITHUB_OUTPUT"
+          echo "sdk-inputs=$SDK_INPUTS" >>"$GITHUB_OUTPUT"
+
+  sdk:
+    needs: setup
+    name: sdk ${{ matrix.sdk }}
+    runs-on: ubuntu-24.04
+    # A cold leg (empty ccache) compiles ~1900 translation units
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      SDK: ${{ matrix.sdk }}
+      IDF_KEY: ${{ needs.setup.outputs.idf }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Free disk space
-        run: |
-          df -h / /mnt || true
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
-            /usr/share/swift /usr/local/share/powershell /usr/local/share/boost /opt/microsoft || true
-          docker image prune -af >/dev/null || true
-          # The Azure temp disk (/mnt) has the most room; the cache dir must be the same path on every run
-          if [[ -d /mnt ]] && sudo mkdir -p /mnt/mf-cache; then dir=/mnt/mf-cache; else dir="$HOME/mf-cache"; mkdir -p "$dir"; fi
-          sudo chown "$(id -u):$(id -g)" "$dir"
-          echo "MF_CACHE_DIR=$dir" >>"$GITHUB_ENV"
-          df -h / /mnt || true
-
-      - name: Read the SDK matrix
-        run: |
-          echo "SDKS=$(scripts/sdk-matrix.sh --names | xargs)" >>"$GITHUB_ENV"
-          scripts/sdk-matrix.sh
-
-      - name: Restore build cache (ccache, IDF components, emsdk)
-        id: cache
-        uses: actions/cache/restore@v6
+      # Saved by the post step only when the job succeeds, so a failed build is never cached
+      - name: Restore unchanged SDK outputs
+        id: out
+        if: env.IS_TAG != 'true'
+        uses: actions/cache@v6
         with:
           path: |
-            ${{ env.MF_CACHE_DIR }}/ccache
+            ${{ env.RELEASE_DIR }}/${{ matrix.sdk }}-sdk.tar.gz
+            packages/web/public/sdks/${{ matrix.sdk }}.tar.gz
+            packages/web/public/sdks/${{ matrix.sdk }}.json
+            firmware/core/out/${{ matrix.sdk }}/summary.txt
+          key: sdk-out-${{ env.OUTPUT_CACHE_VERSION }}-${{ matrix.sdk }}-${{ env.IDF_KEY }}-${{ needs.setup.outputs.sdk-inputs }}
+
+      # Shared by every leg of one MCU; the first leg to finish saves it, the others log "already exists"
+      - name: IDF component cache
+        if: steps.out.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          path: |
             ${{ env.MF_CACHE_DIR }}/idf-cache
             ${{ env.MF_CACHE_DIR }}/build/core_managed_components
-            ${{ env.MF_CACHE_DIR }}/emsdk
-          key: mf-${{ runner.os }}-idf553-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: mf-${{ runner.os }}-idf553-
+          key: idf-comp-${{ matrix.mcu }}-${{ env.IDF_KEY }}-${{ hashFiles(format('firmware/core/dependencies.lock.{0}', matrix.mcu), 'firmware/core/main/idf_component.yml') }}
 
-      - name: Pull Docker images
-        run: |
-          docker pull -q "$IDF_IMAGE"
-          docker pull -q "$EMSDK_IMAGE"
-          du -sh "$MF_CACHE_DIR"/* 2>/dev/null || true
+      # Per SDK (variants share almost no ccache entries); run-scoped keys, so parallel legs never collide. "--" ends
+      # the SDK name: esp32c6-thread- would otherwise also prefix-match esp32c6-thread-mtd-…
+      - name: Restore ccache
+        id: ccache
+        if: steps.out.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.MF_CACHE_DIR }}/ccache
+          key: ccache-${{ env.IDF_KEY }}-${{ matrix.sdk }}--${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ env.IDF_KEY }}-${{ matrix.sdk }}--
 
-      # The scripts run as root (sudo): the containers write root-owned files into the bind mounts that the host side
-      # of the scripts then appends to / removes. Ownership goes back to the runner user afterwards.
-      - name: Build + package the Core SDKs
-        run: |
-          set -euo pipefail
-          mkdir -p "$RELEASE_DIR"
-          for sdk in $SDKS; do
-            echo "::group::$sdk: build-core"
-            sudo -E scripts/build-core.sh "$sdk"
-            echo "::endgroup::"
-            echo "::group::$sdk: package-sdk (+ standalone relink verification)"
-            sudo -E env SKIP_BUILD=1 scripts/package-sdk.sh "$sdk"
-            echo "::endgroup::"
-            echo "::group::$sdk: package-web-sdk + release archive"
-            sudo -E scripts/package-web-sdk.sh "$sdk"
-            # Linkable SDK incl. bin/riscv32-esp-elf-ld (linux-x86_64): `matterforge build --sdk <dir>`
-            tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C dist/sdks -cf - "$sdk" \
-              | gzip -n -9 >"$RELEASE_DIR/$sdk-sdk.tar.gz"
-            cat "firmware/core/out/$sdk/summary.txt"
-            # ~4 GB per SDK: only the caches are kept between SDKs
-            sudo rm -rf "$MF_CACHE_DIR/build/core-$sdk" "firmware/core/out/$sdk"
-            echo "::endgroup::"
-            df -h / "$MF_CACHE_DIR" | tail -n +2
-          done
-          (cd "$RELEASE_DIR" && sha256sum -- *-sdk.tar.gz | tee SHA256SUMS)
-          ls -l "$RELEASE_DIR" packages/web/public/sdks
+      - name: Pull the ESP-IDF image
+        if: steps.out.outputs.cache-hit != 'true'
+        run: docker pull -q "$IDF_IMAGE"
 
-      - name: Build ld.wasm + mquickjs.wasm
-        run: sudo -E scripts/build-wasm-tools.sh
+      # Runs as root (sudo): the containers write root-owned files into the bind mounts that the host side of the
+      # scripts then appends to / removes. Ownership goes back to the runner user afterwards.
+      - name: Build + package + archive ${{ matrix.sdk }}
+        if: steps.out.outputs.cache-hit != 'true'
+        run: sudo -E scripts/release-sdk.sh "$SDK"
 
       - name: Hand bind-mounted files back to the runner user
-        if: always()
+        if: always() && steps.out.outputs.cache-hit != 'true'
         run: |
           # A cancelled/failed step leaves its container running and still writing into the ccache
           docker ps -q | xargs -r docker kill >/dev/null || true
+          sudo mkdir -p "$MF_CACHE_DIR"
           sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE" "$MF_CACHE_DIR"
 
+      # Also on failure/cancel: a partial ccache still speeds up the next run
+      - name: Save ccache
+        if: always() && steps.ccache.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.MF_CACHE_DIR }}/ccache
+          key: ccache-${{ env.IDF_KEY }}-${{ matrix.sdk }}--${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Summary
+        env:
+          CACHED: "${{ steps.out.outputs.cache-hit == 'true' && ' (inputs unchanged: cached output)' || '' }}"
+        run: |
+          { echo "### $SDK$CACHED"
+            echo '```'; cat "firmware/core/out/$SDK/summary.txt"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The paths' common ancestor is the repo root, so `site` restores them in place
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdk-${{ matrix.sdk }}
+          path: |
+            ${{ env.RELEASE_DIR }}/${{ matrix.sdk }}-sdk.tar.gz
+            packages/web/public/sdks/${{ matrix.sdk }}.tar.gz
+            packages/web/public/sdks/${{ matrix.sdk }}.json
+            firmware/core/out/${{ matrix.sdk }}/summary.txt
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  wasm-tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Restore unchanged ld.wasm + mquickjs.wasm
+        id: out
+        if: env.IS_TAG != 'true'
+        uses: actions/cache@v6
+        with:
+          path: packages/web/public/wasm
+          key: wasm-tools-out-${{ env.OUTPUT_CACHE_VERSION }}-${{ env.EMSDK_IMAGE }}-${{ hashFiles('scripts/build-wasm-tools.sh',
+            'packages/web/wasm-src/**', 'firmware/bench/components/mquickjs/upstream/**', 'shared/mquickjs/generated/**') }}
+
+      # Exact key per script version; the prefix restore keeps the binutils build dir and EM_CACHE warm
+      - name: emsdk cache
+        if: steps.out.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.MF_CACHE_DIR }}/emsdk
+          key: emsdk-${{ env.EMSDK_IMAGE }}-${{ hashFiles('scripts/build-wasm-tools.sh') }}
+          restore-keys: emsdk-${{ env.EMSDK_IMAGE }}-
+
+      - name: Build ld.wasm + mquickjs.wasm
+        if: steps.out.outputs.cache-hit != 'true'
+        run: |
+          docker pull -q "$EMSDK_IMAGE"
+          sudo -E scripts/build-wasm-tools.sh
+
+      - name: Hand bind-mounted files back to the runner user
+        if: always() && steps.out.outputs.cache-hit != 'true'
+        run: |
+          docker ps -q | xargs -r docker kill >/dev/null || true
+          sudo mkdir -p "$MF_CACHE_DIR"
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE" "$MF_CACHE_DIR"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wasm-tools
+          path: packages/web/public/wasm/
+          retention-days: 3
+          if-no-files-found: error
+
+  mf-wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-
       - uses: Swatinem/rust-cache@v2
         with:
-          # pinned wasm-bindgen-cli installed by crates/mf-wasm/build-pkg.sh
-          cache-directories: target/tools
-
+          shared-key: mf-wasm
+          cache-on-failure: true
+      # Downloads the prebuilt wasm-bindgen pinned by Cargo.lock
       - name: Build mf-wasm
         run: crates/mf-wasm/build-pkg.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mf-wasm-pkg
+          path: crates/mf-wasm/pkg/
+          retention-days: 3
+          if-no-files-found: error
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          cache-on-failure: true
+      # The linker tests fake bin/riscv32-esp-elf-ld with the toolchain's rust-lld
+      - name: cargo test
+        run: cargo test --workspace --locked
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: npm test
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
+  site:
+    needs: [setup, sdk, wasm-tools, mf-wasm, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Sigstore-signed SLSA build provenance (actions/attest); only this job signs
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      SDKS: ${{ needs.setup.outputs.sdks }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: sdk-*
+          merge-multiple: true
+          path: .
+      - uses: actions/download-artifact@v8
+        with:
+          name: wasm-tools
+          path: packages/web/public/wasm
+      - uses: actions/download-artifact@v8
+        with:
+          name: mf-wasm-pkg
+          path: crates/mf-wasm/pkg
+
+      - name: Assemble the SDK index + SHA256SUMS
+        run: |
+          set -euo pipefail
+          scripts/package-web-sdk.sh --index
+          (cd "$RELEASE_DIR" && sha256sum -- *-sdk.tar.gz | tee SHA256SUMS)
+          ls -l "$RELEASE_DIR" packages/web/public/sdks packages/web/public/wasm
 
       - uses: actions/setup-node@v7
         with:
@@ -156,6 +330,16 @@ jobs:
           rm -f dist/sdks/.gitignore dist/wasm/.gitignore
           du -sh dist
 
+      # Binds each file's sha256 to this repo, commit, workflow and run; verify a download with
+      # `gh attestation verify <file> --repo goloveychuk/matterforge`
+      - name: Attest build provenance (release SDKs + Pages site)
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            ${{ env.RELEASE_DIR }}/*-sdk.tar.gz
+            ${{ env.RELEASE_DIR }}/SHA256SUMS
+            packages/web/dist/**
+
       - name: Upload linkable SDKs
         uses: actions/upload-artifact@v7
         with:
@@ -181,24 +365,8 @@ jobs:
         with:
           path: packages/web/dist
 
-      - name: Cache stats
-        if: always()
-        run: du -sh "$MF_CACHE_DIR"/* "$MF_CACHE_DIR"/build/* 2>/dev/null || true
-
-      # Saved even when a SKU failed or the run was cancelled, so a partial ccache still speeds up the next run
-      - name: Save build cache
-        if: always() && steps.cache.outcome != 'skipped'
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ${{ env.MF_CACHE_DIR }}/ccache
-            ${{ env.MF_CACHE_DIR }}/idf-cache
-            ${{ env.MF_CACHE_DIR }}/build/core_managed_components
-            ${{ env.MF_CACHE_DIR }}/emsdk
-          key: mf-${{ runner.os }}-idf553-${{ github.run_id }}-${{ github.run_attempt }}
-
   deploy:
-    needs: build
+    needs: site
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
@@ -215,7 +383,7 @@ jobs:
         uses: actions/deploy-pages@v5
 
   release:
-    needs: build
+    needs: site
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:

@@ -6,8 +6,10 @@
  *   MfOtaImageProcessor     strips the CSA 0x1BEEF11E header (OTAImageHeaderParser), checks PayloadSize + SHA-256
  *                           ImageDigest, and streams the payload into mf_ota_begin/write/finalize/apply. Unlike the
  *                           stock ESP32 OTAImageProcessorImpl it never writes an unsigned 0xE9 image.
- *   MfDeviceInstanceInfoProvider  ProductID = fctry mf/product_id (CONFIG_CUSTOM_DEVICE_INSTANCE_INFO_PROVIDER only:
- *                           the Basic Information ProductID must match the DAC / Certification Declaration).
+ *   MfDeviceInstanceInfoProvider  BasicInformation VendorName = "MatterForge", ProductName = fctry mf/product_name
+ *                           (the defineDevice name). VendorID/ProductID stay CONFIG_DEVICE_VENDOR_ID/PRODUCT_ID: they
+ *                           must match the DAC / Certification Declaration, unlike the per-project fctry
+ *                           mf/product_id, which only guards the mf_ota envelopes.
  *
  * mf_matter_ota_init() must run before node::create() and esp_matter::start().
  */
@@ -20,6 +22,8 @@
 #include <esp_matter_ota.h>
 #include <esp_matter_providers.h>
 #include <mbedtls/sha256.h>
+#include <nvs.h>
+#include <nvs_flash.h>
 
 #include <app/clusters/ota-requestor/BDXDownloader.h>
 #include <app/clusters/ota-requestor/OTARequestorInterface.h>
@@ -54,15 +58,39 @@ public:
     }
 };
 
+constexpr char kVendorName[] = "MatterForge";
+constexpr char kDefaultProductName[] = "MatterForge Device";
+
 class MfDeviceInstanceInfoProvider : public Internal::GenericDeviceInstanceInfoProvider<Internal::ESP32Config> {
 public:
     using GenericDeviceInstanceInfoProvider::GenericDeviceInstanceInfoProvider;
 
-    CHIP_ERROR GetProductId(uint16_t &productId) override
+    void LoadFromFctry()
     {
-        productId = mf_ota_get_product_id();
+        strcpy(mProductName, kDefaultProductName);
+        (void)nvs_flash_init_partition("fctry");
+        nvs_handle_t h = 0;
+        if (nvs_open_from_partition("fctry", "mf", NVS_READONLY, &h) != ESP_OK) return;
+        char name[sizeof(mProductName)];
+        size_t len = sizeof(name);
+        if (nvs_get_str(h, "product_name", name, &len) == ESP_OK && len > 1) memcpy(mProductName, name, len);
+        nvs_close(h);
+    }
+
+    CHIP_ERROR GetVendorName(char *buf, size_t bufSize) override { return Copy(kVendorName, buf, bufSize); }
+    CHIP_ERROR GetProductName(char *buf, size_t bufSize) override { return Copy(mProductName, buf, bufSize); }
+
+private:
+    static CHIP_ERROR Copy(const char *value, char *buf, size_t bufSize)
+    {
+        size_t n = strlen(value);
+        if (n >= bufSize) return CHIP_ERROR_BUFFER_TOO_SMALL;
+        memcpy(buf, value, n + 1);
         return CHIP_NO_ERROR;
     }
+
+    /* Matter ProductName: at most 32 bytes + NUL; a longer fctry value fails nvs_get_str and keeps the default */
+    char mProductName[33] = {};
 };
 
 MfConfigurationManager &config_mgr()
@@ -320,6 +348,7 @@ esp_err_t mf_matter_ota_init(void)
 
 #if CONFIG_CUSTOM_DEVICE_INSTANCE_INFO_PROVIDER
     static MfDeviceInstanceInfoProvider sInstanceInfo(config_mgr());
+    sInstanceInfo.LoadFromFctry();
     esp_matter::set_custom_device_instance_info_provider(&sInstanceInfo);
 #endif
 

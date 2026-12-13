@@ -1,7 +1,8 @@
 /*
  * MatterForge device JS VM: bellard/mquickjs with the shared 32-bit stdlib (shared/mquickjs/mf_stdlib.c ->
- * generated/mf_stdlib_32.h), fixed static memory (32 KB heap arena + 24 KB relocated bytecode buffer, zero
- * malloc) and a 50 ms interrupt-handler watchdog around every entry into JS.
+ * generated/mf_stdlib_32.h), a static CONFIG_MF_VM_ARENA_SIZE heap arena, a relocated bytecode copy (static
+ * CONFIG_MF_VM_BC_MAX_SIZE buffer or a grow-only exact-size heap block, CONFIG_MF_VM_BC_STORAGE) and a 50 ms
+ * interrupt-handler watchdog around every entry into JS.
  *
  * Not thread-safe: every function except mf_vm_set_host_ops() must be called from vm_task.
  */
@@ -12,13 +13,14 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "sdkconfig.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define MF_VM_ARENA_SIZE   (32 * 1024)
-#define MF_VM_BC_BUF_SIZE  (40 * 1024)
+#define MF_VM_ARENA_SIZE   CONFIG_MF_VM_ARENA_SIZE
+#define MF_VM_BC_MAX_SIZE  CONFIG_MF_VM_BC_MAX_SIZE
 #define MF_VM_SLICE_MS     50  /* JS_SetInterruptHandler budget per __mf_dispatch() */
 #define MF_VM_INIT_MS      250 /* budget for the bundle top level + __mf_init() (driver bring-up) */
 #define MF_VM_MAX_TIMERS   16
@@ -47,7 +49,8 @@ typedef struct {
 void mf_vm_set_host_ops(const mf_vm_host_ops_t *ops);
 
 /* JS_NewContext -> JS_RelocateBytecode -> JS_LoadBytecode -> JS_Run -> __mf_init(). `bc` (canonical base_addr==0
- * `mqjs -m32` bytecode, usually XIP flash) is copied into the static JS_BC_BUF first. Replaces any loaded bundle. */
+ * `mqjs -m32` bytecode, usually XIP flash) is copied into the bytecode buffer first. Replaces any loaded bundle.
+ * ESP_ERR_NO_MEM (heap storage only) means the device is short of contiguous RAM, not that the bundle is bad. */
 esp_err_t mf_vm_load_bytecode(const uint8_t *bc, size_t len);
 void mf_vm_unload(void);
 bool mf_vm_loaded(void);

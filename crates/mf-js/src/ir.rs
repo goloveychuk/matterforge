@@ -21,7 +21,11 @@ fn default_true() -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct DeviceBuildIR {
     pub schema_version: u32,
+    /// Device slug (output paths, ProductID hash, OTA version strings).
     pub name: String,
+    /// Matter BasicInformation ProductName (fctry `mf/product_name`); IRs of older SDKs omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     #[serde(default)]
     pub board: String,
     #[serde(default)]
@@ -150,6 +154,11 @@ fn walk_handles(
 }
 
 impl DeviceBuildIR {
+    /// Matter BasicInformation ProductName: `displayName`, else the slug.
+    pub fn product_name(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.name)
+    }
+
     /// Structural + semantic validation (IDs, references, the 12 v1 starter clusters, lengths).
     pub fn validate(&self) -> Result<(), JsError> {
         if self.schema_version != IR_SCHEMA_VERSION {
@@ -160,6 +169,13 @@ impl DeviceBuildIR {
         }
         if self.name.trim().is_empty() {
             return Err(invalid("device `name` must not be empty"));
+        }
+        if let Some(d) = &self.display_name {
+            if d.trim().is_empty() || d.len() > 32 || d.contains('\0') {
+                return Err(invalid(format!(
+                    "device `displayName` {d:?} must be 1-32 bytes without NUL"
+                )));
+            }
         }
         if !self.radio.is_empty() && !matches!(self.radio.as_str(), "wifi" | "thread") {
             return Err(invalid(format!(

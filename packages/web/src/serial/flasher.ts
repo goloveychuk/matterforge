@@ -13,7 +13,7 @@
  */
 
 import { ESPLoader, HardReset, Transport, type IEspLoaderTerminal } from "esptool-js";
-import { FLASH } from "../targets.ts";
+import { chipLabel, FLASH, type Mcu } from "../targets.ts";
 import { md5Hex } from "../util/md5.ts";
 import { hardResetPort } from "./link.ts";
 
@@ -93,7 +93,7 @@ export async function flashImages(
     port: SerialPort,
     images: FlashImage[],
     callbacks: FlashCallbacks,
-    options: { baudrate?: number; usbSerialJtag: boolean },
+    options: { baudrate?: number; usbSerialJtag: boolean; chip: Mcu },
 ): Promise<FlashResult> {
     const t0 = performance.now();
     const transport = new Transport(port, false);
@@ -108,12 +108,14 @@ export async function flashImages(
     const before = images.map((_, i) => images.slice(0, i).reduce((n, img) => n + img.data.length, 0));
     try {
         const chip = await loader.main();
-        if (!/ESP32-C6/i.test(chip)) {
-            throw new Error(`connected chip is ${chip}; this build targets ESP32-C6`);
+        // esptool-js reports e.g. "ESP32-C6 (QFN40) (revision v0.1)"; the digit guard keeps ESP32-C61 from passing for C6
+        const expected = chipLabel(options.chip);
+        if (!new RegExp(`^${expected}(?![0-9])`, "i").test(chip)) {
+            throw new Error(`connected chip is ${chip}; this build targets ${expected}`);
         }
         await loader.writeFlash({
             fileArray: images.map(img => ({ data: img.data, address: img.address })),
-            // keep: the SDK's bootloader.bin already carries dio / 80m / 4MB
+            // keep: the SDK's bootloader.bin already carries the mode / frequency / 4MB header
             flashMode: "keep",
             flashFreq: "keep",
             flashSize: "keep",

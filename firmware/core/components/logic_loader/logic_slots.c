@@ -454,6 +454,12 @@ esp_err_t mf_logic_upload_verify(int slot, const uint8_t fingerprint[8], mf_clus
         mf_logic_unmap(slot);
         return ESP_ERR_INVALID_STATE;
     }
+    /* Never activate a slot the VM refuses at load (mf_vm_load_bytecode): the limit is per SDK, like the stdlib */
+    if (out->bytecode_len > CONFIG_MF_VM_BC_MAX_SIZE) {
+        mf_logic_unmap(slot);
+        *err = "bytecode section larger than this firmware's VM limit (sdk-manifest vm.bytecode_max_bytes)";
+        return ESP_ERR_INVALID_SIZE;
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     uint64_t newest = s_max_seq;
     for (int i = 0; i < MF_LOGIC_SLOT_COUNT; i++) {

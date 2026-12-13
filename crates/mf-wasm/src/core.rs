@@ -204,9 +204,16 @@ pub fn generate_fctry_nvs(
     product_id: u16,
     passcode: Option<u32>,
     discriminator: Option<u16>,
+    product_name: Option<&str>,
 ) -> Result<Vec<u8>> {
-    mf_bundle::generate_fctry_nvs_with_commissioning(pubkey, product_id, passcode, discriminator)
-        .map_err(err)
+    mf_bundle::generate_fctry_nvs_with_commissioning(
+        pubkey,
+        product_id,
+        product_name,
+        passcode,
+        discriminator,
+    )
+    .map_err(err)
 }
 
 pub fn public_key_from_seed(seed: &[u8]) -> Result<Vec<u8>> {
@@ -329,9 +336,11 @@ mod tests {
         let (_, pk) = keys();
         let pubkey = parse_pubkey_hex(&pk).unwrap();
         assert_eq!(public_key_from_seed(&SEED).unwrap(), pubkey);
-        let fctry = generate_fctry_nvs(&pubkey, 0x8123).unwrap();
+        let fctry = generate_fctry_nvs(&pubkey, 0x8123, None, None, None).unwrap();
         assert_eq!(fctry.len(), 0x6000);
         assert_eq!(mf_bundle::parse_nvs(&fctry).unwrap().len(), 2);
+        let named = generate_fctry_nvs(&pubkey, 0x8123, None, None, Some("Smart Plug")).unwrap();
+        assert_eq!(mf_bundle::parse_nvs(&named).unwrap().len(), 3);
         assert!(parse_pubkey_hex("abcd").is_err());
         assert!(
             elf_to_esp32_bin(b"not an elf", r#"{ "chip": "esp32c6" }"#, None, None, None).is_err()

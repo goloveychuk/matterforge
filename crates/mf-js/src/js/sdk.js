@@ -316,9 +316,11 @@ export class DeviceBuilder {
   }
 
   build() {
-    const { name, radio = "wifi", bridge = true } = this.meta;
+    const { name, bridge = true } = this.meta;
     let board = this.meta.board ?? "esp32c6-devkit";
     if (board && typeof board === "object") board = board.id ?? board.name ?? "esp32c6-devkit";
+    // the ESP32-H2 has no Wi-Fi: its default radio is thread
+    const radio = this.meta.radio ?? (String(board).startsWith("esp32h2") ? "thread" : "wifi");
     if (typeof name !== "string" || !name) fail("defineDevice: `name` is required");
     return {
       schemaVersion: 1,
@@ -363,6 +365,7 @@ export function defineModule(setup, name) {
 export const boards = {
   esp32c6_devkit: "esp32c6-devkit",
   esp32c3_devkit: "esp32c3-devkit",
+  esp32h2_devkit: "esp32h2-devkit",
 };
 
 export { BuildError };

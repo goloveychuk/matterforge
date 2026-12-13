@@ -6,7 +6,7 @@ import { boards, defineDevice } from "@matterforge/sdk";
  * - ACS712-style current sensor on ADC GPIO2, reported as an Electrical Sensor (ElectricalPowerMeasurement)
  * - overload protection: the outlet switches itself off above 2,300 W
  */
-export default defineDevice({ name: "smart-plug", board: boards.esp32c6_devkit, radio: "wifi" }, dev => {
+export default defineDevice({ name: "Smart Plug", board: boards.esp32c6_devkit, radio: "wifi" }, dev => {
     const button = dev.gpioIn({ pin: 18, pull: "up", debounceMs: 30, label: "button" });
     const relay = dev.gpioOut({ pin: 19, label: "relay" });
     const outlet = dev.matter.onOffLight({ id: "outlet", name: "Smart Plug", output: relay });

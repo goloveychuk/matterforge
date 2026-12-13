@@ -154,12 +154,38 @@ where
     })
 }
 
+/// Capacities of the firmware's JS VM (`vm` in `sdk-manifest.json`). The whole block is absent in older manifests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VmLimits {
+    #[serde(default, alias = "arena_bytes")]
+    pub arena_bytes: Option<u32>,
+    /// Largest bytecode image the VM loads (`MF_VM_BC_MAX_SIZE`).
+    #[serde(default, alias = "bytecode_max_bytes")]
+    pub bytecode_max_bytes: Option<u32>,
+    /// `"static"` (`.bss` buffer) or `"heap"` (exact-size allocation).
+    #[serde(default, alias = "bytecode_storage")]
+    pub bytecode_storage: Option<String>,
+}
+
+/// Product limits of the firmware (`limits` in `sdk-manifest.json`; absent in older manifests).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SdkLimits {
+    /// Device endpoints beyond the root and aggregator endpoints.
+    #[serde(default, alias = "max_device_endpoints")]
+    pub max_device_endpoints: Option<u16>,
+}
+
 /// `sdk-manifest.json` (accepts camelCase or snake_case keys).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SdkManifest {
     #[serde(default = "default_schema", alias = "schema_version")]
     pub schema_version: u32,
+    /// SDK name `<chip>-<radio>[-debug]` (`scripts/package-sdk.sh`).
+    #[serde(default)]
+    pub sdk: Option<String>,
     #[serde(default = "default_chip")]
     pub chip: String,
     #[serde(default = "default_radio")]
@@ -184,6 +210,10 @@ pub struct SdkManifest {
     pub link_rsp: String,
     #[serde(default)]
     pub flash: FlashLayout,
+    #[serde(default)]
+    pub vm: VmLimits,
+    #[serde(default)]
+    pub limits: SdkLimits,
     /// Directory the manifest was loaded from.
     #[serde(skip)]
     pub root: PathBuf,
@@ -231,6 +261,41 @@ impl SdkManifest {
                 "missing {}",
                 self.link_rsp_path().display()
             )));
+        }
+        Ok(())
+    }
+
+    /// The SDK name for messages: the manifest's `sdk`, else `<chip>-<radio>`.
+    fn display_name(&self) -> String {
+        self.sdk
+            .clone()
+            .unwrap_or_else(|| format!("{}-{}", self.chip, self.radio))
+    }
+
+    /// Reject a build the firmware could not load: bytecode larger than `vm.bytecode_max_bytes` or more device
+    /// endpoints than `limits.max_device_endpoints`. Limits absent from the manifest (older SDKs) are not checked.
+    pub fn check_limits(
+        &self,
+        bytecode_len: usize,
+        endpoint_count: usize,
+    ) -> Result<(), LinkerError> {
+        if let Some(max) = self.vm.bytecode_max_bytes {
+            if bytecode_len > max as usize {
+                return Err(LinkerError::Sdk(format!(
+                    "the compiled device logic is {bytecode_len} bytes of JS bytecode, but the {} SDK holds at most \
+                     {max} bytes (vm.bytecode_max_bytes): simplify the lambdas or use an SDK with a larger VM",
+                    self.display_name()
+                )));
+            }
+        }
+        if let Some(max) = self.limits.max_device_endpoints {
+            if endpoint_count > max as usize {
+                return Err(LinkerError::Sdk(format!(
+                    "the device has {endpoint_count} endpoints, but the {} SDK supports at most {max} device \
+                     endpoints (limits.max_device_endpoints): remove endpoints or use an SDK with more",
+                    self.display_name()
+                )));
+            }
         }
         Ok(())
     }

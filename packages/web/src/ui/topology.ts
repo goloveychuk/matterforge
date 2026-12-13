@@ -118,7 +118,7 @@ export function renderTopology(state: TopologyState): HTMLElement {
         h(
             "div",
             { class: "topo-head" },
-            h("div", null, h("h2", null, ir.name), h("div", { class: "dim" }, `${board?.title ?? ir.board} · ${ir.radio}${ir.bridge ? " · bridge" : ""}`)),
+            h("div", null, h("h2", null, ir.displayName), h("div", { class: "dim" }, `${board?.title ?? ir.board} · ${ir.radio}${ir.bridge ? " · bridge" : ""}`)),
             h(
                 "div",
                 { class: "badges" },

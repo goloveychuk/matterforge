@@ -59,10 +59,13 @@ import { validateMatterIR } from "./validate.ts";
  * ---------------------------------------------------------------------------------------------------------------- */
 
 export interface DeviceMeta<B extends Board> {
-    /** Device name: lowercase letters, digits and `-`, at most 32 characters. */
+    /**
+     * Product name shown by controllers (Matter BasicInformation ProductName), 1-32 bytes, e.g. `"Smart Plug"`. The
+     * device slug (output paths, ProductID, OTA version strings) is derived from it: `"Smart Plug"` -> `"smart-plug"`.
+     */
     name: string;
     board: B;
-    /** One of the board's radios; default `"wifi"`. */
+    /** One of the board's radios; default: the board's first (`"wifi"` on the C6/C3 boards, `"thread"` on the H2 board). */
     radio?: B["radios"][number];
     /** `logic.lbc` bridge_enabled flag. Default `true`. */
     bridge?: boolean;
@@ -280,9 +283,10 @@ export function defineDevice<B extends Board>(
 
     const ir: DeviceBuildIR = {
         schemaVersion: IR_SCHEMA_VERSION,
-        name: meta.name,
+        name: deviceSlug(meta.name),
+        displayName: meta.name,
         board: board.id,
-        radio: meta.radio ?? "wifi",
+        radio: meta.radio ?? board.radios[0],
         bridge: meta.bridge ?? true,
         buses: build.buses,
         endpoints: build.endpoints,
@@ -302,9 +306,14 @@ function checkMeta(meta: DeviceMeta<Board>): Board {
     if (typeof meta !== "object" || meta === null) {
         throw new MatterForgeError("defineDevice: the first argument must be { name, board, radio? }");
     }
-    if (typeof meta.name !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(meta.name)) {
+    if (
+        typeof meta.name !== "string" ||
+        !meta.name.trim() ||
+        utf8Length(meta.name) > MAX_NAME_BYTES ||
+        /[\u0000-\u001f\u007f]/.test(meta.name)
+    ) {
         throw new MatterForgeError(
-            `defineDevice: name ${JSON.stringify(meta.name)} must be 1-32 lowercase letters, digits or "-" (e.g. "living-room")`,
+            `defineDevice: name ${JSON.stringify(meta.name)} must be 1-${MAX_NAME_BYTES} bytes without control characters (Matter ProductName, e.g. "Living Room")`,
         );
     }
     const board = Object.values(boards).find(b => b === meta.board || b.id === (meta.board as Board | undefined)?.id);
@@ -313,7 +322,7 @@ function checkMeta(meta: DeviceMeta<Board>): Board {
             `defineDevice("${meta.name}"): unknown board; use one of ${Object.keys(boards).map(k => `boards.${k}`).join(", ")}`,
         );
     }
-    const radio = meta.radio ?? "wifi";
+    const radio = meta.radio ?? board.radios[0];
     if (!(board.radios as readonly string[]).includes(radio)) {
         throw new MatterForgeError(
             `defineDevice("${meta.name}"): ${board.title} has no ${radio} radio (supported: ${board.radios.join(", ")})`,
@@ -351,6 +360,29 @@ const BUILDER_NAMES: Record<BusKind, string> = {
     rmt_tx: "rmtTx",
     rmt_led: "rmtLed",
 };
+
+const DEVICE_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+
+/**
+ * The device slug of a `defineDevice` name: the name itself when it already is one (so existing projects keep their
+ * ProductID and output paths), else its ASCII letters and digits joined by "-", at most 32 characters. A name without
+ * any ASCII letter or digit (e.g. "Розетка") becomes `device-<FNV-1a of its UTF-16 code units>`.
+ */
+export function deviceSlug(name: string): string {
+    if (DEVICE_SLUG.test(name)) return name;
+    const slug = name
+        .normalize("NFKD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+/, "")
+        .slice(0, 32)
+        .replace(/-+$/, "");
+    if (slug) return slug;
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < name.length; i++) hash = Math.imul(hash ^ name.charCodeAt(i), 0x01000193);
+    return `device-${(hash >>> 0).toString(16).padStart(8, "0")}`;
+}
 
 function describeClaim(claim: Claim) {
     return claim.site ? `${claim.owner} (at ${claim.site})` : claim.owner;

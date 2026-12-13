@@ -4,6 +4,7 @@
  * archive's SHA-256 from `/sdks/index.json`, so a re-packaged SDK invalidates the cache.
  */
 
+import type { SdkLimits, SdkVmLimits } from "../toolchain/limits.ts";
 import { gunzip, untar } from "../toolchain/tar.ts";
 
 export interface SdkIndexEntry {
@@ -259,12 +260,15 @@ export interface LoadedSdk {
 
 export interface SdkManifest {
     sdk: string;
-    chip: "esp32c6";
+    chip: "esp32c6" | "esp32h2";
     radio: string;
     idf_version: string;
     esp_matter_version: string;
     ota_slot_bytes: number;
     manifest_placeholder: string;
+    /** Absent in SDKs packaged before the firmware exported its capacities. */
+    vm?: SdkVmLimits;
+    limits?: SdkLimits;
     elf2image: { chip: string; args: string[] };
     flash: { files: Record<string, string>; settings: { flash_mode: string; flash_size: string; flash_freq: string } };
     cluster_wrappers: { slug: string; cluster_id: number; symbol: string }[];

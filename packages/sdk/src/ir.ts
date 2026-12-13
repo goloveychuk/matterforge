@@ -6,7 +6,7 @@ import type { ClusterSlug } from "./clusters.ts";
 
 export const IR_SCHEMA_VERSION = 1;
 
-export type BoardId = "esp32c6-devkit" | "esp32c3-devkit";
+export type BoardId = "esp32c6-devkit" | "esp32c3-devkit" | "esp32h2-devkit";
 export type Radio = "wifi" | "thread";
 
 /** Bus kinds and their Section 1 `kind` byte (DESIGN.md §2.2, `mf_bus_kind_t`). */
@@ -166,7 +166,10 @@ export interface LambdaIR {
 
 export interface DeviceBuildIR {
     schemaVersion: typeof IR_SCHEMA_VERSION;
+    /** Device slug derived from `displayName`: output paths, ProductID, OTA version strings. */
     name: string;
+    /** The `defineDevice` name, written to fctry `mf/product_name` (Matter BasicInformation ProductName). */
+    displayName: string;
     board: BoardId;
     radio: Radio;
     /** `logic.lbc` flags bit 0 (bridge_enabled). */

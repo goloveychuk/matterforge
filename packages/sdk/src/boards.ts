@@ -7,7 +7,7 @@ import type { BoardId, Radio } from "./ir.ts";
 
 export interface Board<Gpio extends number = number> {
     readonly id: BoardId;
-    readonly chip: "esp32c6" | "esp32c3";
+    readonly chip: "esp32c6" | "esp32c3" | "esp32h2";
     readonly title: string;
     readonly flashSizeMb: number;
     readonly radios: readonly Radio[];
@@ -77,7 +77,34 @@ const esp32c3_devkit = {
     limits: { i2c: 1, uart: 1, rmtTx: 2, ledc: 6 },
 } as const satisfies Board;
 
-export const boards = { esp32c6_devkit, esp32c3_devkit } as const;
+/** Espressif ESP32-H2-DevKitM-1 (ESP32-H2-MINI-1-N4, 4 MB flash). Thread and Bluetooth LE only: no Wi-Fi. */
+const esp32h2_devkit = {
+    id: "esp32h2-devkit",
+    chip: "esp32h2",
+    title: "ESP32-H2-DevKitM-1",
+    flashSizeMb: 4,
+    radios: ["thread"],
+    gpio: range(0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 22, 23, 24, 25, 26, 27),
+    reserved: {
+        6: "not bonded out (SiP flash)",
+        7: "not bonded out (SiP flash)",
+        13: "32.768 kHz crystal (XTAL_32K_P)",
+        14: "32.768 kHz crystal (XTAL_32K_N)",
+        15: "SPI flash (in package)",
+        16: "SPI flash (in package)",
+        17: "SPI flash (in package)",
+        18: "SPI flash (in package)",
+        19: "SPI flash (in package)",
+        20: "SPI flash (in package)",
+        21: "SPI flash (in package)",
+    },
+    strapping: { 2: "MTMS", 3: "MTDO", 8: "boot mode (on-board RGB LED)", 9: "BOOT button", 25: "JTAG source" },
+    shared: { 8: "on-board WS2812 RGB LED", 23: "UART0 RX (console)", 24: "UART0 TX (console)", 26: "USB D-", 27: "USB D+" },
+    adc: range(1, 2, 3, 4, 5),
+    limits: { i2c: 2, uart: 1, rmtTx: 2, ledc: 6 },
+} as const satisfies Board;
+
+export const boards = { esp32c6_devkit, esp32c3_devkit, esp32h2_devkit } as const;
 
 export type BoardKey = keyof typeof boards;
 

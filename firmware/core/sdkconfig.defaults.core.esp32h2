@@ -1,0 +1,59 @@
+# MatterForge Core: ESP32-H2 overrides. IDF applies every <defaults>.<target> sibling right after its fragment, so
+# this file follows sdkconfig.defaults.core on H2 only (the C6 SDKs never see it). The H2 app SRAM is 320 KB: static
+# .bss/.data/IRAM must fit sram_seg (258,000 B) and the heap is everything else (327,680 B - static), so every byte
+# moved out of static RAM here is one more byte of heap. Radio buffers are trimmed for MTD only, in
+# ../bench/levers/X_ot_mtd.defaults.esp32h2.
+
+# JS VM: grow-only exact-size heap block for the relocated bytecode instead of a 40 KB static buffer; 24 KB arena
+CONFIG_MF_VM_BC_HEAP=y
+CONFIG_MF_VM_ARENA_SIZE=24576
+
+# IRAM -> flash. BLE is only up while commissioning; FreeRTOS/ringbuf non-ISR functions; esp_flash driver from ROM
+CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY=y
+CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_SPI_FLASH_ROM_IMPL=y
+CONFIG_SPI_MASTER_ISR_IN_IRAM=n
+CONFIG_SPI_SLAVE_ISR_IN_IRAM=n
+# Driver ISRs that are not cache-safe anyway (*_ISR_CACHE_SAFE=n): IRAM only bought latency
+CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM=n
+CONFIG_I2C_MASTER_ISR_HANDLER_IN_IRAM=n
+CONFIG_RMT_ENCODER_FUNC_IN_IRAM=n
+CONFIG_RMT_TX_ISR_HANDLER_IN_IRAM=n
+CONFIG_RMT_RX_ISR_HANDLER_IN_IRAM=n
+CONFIG_LIBC_LOCKS_PLACE_IN_IRAM=n
+CONFIG_ESP_EVENT_POST_FROM_IRAM_ISR=n
+
+# Matter event log + queues (esp-matter H2 optimisation guide)
+CONFIG_EVENT_LOGGING_CRIT_BUFFER_SIZE=1024
+CONFIG_EVENT_LOGGING_INFO_BUFFER_SIZE=512
+CONFIG_EVENT_LOGGING_DEBUG_BUFFER_SIZE=256
+CONFIG_MAX_EVENT_QUEUE_SIZE=20
+CONFIG_ESP_SYSTEM_EVENT_QUEUE_SIZE=16
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=2048
+
+# CHIP pools (main/mf_chip_project_config.h); Matter-over-Thread never opens TCP endpoints
+CONFIG_CHIP_PROJECT_CONFIG="main/mf_chip_project_config.h"
+CONFIG_NUM_TCP_ENDPOINTS=1
+
+# Task stacks (heap): esp-matter H2 guide values
+CONFIG_CHIP_TASK_STACK_SIZE=6144
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=2048
+
+# NimBLE: one peripheral connection for CHIPoBLE commissioning, no SMP (PASE secures the session)
+CONFIG_BT_NIMBLE_MAX_CCCDS=2
+CONFIG_BT_NIMBLE_SECURITY_ENABLE=n
+CONFIG_BT_NIMBLE_WHITELIST_SIZE=1
+CONFIG_BT_NIMBLE_GATT_MAX_PROCS=1
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=10
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_SIZE=100
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=4
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_SIZE=320
+CONFIG_BT_NIMBLE_ACL_BUF_COUNT=5
+CONFIG_BT_NIMBLE_HCI_EVT_HI_BUF_COUNT=5
+CONFIG_BT_NIMBLE_HCI_EVT_LO_BUF_COUNT=3
+
+# Product limit: 8 dynamic endpoints = root EP0 + aggregator EP1 + 6 device endpoints (MF_MAX_ENDPOINTS and
+# sdk-manifest.json limits.max_device_endpoints follow)
+CONFIG_ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT=8
+CONFIG_ESP_MATTER_MAX_DEVICE_TYPE_COUNT=8

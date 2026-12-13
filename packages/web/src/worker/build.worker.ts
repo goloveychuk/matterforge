@@ -15,6 +15,7 @@ import { elfSizeReport, parseElf32 } from "../toolchain/elf.ts";
 import { elf2image, elf2imageOptionsFromArgs } from "../toolchain/elf2image.ts";
 import { compileWasm, type EmscriptenFactory } from "../toolchain/emscripten.ts";
 import { linkedWrappers, WasmLinker, type LdModule } from "../toolchain/ld.ts";
+import { sdkLimitErrors } from "../toolchain/limits.ts";
 import { emitDeviceManifest, manifestClusters } from "../toolchain/manifest.ts";
 import { MqjsCompiler, type MqjsModule } from "../toolchain/mqjs.ts";
 import { MfWasm } from "../wasm/mf-wasm.ts";
@@ -160,7 +161,7 @@ async function build(req: BuildRequest) {
         skip("logic", bytecode ? needMf("build_logic_bundle") : "no bytecode");
     }
 
-    // 4. fctry.bin (Ed25519 verify key + product id)
+    // 4. fctry.bin (Ed25519 verify key + product id + product name)
     let productId = req.productId;
     if (productId === undefined && mf?.has("productIdForName")) {
         productId = mf.productIdForName(ir.name);
@@ -170,9 +171,9 @@ async function build(req: BuildRequest) {
         const pid = productId;
         const fctry = await step(
             "fctry",
-            () => mf.generateFctry(req.publicKey, pid, req.passcode, req.discriminator),
+            () => mf.generateFctry(req.publicKey, pid, req.passcode, req.discriminator, ir.displayName),
             v =>
-                `${v.length} B NVS, product 0x${pid.toString(16)}` +
+                `${v.length} B NVS, product 0x${pid.toString(16)} "${ir.displayName}"` +
                 (req.passcode !== undefined ? `, pin ${req.passcode} disc ${req.discriminator ?? 3840}` : ""),
         );
         files["fctry.bin"] = { data: fctry, offset: FLASH.fctry };
@@ -193,6 +194,10 @@ async function build(req: BuildRequest) {
     report.otaSlotBytes = sdk.manifest.ota_slot_bytes ?? FLASH.otaSlotBytes;
     if (sdk.manifest.radio !== ir.radio && !(ir.radio === "thread" && sdk.manifest.radio.startsWith("thread"))) {
         throw new StepFailed(`device.ts declares radio "${ir.radio}" but the ${req.target} SDK is ${sdk.manifest.radio}`);
+    }
+    const overLimit = sdkLimitErrors(sdk.manifest, { bytecodeBytes: bytecode?.length, endpointCount: ir.endpoints.length });
+    if (overLimit.length) {
+        throw new StepFailed(overLimit.join("\n"));
     }
 
     // 6. device_manifest.o

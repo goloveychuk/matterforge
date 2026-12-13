@@ -25,6 +25,11 @@ CONFIG_ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT=16
 # mf/discrim) with fallback to standard test credentials (20202021 / 3840).
 CONFIG_CUSTOM_COMMISSIONABLE_DATA_PROVIDER=y
 
+# Custom device instance info provider (main/mf_matter_ota.cpp): BasicInformation VendorName "MatterForge" and
+# ProductName from fctry mf/product_name instead of the SDK's TEST_VENDOR / TEST_PRODUCT. VendorID/ProductID stay the
+# test values the example DAC / Certification Declaration cover.
+CONFIG_CUSTOM_DEVICE_INSTANCE_INFO_PROVIDER=y
+
 # Unified OTA (mf_ota): Matter BasicInformation SoftwareVersion is the signed monotonic ota_seq kept in NVS
 # (mf_ota/sw_ver, default 1); the compile-time number below only seeds builds that never received an update.
 CONFIG_DEVICE_SOFTWARE_VERSION_NUMBER=1

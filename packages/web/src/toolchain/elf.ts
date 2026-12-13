@@ -158,7 +158,7 @@ export interface ElfSizeReport {
     ramBss: number;
 }
 
-/** ESP32-C6 address map: 0x42000000.. IROM/DROM (flash cache), 0x40800000.. HP SRAM. */
+/** ESP32-C6 / ESP32-H2 address map (identical): 0x42000000.. IROM/DROM (flash cache), 0x40800000.. HP SRAM. */
 export function elfSizeReport(elf: Elf32): ElfSizeReport {
     const report: ElfSizeReport = { flashCode: 0, flashData: 0, ramData: 0, ramBss: 0 };
     for (const s of elf.sections) {

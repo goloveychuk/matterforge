@@ -9,7 +9,7 @@
 import { parseElf32 } from "./elf.ts";
 
 export interface Elf2ImageOptions {
-    chip: "esp32c6" | "esp32c3";
+    chip: "esp32c6" | "esp32h2" | "esp32c3";
     flashMode: "qio" | "qout" | "dio" | "dout";
     flashFreq: string;
     flashSize: string;
@@ -65,6 +65,27 @@ const CHIPS: Record<Elf2ImageOptions["chip"], ChipDef> = {
         ],
         // "80m" encodes as 0 on the C6 (ROM MSPI divider workaround)
         flashFreq: { "80m": 0x0, "40m": 0x0, "20m": 0x2 },
+    },
+    // ESP32H2ROM inherits the whole ESP32C6ROM memory map; only the chip id and the SPI flash frequency encoding differ
+    esp32h2: {
+        imageChipId: 16,
+        irom: [0x42000000, 0x42800000],
+        drom: [0x42800000, 0x43000000],
+        memoryMap: [
+            [0x00000000, 0x00010000, "PADDING"],
+            [0x42000000, 0x43000000, "DROM"],
+            [0x40800000, 0x40880000, "DRAM"],
+            [0x40800000, 0x40880000, "BYTE_ACCESSIBLE"],
+            [0x4004ac00, 0x40050000, "DROM_MASK"],
+            [0x40000000, 0x4004ac00, "IROM_MASK"],
+            [0x42000000, 0x43000000, "IROM"],
+            [0x40800000, 0x40880000, "IRAM"],
+            [0x50000000, 0x50004000, "RTC_IRAM"],
+            [0x50000000, 0x50004000, "RTC_DRAM"],
+            [0x600fe000, 0x60100000, "MEM_INTERNAL2"],
+        ],
+        // IDF encodes the default 64 MHz as "48m" (header nibble 0xF)
+        flashFreq: { "48m": 0xf, "24m": 0x0, "16m": 0x1, "12m": 0x2 },
     },
     esp32c3: {
         imageChipId: 5,
@@ -179,7 +200,7 @@ export async function elf2image(elfBytes: Uint8Array, options: Elf2ImageOptions)
     // MMU page size: from the app description (IDF >= 5.4), else inferred from its address
     let iromAlign = 65536;
     const appdesc = sections.find(s => s.name.includes(".flash.appdesc"));
-    if (appdesc && isFlash(appdesc.addr) && options.chip === "esp32c6") {
+    if (appdesc && isFlash(appdesc.addr) && (options.chip === "esp32c6" || options.chip === "esp32h2")) {
         const view = new DataView(appdesc.data.buffer, appdesc.data.byteOffset, appdesc.data.byteLength);
         if (appdesc.data.length >= 256 && view.getUint32(0, true) === APP_DESC_MAGIC) {
             const log2 = appdesc.data[180];

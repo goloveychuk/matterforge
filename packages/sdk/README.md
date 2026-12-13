@@ -8,7 +8,7 @@ Only lambdas and `.device.ts` driver modules reach the ESP32.
 import { boards, defineDevice } from "@matterforge/sdk";
 import { bme280 } from "@matterforge/driver-bme280";
 
-export default defineDevice({ name: "living-room", board: boards.esp32c6_devkit, radio: "wifi" }, dev => {
+export default defineDevice({ name: "Living Room", board: boards.esp32c6_devkit, radio: "wifi" }, dev => {
     const climate = dev.use(bme280({ bus: dev.i2c({ sda: 6, scl: 7 }), id: "climate" }));
     const lamp = dev.matter.extendedColorLight({ id: "lamp", output: dev.rmtLed({ pin: 21, ledCount: 60 }) });
     climate.temperature.onChange({ lamp, limitC: 28 }, (ctx, env, celsius) => {
@@ -30,6 +30,16 @@ export default defineDevice({ name: "living-room", board: boards.esp32c6_devkit,
 | `dev.matter.*` | `onOffLight`, `dimmableLight`, `extendedColorLight`, `temperatureSensor`, `humiditySensor`, `occupancySensor`, `windowCovering`, `fan`, `thermostat`, `doorLock`, `electricalPowerSensor`, `genericSwitch`, plus the low-level `endpoint`. |
 | `dev.addDeviceModule(specifier, config)` | Bundles a `.device.ts` module into `logic.lbc`; `__mf_init()` calls its default export with `config`. |
 | `dev.every(ms, env, fn)`, `handle.onChange(env, fn)`, `gpioIn.onClick(env, fn)`, `uart.onFrame(env, fn)`, `thermostat.onAttributeChange(attr, env, fn)` | Device lambdas. |
+
+## Boards
+
+| `boards.*` | Chip | Flash | Radios | Notes |
+| --- | --- | --- | --- | --- |
+| `esp32c6_devkit` | ESP32-C6 | 8 MB | `wifi`, `thread` | ESP32-C6-DevKitC-1 |
+| `esp32c3_devkit` | ESP32-C3 | 4 MB | `wifi` | ESP32-C3-DevKitM-1 (no prebuilt SDK yet) |
+| `esp32h2_devkit` | ESP32-H2 | 4 MB | `thread` | ESP32-H2-DevKitM-1: no Wi-Fi, so `radio` defaults to the board's first radio (`thread`) and `radio: "wifi"` is rejected. The firmware has fewer device endpoints and a smaller JS VM than on the C6: `matterforge build` and the web IDE check the SDK's `limits` / `vm` in `sdk-manifest.json`. |
+
+`radio` defaults to the board's first radio (`wifi` on the C6 and C3 boards).
 
 ## Lambdas (M2, no AST walking)
 

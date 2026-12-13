@@ -27,7 +27,7 @@ import {
     formatManualCode,
     renderQrSvg,
 } from "./util/matter-qr.ts";
-import { FLASH, TARGETS, targetById, type TargetId } from "./targets.ts";
+import { chipLabel, FLASH, TARGETS, targetById, type TargetId } from "./targets.ts";
 import { TEMPLATES } from "./templates/index.ts";
 import { renderReport, renderSteps, type StepState } from "./ui/build-panel.ts";
 import { SerialConsole } from "./ui/console.ts";
@@ -64,6 +64,9 @@ const state = {
     report: undefined as BuildReport | undefined,
     artifacts: undefined as BuildArtifacts | undefined,
     builtFor: undefined as string | undefined,
+    /** Target of the in-flight build / of the artifacts in `artifacts` (the flash chip check uses it). */
+    buildTarget: undefined as TargetId | undefined,
+    builtTarget: undefined as TargetId | undefined,
     error: undefined as string | undefined,
     flash: { busy: false, progress: 0, status: "" },
     productId: store.get("productId") ?? "",
@@ -164,6 +167,7 @@ worker.onmessage = (ev: MessageEvent<WorkerMessage>) => {
         state.artifacts = msg.artifacts;
         if (msg.ok) {
             state.builtFor = state.ir?.name;
+            state.builtTarget = state.buildTarget;
             const r = msg.report!;
             sconsole.note(
                 `build ok: firmware.bin ${r.firmwareBytes !== undefined ? formatBytes(r.firmwareBytes) : "—"}` +
@@ -210,6 +214,7 @@ async function startBuild() {
     state.log = [];
     state.steps = new Map();
     state.buildId++;
+    state.buildTarget = state.target;
     renderBuildTab();
     renderHeader();
     try {
@@ -375,7 +380,7 @@ async function flash(kind: "full" | "logic" | "reset") {
                         renderFlashProgress();
                     },
                 },
-                { usbSerialJtag: link.isUsbSerialJtag },
+                { usbSerialJtag: link.isUsbSerialJtag, chip: targetById(state.builtTarget ?? state.target).chip },
             ),
         );
         state.flash = { busy: false, progress: 1, status: `flashed ${formatBytes(result.bytes)} to ${result.chip} in ${(result.ms / 1000).toFixed(1)} s` };
@@ -439,7 +444,7 @@ function renderBuildTab() {
             h(
                 "div",
                 { class: "build-head" },
-                h("div", null, h("h2", null, state.ir ? `${state.ir.name} → ${state.target}` : "Build"), h("div", { class: "dim small" }, "Everything runs in this tab: no server, no toolchain install.")),
+                h("div", null, h("h2", null, state.ir ? `${state.ir.displayName} → ${state.target}` : "Build"), h("div", { class: "dim small" }, "Everything runs in this tab: no server, no toolchain install.")),
                 h("button", { class: "btn primary", disabled: state.building || !state.ir, onclick: () => void startBuild() }, state.building ? "Building…" : "Build"),
             ),
             state.error ? h("pre", { class: "diag errors" }, state.error) : null,
@@ -576,7 +581,7 @@ function renderFlashTab() {
                 "div",
                 { class: "row" },
                 h("button", { class: "btn", disabled: !support.webSerial || busy, onclick: () => void link.choose().catch(err => sconsole.note(errorMessage(err), "error")) }, link.port ? "Change device" : "Select device"),
-                h("span", { class: "dim small" }, link.port ? link.info : "ESP32-C6 USB-Serial/JTAG or USB-UART"),
+                h("span", { class: "dim small" }, link.port ? link.info : `${chipLabel(targetById(state.target).chip)} USB-Serial/JTAG or USB-UART`),
             ),
             h(
                 "div",

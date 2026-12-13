@@ -8,16 +8,23 @@
 #   esp32c6-wifi        Wi-Fi station          (bench wifi + tuned + wifi_tuned levers; HTTP POST /api/ota + Matter OTA)
 #   esp32c6-thread      Thread FTD             (bench tuned + thread_tuned levers; Matter OTA only)
 #   esp32c6-thread-mtd  Thread MTD (end device) (thread + levers/X_ot_mtd; Matter OTA only)
+#   esp32h2-thread      Thread FTD on ESP32-H2  (same chain + the H2 RAM levers below)
+#   esp32h2-thread-mtd  Thread MTD on ESP32-H2  (same chain + the H2 RAM levers + smaller radio buffers)
 #   <sdk>-debug         same SDK + sdkconfig.defaults.debug (CHIP progress / IDF info / OpenThread note logs)
 #
 # The sdkconfig is regenerated on every run from:
 #   firmware/core/sdkconfig.defaults -> proven bench fragments -> firmware/core/sdkconfig.defaults.core
 #   (-> firmware/core/sdkconfig.defaults.thread for the Thread SKUs: CONFIG_MF_LOGIC_HTTP_ENABLE=n)
+# Per-target overrides live in `<fragment>.<mcu>` siblings, which IDF applies right after <fragment> for that target
+# only: firmware/core/sdkconfig.defaults.core.esp32h2 (VM, IRAM, CHIP pool and endpoint levers for the 320 KB H2)
+# and firmware/bench/levers/X_ot_mtd.defaults.esp32h2 (H2 MTD radio buffers).
+# Component versions are locked per target: firmware/core/dependencies.lock.<mcu>.
 #
 # Env:
 #   JOBS=<n>          ninja parallelism (default: all container CPUs)
 #   CLEAN=1           wipe /build/core-<sdk> first (clean build, still served by ccache; volumes are kept)
 #   CCACHE_RECACHE=1  compile everything for real and refresh the cache
+#   IDF_IMAGE=<ref>   ESP-IDF image (default espressif/idf:v5.5.3; CI pins it by @sha256 digest)
 #
 # Reuses the persistent named volumes of scripts/idf-build.sh; this script never deletes the image or volumes:
 #   matterforge-ccache    -> /ccache    (CCACHE_DIR)
@@ -30,7 +37,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE=firmware/core
-IMAGE=espressif/idf:v5.5.3
+IMAGE="${IDF_IMAGE:-espressif/idf:v5.5.3}"
 MC_SUBPATH=core_managed_components
 
 if [[ -n "${MF_CACHE_DIR:-}" ]]; then
@@ -79,7 +86,8 @@ ensure_volumes() {
 }
 
 # Prints the ';'-separated SDKCONFIG_DEFAULTS chain (paths relative to firmware/core) for an SDK name
-# <mcu>-<radio>[-debug] (the chain is per radio; the Core config itself is ESP32-C6 specific)
+# <mcu>-<radio>[-debug]. The chain is per radio; per-target overrides are `*.<mcu>` siblings of these fragments,
+# which IDF appends by itself (e.g. sdkconfig.defaults.core.esp32h2)
 defaults_for() {
     local bench=../bench sdk="$1" radio chain
     "$ROOT/scripts/sdk-matrix.sh" --check "$sdk" || return 1

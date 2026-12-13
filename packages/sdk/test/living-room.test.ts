@@ -8,7 +8,7 @@ import type { DeviceBuildIR } from "../src/ir.ts";
 const { ir, warnings } = await loadDevice(new URL("../../../examples/living-room/device.ts", import.meta.url).pathname);
 
 /** Key order of each object in the DESIGN.md §2.4 example. */
-const TOP_KEYS = ["schemaVersion", "name", "board", "radio", "bridge", "buses", "endpoints", "deviceModules", "lambdas"];
+const TOP_KEYS = ["schemaVersion", "name", "displayName", "board", "radio", "bridge", "buses", "endpoints", "deviceModules", "lambdas"];
 const ENDPOINT_KEYS = ["localId", "slug", "name", "deviceTypeId", "deviceTypeName", "clusters", "clusterIds", "features"];
 const MODULE_KEYS = ["id", "specifier", "resolvedPath", "config"];
 const LAMBDA_KEYS = ["handlerId", "sourceId", "sourceKind", "param", "env", "source"];
@@ -33,6 +33,7 @@ describe("examples/living-room/device.ts", () => {
         assert.deepEqual(Object.keys(ir), TOP_KEYS);
         assert.equal(ir.schemaVersion, 1);
         assert.equal(ir.name, "living-room");
+        assert.equal(ir.displayName, "Living Room");
         assert.equal(ir.board, "esp32c6-devkit");
         assert.equal(ir.radio, "wifi");
         assert.equal(ir.bridge, true);

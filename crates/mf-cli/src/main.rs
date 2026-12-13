@@ -485,15 +485,16 @@ fn write_matter_ota(path: &Path, payload: &[u8], logic: &LogicArtifacts, kind: &
     Ok(())
 }
 
-/// `fctry.bin` (NVS v2): the logic verify key + the project's Matter ProductID.
+/// `fctry.bin` (NVS v2): the logic verify key + the project's Matter ProductID and ProductName.
 fn write_fctry(logic: &LogicArtifacts) -> Result<PathBuf> {
     let pubkey = logic.key.verifying_key().to_bytes();
     let pid = logic.product_id();
-    let bytes = mf_bundle::generate_fctry_nvs(&pubkey, pid)?;
+    let product_name = logic.out.ir().product_name();
+    let bytes = mf_bundle::generate_fctry_nvs(&pubkey, pid, Some(product_name))?;
     let path = logic.out.out_dir.join("fctry.bin");
     std::fs::write(&path, &bytes).with_context(|| path.display().to_string())?;
     println!(
-        "fctry       {} ({} bytes NVS v2 @ 0x18000: mf/logic_pubkey, mf/product_id {pid:#06x})",
+        "fctry       {} ({} bytes NVS v2 @ 0x18000: mf/logic_pubkey, mf/product_id {pid:#06x}, mf/product_name {product_name:?})",
         path.display(),
         bytes.len()
     );
@@ -511,6 +512,28 @@ fn write_manifest_obj(out: &CheckOutput) -> Result<PathBuf> {
         cluster_names(&out.cluster_ids).join(", ")
     );
     Ok(obj)
+}
+
+/// Reject a build that exceeds the capacities of `sdk`'s firmware (bytecode size, device endpoints) before anything is
+/// linked or flashed.
+fn check_sdk_limits(out: &CheckOutput, sdk: &mf_linker::SdkManifest) -> Result<()> {
+    sdk.check_limits(out.bytecode.bytes.len(), out.ir().endpoints.len())?;
+    Ok(())
+}
+
+/// [`check_sdk_limits`] against whichever SDK resolves (`--sdk`, `$MATTERFORGE_SDK`, the cache), for the paths that
+/// do not link firmware (`flash --logic-only`, a logic-only `push`). No SDK found: nothing to check against.
+fn check_resolved_sdk_limits(out: &CheckOutput, explicit: Option<&Path>) -> Result<()> {
+    let chip = chip_for_board(&out.ir().board)?;
+    let radio = if out.ir().radio.is_empty() {
+        "wifi"
+    } else {
+        &out.ir().radio
+    };
+    let Some(dir) = mf_linker::resolve_sdk_dir(explicit, &chip, radio) else {
+        return Ok(());
+    };
+    check_sdk_limits(out, &mf_linker::SdkManifest::load(&dir)?)
 }
 
 /// Link `firmware.elf` against an SDK and produce `firmware.bin` + signed `firmware.mffw`,
@@ -548,6 +571,7 @@ fn link_and_package(
             out.ir().board
         );
     }
+    check_sdk_limits(out, &manifest)?;
     let elf = out.out_dir.join("firmware.elf");
     let report = mf_linker::link_firmware(&sdk_dir, obj, &elf)?;
     println!(
@@ -694,6 +718,7 @@ fn push(
             ),
         }
     } else {
+        check_resolved_sdk_limits(&logic.out, args.sdk.as_deref())?;
         (logic.bytes.clone(), "MTLG")
     };
 
@@ -823,6 +848,7 @@ fn flash(target: &Target, sign: &SignArgs, args: FlashArgs, source: SdkSource) -
     };
     if args.logic_only {
         let LogicArtifacts { out, lbc, .. } = build_logic(target, sign, source)?;
+        check_resolved_sdk_limits(&out, args.sdk.as_deref())?;
         let chip = chip_for_board(&out.ir().board)?;
         let mut manifest: mf_linker::SdkManifest =
             serde_json::from_str("{}").expect("SdkManifest defaults");

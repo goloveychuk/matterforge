@@ -1,0 +1,41 @@
+menu "MatterForge JS VM"
+
+    config MF_VM_ARENA_SIZE
+        int "JS heap arena (bytes)"
+        range 8192 65536
+        default 32768
+        help
+            Static arena handed to JS_NewContext: every JS object, closure, string and the JS stack of the running
+            bundle live here (the relocated bytecode does not). Exported to sdk-manifest.json as vm.arena_bytes.
+
+    choice MF_VM_BC_STORAGE
+        prompt "Relocated bytecode storage"
+        default MF_VM_BC_STATIC
+        help
+            mf_vm_load_bytecode() copies the bundle's bytecode section out of the XIP-mapped logic slot and
+            relocates it in place, and the copy must live as long as the JS context.
+
+        config MF_VM_BC_STATIC
+            bool "Static buffer of MF_VM_BC_MAX_SIZE bytes"
+            help
+                Deterministic: the bytecode buffer is reserved in .bss whether a bundle uses it or not.
+
+        config MF_VM_BC_HEAP
+            bool "Exact-size heap block, allocated at the first load and only grown afterwards"
+            help
+                Only the largest bytecode length loaded so far is held. The block is kept across unloads and is
+                reallocated only when a bigger bundle arrives, so reloads and rollbacks to an equal or smaller
+                bundle never touch the allocator. A load can fail with ESP_ERR_NO_MEM when the heap has no
+                contiguous block of that size; that is reported as a resource error, never as a bad bundle.
+    endchoice
+
+    config MF_VM_BC_MAX_SIZE
+        int "Largest accepted bytecode section (bytes)"
+        range 4096 65536
+        default 40960
+        help
+            Bundles with a larger bytecode section are rejected at upload and at load (and by the CLI / web IDE,
+            which read this value from sdk-manifest.json vm.bytecode_max_bytes). With MF_VM_BC_STATIC this is
+            also the size of the static buffer.
+
+endmenu

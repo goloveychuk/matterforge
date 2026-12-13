@@ -2,26 +2,32 @@
 # Packages a link-only SDK (dist/sdks/<sdk>/, made by scripts/package-sdk.sh) for the browser flasher.
 #
 #   scripts/package-web-sdk.sh <sdk>      <mcu>-<radio>[-debug], e.g. esp32c6-wifi | esp32c6-thread-mtd-debug
+#   scripts/package-web-sdk.sh --index   only rewrites index.json from the <sdk>.json + <sdk>.tar.gz already there
+#                                        (CI: after merging the per-SDK jobs' archives)
 #
 # Writes into packages/web/public/sdks/ (everything there except its .gitignore is build output, never committed):
 #   <sdk>.tar.gz   deterministic gzip'd tar of dist/sdks/<sdk>/ under a top-level "<sdk>/" directory
-#                  (sorted entries, uid/gid 0, mtime 0). bin/ (the Linux riscv32-esp-elf-ld) is left out: the browser
+#                  (sorted entries, uid/gid 0, mtime 0; pigz -n -9 when installed, else Python gzip -9). bin/ (the Linux riscv32-esp-elf-ld) is left out: the browser
 #                  links with ld.wasm. INCLUDE_LD=1 keeps it.
 #   <sdk>.json     per-SKU metadata (from sdk-manifest.json + verify.json + the archive itself)
 #   index.json     every SKU currently present: sizes, sha256, stdlib_fingerprint, link.rsp arguments, elf2image
-#                  arguments, bootloader / partition-table / otadata / firmware offsets, partitions, OTA capabilities
+#                  arguments, bootloader / partition-table / otadata / firmware offsets, partitions, OTA capabilities,
+#                  VM capacities ("vm") and the device endpoint limit ("limits")
 #
 # Needs only python3 on the host (no Docker).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-sdk="${1:?usage: package-web-sdk.sh <mcu>-<radio>[-debug]}"
-src="$ROOT/dist/sdks/$sdk"
+sdk="${1:?usage: package-web-sdk.sh <mcu>-<radio>[-debug] | --index}"
 out="$ROOT/packages/web/public/sdks"
-
-[[ -f "$src/sdk-manifest.json" && -f "$src/link.rsp" ]] ||
-    { echo "no packaged SDK in dist/sdks/$sdk: run scripts/package-sdk.sh $sdk first" >&2; exit 1; }
-[[ -f "$src/verify.json" ]] || { echo "dist/sdks/$sdk has no verify.json (standalone relink not verified)" >&2; exit 1; }
+if [[ "$sdk" == --index ]]; then
+    sdk="" src=""
+else
+    src="$ROOT/dist/sdks/$sdk"
+    [[ -f "$src/sdk-manifest.json" && -f "$src/link.rsp" ]] ||
+        { echo "no packaged SDK in dist/sdks/$sdk: run scripts/package-sdk.sh $sdk first" >&2; exit 1; }
+    [[ -f "$src/verify.json" ]] || { echo "dist/sdks/$sdk has no verify.json (standalone relink not verified)" >&2; exit 1; }
+fi
 
 mkdir -p "$out"
 # Large generated archives must never be committed
@@ -35,9 +41,30 @@ import hashlib
 import io
 import json
 import os
+import shutil
+import subprocess
 import tarfile
 
 SDK, SRC, OUT = os.environ["SDK"], os.environ["SRC"], os.environ["OUT"]
+
+
+def write_index():
+    skus = []
+    for name in sorted(os.listdir(OUT)):
+        if name.endswith(".json") and name != "index.json":
+            e = json.load(open(os.path.join(OUT, name)))
+            if os.path.isfile(os.path.join(OUT, e["archive"])):
+                skus.append(e)
+    with open(os.path.join(OUT, "index.json"), "w") as f:
+        json.dump({"schema": 1, "sdks": skus}, f, indent=2)
+        f.write("\n")
+    return skus
+
+
+if not SDK:
+    print(f"index.json lists {[e['sdk'] for e in write_index()]}")
+    raise SystemExit
+
 include_ld = bool(os.environ.get("INCLUDE_LD"))
 manifest = json.load(open(os.path.join(SRC, "sdk-manifest.json")))
 verify = json.load(open(os.path.join(SRC, "verify.json")))
@@ -68,9 +95,14 @@ with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
         with open(path, "rb") as f:
             tar.addfile(info, f)
 tgz_path = os.path.join(OUT, f"{SDK}.tar.gz")
+pigz = shutil.which("pigz")
 with open(tgz_path, "wb") as f:
-    with gzip.GzipFile(filename="", mode="wb", fileobj=f, compresslevel=9, mtime=0) as gz:
-        gz.write(raw.getvalue())
+    if pigz:
+        # same format, all cores; -n: no name/mtime in the header
+        subprocess.run([pigz, "-n", "-9", "-c"], input=raw.getvalue(), stdout=f, check=True)
+    else:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=f, compresslevel=9, mtime=0) as gz:
+            gz.write(raw.getvalue())
 tgz = open(tgz_path, "rb").read()
 
 # ---- per-SKU metadata
@@ -122,6 +154,9 @@ entry = {
         "partitions": partitions,
     },
     "ota": manifest.get("ota"),
+    # VM capacities + endpoint limit of this firmware build (absent in manifests older than the ESP32-H2 SDKs)
+    "vm": manifest.get("vm"),
+    "limits": manifest.get("limits"),
     "cluster_wrappers": manifest["cluster_wrappers"],
 }
 with open(os.path.join(OUT, f"{SDK}.json"), "w") as f:
@@ -129,15 +164,7 @@ with open(os.path.join(OUT, f"{SDK}.json"), "w") as f:
     f.write("\n")
 
 # ---- index of every SKU present
-skus = []
-for name in sorted(os.listdir(OUT)):
-    if name.endswith(".json") and name != "index.json":
-        e = json.load(open(os.path.join(OUT, name)))
-        if os.path.isfile(os.path.join(OUT, e["archive"])):
-            skus.append(e)
-with open(os.path.join(OUT, "index.json"), "w") as f:
-    json.dump({"schema": 1, "sdks": skus}, f, indent=2)
-    f.write("\n")
+skus = write_index()
 print(f"{SDK}.tar.gz: {len(tgz)} B ({len(tgz) / 1048576:.1f} MiB, {len(files)} files, {unpacked / 1048576:.1f} MiB "
       f"unpacked) sha256 {entry['tar_gz_sha256'][:16]}...; index.json lists {[e['sdk'] for e in skus]}")
 __WEB_PY__

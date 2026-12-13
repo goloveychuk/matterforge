@@ -1,6 +1,8 @@
 /* VM lifecycle: static arena, bytecode relocation/loading, watchdog-guarded dispatch, timers. */
+#include <stdio.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -16,7 +18,14 @@ static const char *TAG = "mf_vm";
 extern const JSSTDLibraryDef js_stdlib;
 
 static uint8_t JS_ARENA[MF_VM_ARENA_SIZE] __attribute__((aligned(8)));
-static uint8_t JS_BC_BUF[MF_VM_BC_BUF_SIZE] __attribute__((aligned(8)));
+#if CONFIG_MF_VM_BC_STATIC
+static uint8_t JS_BC_BUF[MF_VM_BC_MAX_SIZE] __attribute__((aligned(8)));
+#else
+/* Relocated bytecode copy: kept across mf_vm_unload() and only reallocated when a bigger bundle arrives, so reloads
+ * and rollbacks to an equal or smaller bundle never touch the allocator (and cannot fail on fragmentation) */
+static uint8_t *s_bc;
+static size_t s_bc_cap;
+#endif
 
 mf_vm_timer_t g_mf_timers[MF_VM_MAX_TIMERS];
 const mf_vm_host_ops_t *g_mf_host_ops;
@@ -115,6 +124,20 @@ static void set_error(const char *msg)
     ESP_LOGE(TAG, "%s", msg);
 }
 
+/* Buffer of at least `len` bytes for the relocated bytecode; only called while no JS context is alive. */
+static uint8_t *bc_reserve(size_t len)
+{
+#if CONFIG_MF_VM_BC_STATIC
+    return JS_BC_BUF;
+#else
+    if (len <= s_bc_cap) return s_bc;
+    heap_caps_free(s_bc);
+    s_bc = heap_caps_aligned_alloc(8, len, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    s_bc_cap = s_bc ? len : 0;
+    return s_bc;
+#endif
+}
+
 void mf_vm_unload(void)
 {
     if (s_ctx) {
@@ -155,8 +178,10 @@ esp_err_t mf_vm_load_bytecode(const uint8_t *bc, size_t len)
         set_error("not mquickjs bytecode");
         return ESP_ERR_INVALID_ARG;
     }
-    if (len > sizeof(JS_BC_BUF)) {
-        set_error("bytecode larger than the 24 KB JS_BC_BUF");
+    if (len > MF_VM_BC_MAX_SIZE) {
+        snprintf(s_last_error, sizeof(s_last_error), "bytecode (%u B) larger than this firmware's %u B VM limit",
+                 (unsigned)len, (unsigned)MF_VM_BC_MAX_SIZE);
+        ESP_LOGE(TAG, "%s", s_last_error);
         return ESP_ERR_INVALID_SIZE;
     }
     const JSBytecodeHeader *hdr = (const JSBytecodeHeader *)bc;
@@ -164,7 +189,14 @@ esp_err_t mf_vm_load_bytecode(const uint8_t *bc, size_t len)
         set_error("bytecode version mismatch (expected 32-bit mquickjs bytecode)");
         return ESP_ERR_INVALID_VERSION;
     }
-    memcpy(JS_BC_BUF, bc, len);
+    uint8_t *buf = bc_reserve(len);
+    if (!buf) {
+        snprintf(s_last_error, sizeof(s_last_error), "no %u B contiguous heap block for the bytecode (largest %u B)",
+                 (unsigned)len, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        ESP_LOGE(TAG, "%s", s_last_error);
+        return ESP_ERR_NO_MEM;
+    }
+    memcpy(buf, bc, len);
 
     s_ctx = JS_NewContext(JS_ARENA, sizeof(JS_ARENA), &js_stdlib);
     if (!s_ctx) {
@@ -175,7 +207,7 @@ esp_err_t mf_vm_load_bytecode(const uint8_t *bc, size_t len)
     JS_SetInterruptHandler(s_ctx, interrupt_cb);
     JS_SetRandomSeed(s_ctx, ((uint64_t)esp_random() << 32) | esp_random());
 
-    if (JS_RelocateBytecode(s_ctx, JS_BC_BUF, len) != 0) {
+    if (JS_RelocateBytecode(s_ctx, buf, len) != 0) {
         set_error("JS_RelocateBytecode failed (stdlib/atom mismatch?)");
         mf_vm_unload();
         return ESP_ERR_INVALID_STATE;
@@ -183,7 +215,7 @@ esp_err_t mf_vm_load_bytecode(const uint8_t *bc, size_t len)
     s_handler = MF_VM_TIMER_HANDLER;
     s_hops = 0;
     arm(MF_VM_INIT_MS);
-    JSValue main_fn = JS_LoadBytecode(s_ctx, JS_BC_BUF);
+    JSValue main_fn = JS_LoadBytecode(s_ctx, buf);
     mf_vm_result_t r = JS_IsException(main_fn) ? take_exception("load") : MF_VM_OK;
     if (r == MF_VM_OK) {
         JSValue v = JS_Run(s_ctx, main_fn);

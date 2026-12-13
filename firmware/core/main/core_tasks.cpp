@@ -1,4 +1,7 @@
 /* hw_irq_dispatch_task (HAL -> EventBus) and ota_storage_task (firmware + logic health gate, kv write-back). */
+#include <stdio.h>
+
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
@@ -61,6 +64,23 @@ bool ota_rollback_on_logic_failure(int slot, const char *why)
     return true;
 }
 
+/* One line per boot at the health gate, so every hardware run reports the RAM margin it actually had. Warning level
+ * because the release SDKs log at WARN. Stack values are the minimum free bytes each task ever had. */
+static void log_heap_health(void)
+{
+    static const char *const k_tasks[] = {"vm_task", "matter_task", "hw_irq_dispatch", "ota_storage"};
+    char stacks[96];
+    size_t n = 0;
+    for (const char *name : k_tasks) {
+        TaskHandle_t t = xTaskGetHandle(name);
+        if (t && n < sizeof(stacks))
+            n += snprintf(stacks + n, sizeof(stacks) - n, " %s=%u", name, (unsigned)uxTaskGetStackHighWaterMark(t));
+    }
+    ESP_LOGW(TAG, "health: heap free=%u min=%u largest=%u; stack free:%s", (unsigned)esp_get_free_heap_size(),
+             (unsigned)esp_get_minimum_free_heap_size(),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), stacks);
+}
+
 static void ota_storage_task(void *)
 {
     const int64_t gate_us = (int64_t)CONFIG_MF_LOGIC_HEALTH_GATE_MS * 1000;
@@ -82,6 +102,7 @@ static void ota_storage_task(void *)
         /* Firmware image health gate (bootloader app rollback): a new image is only confirmed once its logic runs
          * healthily (or the device is blank); otherwise firmware and its bound logic roll back together */
         if (!firmware_decided && now >= gate_us) {
+            log_heap_health();
             const esp_partition_t *running;
             if (firmware_on_trial(&running)) {
                 if (logic_healthy || mf_logic_slots_blank()) {

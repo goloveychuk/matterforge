@@ -318,6 +318,30 @@ fn esp32c6_flash_frequency_header_byte_matches_esp_idf() {
 }
 
 #[test]
+fn esp32h2_image_header_matches_esp_idf() {
+    let Some(elf) = linked_elf("h2-header") else {
+        eprintln!("rust-lld not found; skipping");
+        return;
+    };
+    // Header byte 3 = (size << 4) | freq. IDF builds H2 images with `--flash_freq 48m` (its default 64 MHz maps to
+    // it), which esptool's ESP32H2ROM encodes as 0xF; 24m/16m/12m are 0x0/0x1/0x2.
+    for (freq, byte3) in [
+        (Some("48m"), 0x2F),
+        (Some("24m"), 0x20),
+        (Some("16m"), 0x21),
+        (Some("12m"), 0x22),
+    ] {
+        let bin = elf_to_esp_bin(&elf, "esp32h2", "4mb", Some("dio"), freq).unwrap();
+        assert_eq!(bin[0], 0xE9);
+        assert_eq!(bin[2], 2, "DIO");
+        assert_eq!(bin[3], byte3, "esp32h2 {freq:?}");
+        assert_eq!(u16::from_le_bytes([bin[12], bin[13]]), 0x0010, "chip id");
+    }
+    // No C6-style 80m aliasing on the H2: the chip has no 80 MHz flash clock
+    assert!(elf_to_esp_bin(&elf, "esp32h2", "4mb", None, Some("80m")).is_err());
+}
+
+#[test]
 fn pure_image_matches_sdk_elf_to_bin() {
     let Some(elf) = linked_elf("pure-vs-sdk") else {
         eprintln!("rust-lld not found; skipping");
@@ -337,5 +361,47 @@ fn pure_image_matches_sdk_elf_to_bin() {
     assert_eq!(
         std::fs::read(&bin).unwrap(),
         elf_to_esp_bin(&elf, "esp32c6", "4mb", Some("dio"), Some("80m")).unwrap()
+    );
+}
+
+#[test]
+fn sdk_manifest_limits_are_optional_and_enforced() {
+    let dir = scratch("limits-manifest");
+    let load = |json: &str| {
+        std::fs::write(dir.join(SDK_MANIFEST_FILE), json).unwrap();
+        SdkManifest::load(&dir).unwrap()
+    };
+
+    // Older manifests have neither key: nothing is limited.
+    let old = load(r#"{ "chip": "esp32c6", "radio": "wifi" }"#);
+    assert_eq!(old.vm, Default::default());
+    assert_eq!(old.limits, Default::default());
+    old.check_limits(usize::MAX, usize::MAX).unwrap();
+
+    // The snake_case keys package-sdk.sh writes (H2 values).
+    let h2 = load(
+        r#"{ "sdk": "esp32h2-thread-mtd", "chip": "esp32h2", "radio": "thread-mtd",
+             "vm": { "arena_bytes": 24576, "bytecode_max_bytes": 40960, "bytecode_storage": "heap" },
+             "limits": { "max_device_endpoints": 6 } }"#,
+    );
+    assert_eq!(h2.vm.arena_bytes, Some(24576));
+    assert_eq!(h2.vm.bytecode_max_bytes, Some(40960));
+    assert_eq!(h2.vm.bytecode_storage.as_deref(), Some("heap"));
+    assert_eq!(h2.limits.max_device_endpoints, Some(6));
+    h2.check_limits(40960, 6).unwrap();
+
+    let err = h2.check_limits(40961, 1).unwrap_err().to_string();
+    assert!(
+        err.contains("40961 bytes")
+            && err.contains("esp32h2-thread-mtd SDK")
+            && err.contains("40960 bytes"),
+        "{err}"
+    );
+    let err = h2.check_limits(100, 7).unwrap_err().to_string();
+    assert!(
+        err.contains("7 endpoints")
+            && err.contains("esp32h2-thread-mtd SDK")
+            && err.contains("at most 6"),
+        "{err}"
     );
 }
