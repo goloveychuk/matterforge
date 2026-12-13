@@ -243,6 +243,60 @@ async function startBuild() {
 const sconsole = new SerialConsole();
 $("#console").append(sconsole.element);
 
+/* Drag the console's top edge to resize it (height persisted; double-click restores the default). */
+function initConsoleResizer() {
+    const layout = document.querySelector<HTMLElement>(".layout")!;
+    const handle = $("#console-resizer");
+    const MIN = 80;
+    const maxHeight = () => Math.max(MIN, window.innerHeight - 48 - 120); // keep the editor usable
+    const apply = (px: number | null, persist = true) => {
+        if (px === null) {
+            layout.style.removeProperty("--console-h");
+            if (persist) store.del("consoleHeight");
+            return;
+        }
+        const clamped = Math.round(Math.min(Math.max(px, MIN), maxHeight()));
+        layout.style.setProperty("--console-h", `${clamped}px`);
+        if (persist) store.set("consoleHeight", String(clamped));
+    };
+    const current = () => handle.parentElement!.getBoundingClientRect().height;
+
+    const saved = Number(store.get("consoleHeight"));
+    if (saved > 0) apply(saved, false);
+
+    handle.addEventListener("pointerdown", e => {
+        e.preventDefault();
+        handle.setPointerCapture(e.pointerId);
+        const startY = e.clientY;
+        const startH = current();
+        handle.classList.add("dragging");
+        document.body.classList.add("resizing");
+        const move = (ev: PointerEvent) => apply(startH + (startY - ev.clientY), false);
+        const up = () => {
+            handle.removeEventListener("pointermove", move);
+            handle.classList.remove("dragging");
+            document.body.classList.remove("resizing");
+            apply(current());
+        };
+        handle.addEventListener("pointermove", move);
+        handle.addEventListener("pointerup", up, { once: true });
+        handle.addEventListener("pointercancel", up, { once: true });
+    });
+    handle.addEventListener("dblclick", () => apply(null));
+    handle.addEventListener("keydown", e => {
+        const step = e.shiftKey ? 80 : 20;
+        if (e.key === "ArrowUp") apply(current() + step);
+        else if (e.key === "ArrowDown") apply(current() - step);
+        else return;
+        e.preventDefault();
+    });
+    window.addEventListener("resize", () => {
+        const s = Number(store.get("consoleHeight"));
+        if (s > 0) apply(s, false);
+    });
+}
+initConsoleResizer();
+
 const link = new SerialLink({
     onData: text => sconsole.write(text),
     onState: (s, detail) => {

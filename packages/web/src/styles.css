@@ -225,7 +225,7 @@ select:focus {
 .layout {
     display: grid;
     grid-template-columns: minmax(420px, 1fr) minmax(420px, 560px);
-    grid-template-rows: minmax(0, 1fr) 230px;
+    grid-template-rows: minmax(0, 1fr) var(--console-h, 230px);
     height: calc(100vh - 48px);
 }
 
@@ -292,10 +292,34 @@ select:focus {
 
 .console-pane {
     grid-column: 1 / span 2;
+    position: relative;
     display: flex;
     flex-direction: column;
     min-height: 0;
     border-top: 1px solid var(--line);
+}
+
+.resizer {
+    position: absolute;
+    top: -4px;
+    left: 0;
+    right: 0;
+    height: 8px;
+    z-index: 5;
+    cursor: row-resize;
+    touch-action: none;
+}
+
+.resizer:hover,
+.resizer:focus-visible,
+.resizer.dragging {
+    background: linear-gradient(transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px);
+    outline: none;
+}
+
+body.resizing {
+    cursor: row-resize;
+    user-select: none;
 }
 
 #console {
@@ -772,7 +796,7 @@ dl.kv dd {
 @media (max-width: 980px) {
     .layout {
         grid-template-columns: 1fr;
-        grid-template-rows: 50vh auto 230px;
+        grid-template-rows: 50vh auto var(--console-h, 230px);
         height: auto;
     }
 
