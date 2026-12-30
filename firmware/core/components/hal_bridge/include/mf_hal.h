@@ -73,7 +73,7 @@ typedef struct __attribute__((packed)) {
     uint8_t zc_pull;       /* MF_PULL_* */
     uint8_t inverted;      /* 1: gate driver is active low */
     uint16_t link_ep;      /* local endpoint id whose OnOff + CurrentLevel drive this output, 0 = none */
-    uint16_t min_power;    /* power at the lowest brightness */
+    uint16_t min_power;    /* power at the lowest brightness, 0 -> the lowest the gate timing allows */
     uint16_t max_power;    /* power at full brightness, 0 -> 65535 */
     uint16_t ramp_ms;      /* time of a full 0..100 % conduction sweep, 0 -> 400 ms */
     int16_t zc_offset_us;  /* added to the detected zero crossing (positive = the real zero is later) */
@@ -157,7 +157,8 @@ esp_err_t mf_hal_init(void);
 void mf_hal_reset(bool keep_lights);
 /* Parses `bus_count` bus records from Section 1 starting at `buses` (bounded by `len`) and configures them. Parked
  * outputs that are not adopted are closed before anything is opened (they may hold a pin or channel a new bus uses).
- * Returns the number of bytes consumed or -1 on malformed input. */
+ * Returns the number of bytes consumed or -1 on malformed input, which changes nothing (parked outputs stay parked). A
+ * bus that cannot be opened is logged and left out; the others work. */
 int mf_hal_configure(const uint8_t *buses, size_t len, uint16_t bus_count);
 /* Blocks up to `wait` ticks for the next debounced event; returns true when *out was filled. */
 bool mf_hal_next_event(mf_hal_event_t *out, TickType_t wait);
