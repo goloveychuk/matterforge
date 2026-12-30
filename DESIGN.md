@@ -97,8 +97,15 @@ its slot.
   - `u8 name_len`, `u8[name_len]` UTF-8 display name
   - `u8 cluster_count`, `u32[cluster_count]` Matter cluster IDs
 - Repeated `bus_count` times:
-  - `u8 bus_id`, `u8 kind` (`1=gpio_in, 2=gpio_out, 3=i2c, 4=pwm, 5=adc, 6=uart, 7=rmt_tx, 8=rmt_led`)
+  - `u8 bus_id`, `u8 kind` (`1=gpio_in, 2=gpio_out, 3=i2c, 4=pwm, 5=adc, 6=uart, 7=rmt_tx, 8=rmt_led, 9=ac_dimmer`)
   - `u8 cfg_len`, `u8[cfg_len]` kind-specific fixed struct (pin numbers, pull, debounce_ms, freq_hz, baud, etc.)
+
+**Linked light outputs.** `pwm` and `ac_dimmer` structs carry `u16 link_ep`: the `local_id` of the endpoint whose
+`outputBusId` names the bus (0 = none). The firmware drives such an output straight from the endpoint's OnOff and
+CurrentLevel attributes, without going through the JS VM: brightness = OnOff ? CurrentLevel / 254 : 0 (an endpoint
+without LevelControl is 0 or full). `gpio_out` and `rmt_led` outputs keep using a generated JS handler. An SDK whose
+firmware has the link lists `light_link` in `features` of `sdk-manifest.json`, and `ac_dimmer` when the chip has MCPWM;
+a build that needs a feature the SDK lacks fails with an error.
 
 **Section 2 (`routes` — EventBus route table, little-endian):**
 - `u16 route_count`
@@ -118,7 +125,7 @@ Exposed in `mf_stdlib.c` (identical stdlib definition compiled into both `firmwa
 - `__mf.after(delayMs, timerId)` / `__mf.every(intervalMs, timerId)` / `__mf.clearTimer(timerId)`
 - `__mf.gpioRead(busId)` / `__mf.gpioWrite(busId, level)`
 - `__mf.i2cWriteRead(busId, addr, txUint8Array, rxLen)` → `Uint8Array`
-- `__mf.pwmSet(busId, dutyQ16)`
+- `__mf.pwmSet(busId, dutyQ16)` (`pwm` duty, or `ac_dimmer` brightness)
 - `__mf.adcReadMv(busId)` → `number`
 - `__mf.uartWrite(busId, uint8Array)` / `__mf.uartRead(busId)` → `Uint8Array`
 - `__mf.rmtTxPulses(busId, int32Array, carrierHz)` / `__mf.rmtWriteLeds(busId, rgbUint8Array)`
@@ -174,6 +181,10 @@ When `rquickjs` evaluates `device.ts`, `defineDevice()` produces this JSON objec
   ]
 }
 ```
+
+An `ac_dimmer` bus is `{ "id", "kind": "ac_dimmer", "gatePin", "zeroCrossPin", "zeroCrossPull": "none"|"up"|"down",
+"inverted", "min", "max", "rampMs", "zeroOffsetUs", "startBoostMs", "startBoostPower" }`; `min`, `max` and
+`startBoostPower` are power fractions 0..1. At most 3 per device, all with the same `zeroCrossPin`.
 
 `displayName` is the `defineDevice` name (Matter BasicInformation ProductName, 1–32 bytes, written to fctry
 `mf/product_name`); `name` is the slug derived from it (output paths, ProductID hash, OTA version strings).

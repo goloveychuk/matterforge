@@ -66,6 +66,7 @@ typedef enum {
     MF_BUS_UART     = 6,
     MF_BUS_RMT_TX   = 7,
     MF_BUS_RMT_LED  = 8,
+    MF_BUS_AC_DIMMER = 9,
 } mf_bus_kind_t;
 
 /* Route source kinds in Section 2 (routes) */
