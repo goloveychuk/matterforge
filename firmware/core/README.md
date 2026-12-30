@@ -7,7 +7,7 @@ link-only SDK (`scripts/package-sdk.sh`); `matterforge build` relinks it with a 
 scripts/build-core.sh esp32c6-wifi          # any `scripts/sdk-matrix.sh --names`: esp32c6-{wifi,thread,thread-mtd}, esp32h2-{thread,thread-mtd}[-debug]
 scripts/package-sdk.sh esp32c6-wifi         # -> dist/sdks/esp32c6-wifi (+ standalone relink verification)
 scripts/package-web-sdk.sh esp32c6-wifi     # -> packages/web/public/sdks/esp32c6-wifi.tar.gz + index.json (git-ignored)
-firmware/core/test/host/run.sh              # host unit test of the OTA verification code
+firmware/core/test/host/run.sh              # host unit tests: OTA verification, dimmer timing, light turn-on
 ```
 
 The sdkconfig is regenerated on every build from `sdkconfig.defaults` → the proven bench fragments
@@ -34,7 +34,7 @@ endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `../be
 | `hal_bridge` | 8 HAL primitives (gpio, i2c, pwm, adc, uart, rmt, ac dimmer, kv); IRAM GPIO ISR → 16-byte events in a static DRAM queue; light outputs linked to an endpoint |
 | `mquickjs_rt` | mquickjs built from `../bench/components/mquickjs/upstream` + `shared/mquickjs/generated/mf_stdlib_32.h`; 19 `__mf.*` host functions; static `CONFIG_MF_VM_ARENA_SIZE` arena (32 KB C6, 24 KB H2) + bytecode copy of at most `CONFIG_MF_VM_BC_MAX_SIZE` (40 KB; static buffer on C6, heap block on H2); 50 ms interrupt watchdog |
 | `logic_loader` | `logic.lbc` validation + Ed25519 (self-contained one-shot/streaming verifier), A/B slot state with firmware binding, unified `mf_ota` engine, HTTP endpoint (Wi-Fi) |
-| `main` | `hw_irq_dispatch_task`, `matter_task` (aggregator EP1, bridged endpoints, Shadow Attribute Cache), `vm_task` (EventBus routing, timers, hot reload), `ota_storage_task`, `mf_matter_ota.cpp` (Matter OTA requestor glue) |
+| `main` | `hw_irq_dispatch_task`, `matter_task` (aggregator EP1, bridged endpoints, Shadow Attribute Cache), `vm_task` (EventBus routing, timers, hot reload), `ota_storage_task`, `light_link.cpp` (OnOff + CurrentLevel → linked light outputs), `mf_matter_ota.cpp` (Matter OTA requestor glue) |
 
 ## Runtime contracts (beyond DESIGN.md)
 
@@ -60,9 +60,15 @@ see `components/hal_bridge/include/mf_hal.h` (`mf_cfg_gpio_in_t`, `mf_cfg_gpio_o
 
 **Linked light outputs** — a `pwm` or `ac_dimmer` bus with a non-zero `link_ep` follows the OnOff and CurrentLevel of
 that endpoint. The firmware sets it on the CHIP task, without the JS VM, so a lamp reacts while the VM is busy, reloading
-or stopped. `__mf.pwmSet` still works on such a bus until the next attribute change. A logic hot reload keeps an output
-running when its kind and config bytes are unchanged, so the lamp does not blink; all other outputs are closed and opened
-again. Writing CurrentLevel to NVS is deferred, so a fade does not write flash on every step.
+or stopped. Only turning on waits, for 30 ms: Matter passes through the old level and MinLevel before the final one.
+`__mf.pwmSet` still works on such a bus until the next attribute change. A logic hot reload keeps an output running when
+its kind and config bytes are unchanged, so the lamp does not blink; all other outputs are closed and opened again. When no
+bundle runs, the outputs are off.
+
+After a power cut a linked light returns to its previous state (StartUpOnOff and StartUpCurrentLevel default to null; a
+value set by a controller wins). A light that was never dimmed starts at level 254. CurrentLevel is written to NVS at most
+every 3 s, so a fade does not write flash on every step, and a level set in the last 3 s before a power cut can be lost.
+A JS lambda that sets the level or turns the light off stops a running Matter transition.
 
 **AC dimmer** — a leading-edge (TRIAC) phase cut on MCPWM, for up to 3 gates on one zero-cross input. One MCPWM timer runs
 one cycle per mains half cycle. A filtered loop steers the length of the next cycle from hardware-timestamped zero-cross

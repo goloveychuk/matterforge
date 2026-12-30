@@ -308,6 +308,12 @@ static void apply_attr(const mt_msg_t *m)
                  (unsigned long)m->cluster_id, (unsigned long)m->attr_id);
         return;
     }
+    /* CHIP steps a transition from its own last level: moving CurrentLevel under it trips an assert (reboot), and after
+     * an off the end of a MoveToLevelWithOnOff would turn the light on again. The lambda's write wins. */
+    using namespace chip::app::Clusters;
+    bool sets_level = m->cluster_id == LevelControl::Id && m->attr_id == LevelControl::Attributes::CurrentLevel::Id;
+    bool turns_off = m->cluster_id == OnOff::Id && m->attr_id == OnOff::Attributes::OnOff::Id && m->value == 0;
+    if (g_mf_stop_level_transition && (sets_level || turns_off)) g_mf_stop_level_transition(m->matter_ep);
     s_applying = true;
     attribute::update(m->matter_ep, m->cluster_id, m->attr_id, &val);
     s_applying = false;

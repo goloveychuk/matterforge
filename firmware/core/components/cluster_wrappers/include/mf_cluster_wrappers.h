@@ -38,6 +38,10 @@ void *wrap_switch(void *endpoint, void *config);
  * controller has written wins over both. */
 extern bool g_mf_restore_on_off;
 
+/* Stops a running LevelControl transition at the current level; NULL until an endpoint with LevelControl exists. CHIP
+ * stack lock held. A pointer set by wrap_level_control, so a device without LevelControl does not link its server. */
+extern void (*g_mf_stop_level_transition)(uint16_t matter_ep);
+
 /* ---- Canonical starter-cluster bit order (DESIGN.md §2.1 table order) ----
  * Bit i of a cluster mask (mf_core_linked_cluster_mask(), mf_ota_header_t.fw_cluster_mask) = i-th row. */
 #define MF_CANONICAL_CLUSTER_COUNT 12u

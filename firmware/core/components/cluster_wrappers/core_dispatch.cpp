@@ -13,6 +13,7 @@ extern __attribute__((weak)) const uint32_t g_device_cluster_count = 0;
 }
 
 bool g_mf_restore_on_off;
+void (*g_mf_stop_level_transition)(uint16_t matter_ep);
 
 extern "C" uint32_t mf_core_cluster_count(void)
 {
