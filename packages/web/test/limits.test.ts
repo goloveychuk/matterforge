@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sdkLimitErrors } from "../src/toolchain/limits.ts";
+import { requiredSdkFeatures, sdkLimitErrors } from "../src/toolchain/limits.ts";
 import { chipLabel, TARGETS } from "../src/targets.ts";
 
 const h2 = {
@@ -25,6 +25,26 @@ test("manifests without vm / limits (older SDKs) are not checked", () => {
 
 test("an unknown bytecode size (mf-wasm missing) skips only the bytecode check", () => {
     assert.equal(sdkLimitErrors(h2, { endpointCount: 7 }).length, 1);
+});
+
+test("AC dimmers and linked outputs need SDK features that older manifests lack", () => {
+    const device = (kind: "ac_dimmer" | "pwm" | "gpio_out", linked = true) =>
+        requiredSdkFeatures({
+            buses: [{ id: 1, kind }] as never,
+            endpoints: [{ localId: 1, clusterIds: [6, 8], outputBusId: linked ? 1 : undefined }] as never,
+        });
+    assert.deepEqual(device("ac_dimmer"), ["light_link", "ac_dimmer"]);
+    assert.deepEqual(device("ac_dimmer", false), ["ac_dimmer"]);
+    assert.deepEqual(device("pwm"), ["light_link"]);
+    assert.deepEqual(device("pwm", false), []);
+    assert.deepEqual(device("gpio_out"), []);
+
+    const usage = { endpointCount: 1, features: device("ac_dimmer") };
+    const [error, ...rest] = sdkLimitErrors(h2, usage);
+    assert.match(error, /needs light_link and ac_dimmer.*esp32h2-thread-mtd Core SDK.*too old.*updated, or rebuilt/);
+    assert.deepEqual(rest, []);
+    assert.match(sdkLimitErrors({ ...h2, features: ["light_link"] }, usage)[0], /needs ac_dimmer,/);
+    assert.deepEqual(sdkLimitErrors({ ...h2, features: ["light_link", "ac_dimmer"] }, usage), []);
 });
 
 test("targets: the four ESP32-H2 SDKs are Thread-only and labelled ESP32-H2", () => {

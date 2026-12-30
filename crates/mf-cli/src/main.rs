@@ -514,9 +514,10 @@ fn write_manifest_obj(out: &CheckOutput) -> Result<PathBuf> {
     Ok(obj)
 }
 
-/// Reject a build that exceeds the capacities of `sdk`'s firmware (bytecode size, device endpoints) before anything is
-/// linked or flashed.
+/// Reject a build that needs a feature `sdk`'s firmware lacks (AC dimmer, linked light outputs) or exceeds its capacities
+/// (bytecode size, device endpoints) before anything is linked or flashed.
 fn check_sdk_limits(out: &CheckOutput, sdk: &mf_linker::SdkManifest) -> Result<()> {
+    sdk.check_features(&out.ir().required_sdk_features())?;
     sdk.check_limits(out.bytecode.bytes.len(), out.ir().endpoints.len())?;
     Ok(())
 }

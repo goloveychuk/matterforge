@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mf_bundle::{
-    BusConfig, BusKind, ConfigSection, EndpointConfig, RouteEntry, RoutesSection, SourceKind,
-    UartCfg,
+    AcDimmerCfg, BusConfig, BusKind, ConfigSection, EndpointConfig, RouteEntry, RoutesSection,
+    SourceKind, UartCfg,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -192,8 +192,16 @@ impl DeviceBuildIR {
                 return Err(invalid(format!("duplicate bus id {}", b.id)));
             }
         }
-        buses_to_config(&self.buses)?;
+        buses_to_config(&self.buses, &self.linked_outputs())?;
+        if self.board.starts_with("esp32c3") && bus_kinds.values().any(|k| *k == BusKind::AcDimmer)
+        {
+            return Err(invalid(format!(
+                "board `{}`: the ESP32-C3 has no MCPWM peripheral, which ac_dimmer buses need",
+                self.board
+            )));
+        }
 
+        let mut linked = BTreeSet::new();
         let mut eps = BTreeSet::new();
         let mut slugs = BTreeSet::new();
         for ep in &self.endpoints {
@@ -242,10 +250,19 @@ impl DeviceBuildIR {
             }
             if let Some(bus) = ep.output_bus_id {
                 match bus_kinds.get(&bus) {
-                    Some(BusKind::GpioOut | BusKind::Pwm | BusKind::RmtLed) => {}
+                    // The bus config has room for one `link_ep`
+                    Some(BusKind::Pwm | BusKind::AcDimmer) if !linked.insert(bus) => {
+                        return Err(invalid(format!(
+                            "endpoint `{}`: output bus {bus} already drives another endpoint",
+                            ep.slug
+                        )))
+                    }
+                    Some(
+                        BusKind::GpioOut | BusKind::Pwm | BusKind::RmtLed | BusKind::AcDimmer,
+                    ) => {}
                     Some(k) => {
                         return Err(invalid(format!(
-                            "endpoint `{}`: output bus {bus} is {} (need gpio_out, pwm or rmt_led)",
+                            "endpoint `{}`: output bus {bus} is {} (need gpio_out, pwm, ac_dimmer or rmt_led)",
                             ep.slug,
                             k.as_str()
                         )))
@@ -347,6 +364,39 @@ impl DeviceBuildIR {
         set.into_iter().collect()
     }
 
+    /// Outputs the firmware drives itself from OnOff + CurrentLevel (`DESIGN.md §2.2`, "Linked light outputs"), as bus ID
+    /// → endpoint `localId`: pwm and ac_dimmer buses that are the output of an endpoint with OnOff.
+    pub fn linked_outputs(&self) -> BTreeMap<u8, u16> {
+        self.endpoints
+            .iter()
+            .filter(|ep| ep.cluster_ids.contains(&0x0006))
+            .filter_map(|ep| {
+                let bus = self.buses.iter().find(|b| Some(b.id) == ep.output_bus_id)?;
+                matches!(
+                    BusKind::parse(&bus.kind),
+                    Some(BusKind::Pwm | BusKind::AcDimmer)
+                )
+                .then_some((bus.id, ep.local_id))
+            })
+            .collect()
+    }
+
+    /// `features` of `sdk-manifest.json` the device cannot run without.
+    pub fn required_sdk_features(&self) -> Vec<&'static str> {
+        let mut features = Vec::new();
+        if !self.linked_outputs().is_empty() {
+            features.push(mf_linker::SDK_FEATURE_LIGHT_LINK);
+        }
+        if self
+            .buses
+            .iter()
+            .any(|b| BusKind::parse(&b.kind) == Some(BusKind::AcDimmer))
+        {
+            features.push(mf_linker::SDK_FEATURE_AC_DIMMER);
+        }
+        features
+    }
+
     /// Section 1 (`config`).
     pub fn config_section(&self) -> Result<ConfigSection, JsError> {
         Ok(ConfigSection {
@@ -361,7 +411,7 @@ impl DeviceBuildIR {
                     cluster_ids: e.cluster_ids.clone(),
                 })
                 .collect(),
-            buses: buses_to_config(&self.buses)?,
+            buses: buses_to_config(&self.buses, &self.linked_outputs())?,
         })
     }
 
@@ -418,36 +468,141 @@ fn opt_pin(b: &BusIR, keys: &[&str]) -> Result<u8, JsError> {
     }
 }
 
+/// `none` / `up` / `down` → `MF_PULL_*`.
+fn param_pull(b: &BusIR, key: &str) -> Result<u8, JsError> {
+    match param_str(b, &[key], "none") {
+        "none" => Ok(0),
+        "up" => Ok(1),
+        "down" => Ok(2),
+        other => Err(invalid(format!(
+            "bus {}: {key} `{other}` must be none|up|down",
+            b.id
+        ))),
+    }
+}
+
+/// Integer parameter in `min..=max`; may be negative.
+fn param_i64(b: &BusIR, key: &str, default: i64, min: i64, max: i64) -> Result<i64, JsError> {
+    param(b, &[key])
+        .map_or(Some(default), Value::as_i64)
+        .filter(|v| (min..=max).contains(v))
+        .ok_or_else(|| {
+            invalid(format!(
+                "bus {} ({}): `{key}` must be an integer in {min}..{max}",
+                b.id, b.kind
+            ))
+        })
+}
+
+/// Fraction 0..1 as Q16: 0 → 0, 1 → 65535.
+fn param_q16(b: &BusIR, key: &str, default: f64) -> Result<u16, JsError> {
+    param(b, &[key])
+        .map_or(Some(default), Value::as_f64)
+        .filter(|v| (0.0..=1.0).contains(v))
+        .map(|v| (v * 65535.0).round() as u16)
+        .ok_or_else(|| {
+            invalid(format!(
+                "bus {} ({}): `{key}` must be a number in 0..1",
+                b.id, b.kind
+            ))
+        })
+}
+
 fn param_str<'a>(b: &'a BusIR, keys: &[&str], default: &'a str) -> &'a str {
     param(b, keys).and_then(Value::as_str).unwrap_or(default)
 }
 
+/// AC dimmers per device: the MCPWM timer that follows the mains has 3 operators, one gate each.
+const MAX_AC_DIMMERS: usize = 3;
+
+/// An `ac_dimmer` bus → `mf_cfg_ac_dimmer_t`. Zero means "default" in the firmware struct, so a `max` or boost power
+/// that rounds to zero is rejected.
+fn ac_dimmer_cfg(b: &BusIR, link_ep: u16) -> Result<AcDimmerCfg, JsError> {
+    let pin = |key: &str| param_u64(b, &[key], None, 0xFE).map(|v| v as u8);
+    let cfg = AcDimmerCfg {
+        gate_pin: pin("gatePin")?,
+        zc_pin: pin("zeroCrossPin")?,
+        zc_pull: param_pull(b, "zeroCrossPull")?,
+        inverted: param_u64(b, &["inverted"], Some(0), 1)? != 0,
+        link_ep,
+        min_power: param_q16(b, "min", 0.08)?,
+        max_power: param_q16(b, "max", 0.95)?,
+        ramp_ms: param_i64(b, "rampMs", 400, 10, 10_000)? as u16,
+        zc_offset_us: param_i64(b, "zeroOffsetUs", 0, -2000, 2000)? as i16,
+        boost_ms: param_i64(b, "startBoostMs", 0, 0, 2000)? as u16,
+        boost_power: param_q16(b, "startBoostPower", 0.3)?,
+    };
+    let problem = if cfg.gate_pin == cfg.zc_pin {
+        "`gatePin` and `zeroCrossPin` must be different pins"
+    } else if cfg.min_power >= cfg.max_power {
+        "`min` must be below `max`"
+    } else if cfg.boost_power == 0 {
+        "`startBoostPower` must be above 0"
+    } else {
+        return Ok(cfg);
+    };
+    Err(invalid(format!("bus {} ({}): {problem}", b.id, b.kind)))
+}
+
+/// Rules across the AC dimmers of a device: one mains phase on one zero-cross input, and no other bus on a pin that
+/// switches or times the mains.
+fn check_ac_dimmers(buses: &[BusIR], dimmers: &[(u8, AcDimmerCfg)]) -> Result<(), JsError> {
+    const PINS: [&str; 7] = ["pin", "sda", "scl", "tx", "rx", "deRe", "gatePin"];
+    if dimmers.len() > MAX_AC_DIMMERS {
+        return Err(invalid(format!(
+            "{} ac_dimmer buses, at most {MAX_AC_DIMMERS} per device",
+            dimmers.len()
+        )));
+    }
+    let input = |d: &AcDimmerCfg| (d.zc_pin, d.zc_pull, d.zc_offset_us);
+    for (id, d) in dimmers {
+        let (first_id, first) = &dimmers[0];
+        if input(d) != input(first) {
+            return Err(invalid(format!(
+                "bus {id} (ac_dimmer): zeroCrossPin, zeroCrossPull and zeroOffsetUs must equal those of bus {first_id}: \
+                 all ac_dimmer buses share one zero-cross input"
+            )));
+        }
+        for other in buses.iter().filter(|o| o.id != *id) {
+            let shared = PINS
+                .iter()
+                .filter_map(|key| param(other, &[key])?.as_u64())
+                .find(|pin| [d.gate_pin.into(), d.zc_pin.into()].contains(pin));
+            if let Some(pin) = shared {
+                return Err(invalid(format!(
+                    "bus {id} (ac_dimmer): GPIO{pin} is also used by bus {} ({})",
+                    other.id, other.kind
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Lower IR buses to their Section 1 `mf_cfg_*_t` blobs (see [`mf_bundle::BusConfig`]). PWM buses get
-/// LEDC channels in declaration order and one LEDC timer per distinct (frequency, resolution).
-pub fn buses_to_config(buses: &[BusIR]) -> Result<Vec<BusConfig>, JsError> {
+/// LEDC channels in declaration order and one LEDC timer per distinct (frequency, resolution). `links` is
+/// [`DeviceBuildIR::linked_outputs`].
+pub fn buses_to_config(
+    buses: &[BusIR],
+    links: &BTreeMap<u8, u16>,
+) -> Result<Vec<BusConfig>, JsError> {
     let mut pwm_timers: Vec<(u32, u8)> = Vec::new();
     let mut pwm_channel = 0u8;
+    let mut dimmers = Vec::new();
     let mut out = Vec::with_capacity(buses.len());
     for b in buses {
         let kind = BusKind::parse(&b.kind)
             .ok_or_else(|| invalid(format!("bus {}: unknown kind `{}`", b.id, b.kind)))?;
         let pin = |keys: &[&str]| param_u64(b, keys, None, 0xFE).map(|v| v as u8);
+        let link_ep = links.get(&b.id).copied().unwrap_or(0);
         out.push(match kind {
-            BusKind::GpioIn => {
-                let pull = match param_str(b, &["pull"], "none") {
-                    "none" => 0,
-                    "up" => 1,
-                    "down" => 2,
-                    other => return Err(invalid(format!("bus {}: pull `{other}` must be none|up|down", b.id))),
-                };
-                BusConfig::gpio_in(
-                    b.id,
-                    pin(&["pin"])?,
-                    pull,
-                    param_u64(b, &["inverted", "activeLow"], Some(0), 1)? != 0,
-                    param_u64(b, &["debounceMs"], Some(30), 0xFFFF)? as u16,
-                )
-            }
+            BusKind::GpioIn => BusConfig::gpio_in(
+                b.id,
+                pin(&["pin"])?,
+                param_pull(b, "pull")?,
+                param_u64(b, &["inverted", "activeLow"], Some(0), 1)? != 0,
+                param_u64(b, &["debounceMs"], Some(30), 0xFFFF)? as u16,
+            ),
             BusKind::GpioOut => BusConfig::gpio_out(
                 b.id,
                 pin(&["pin"])?,
@@ -478,7 +633,7 @@ pub fn buses_to_config(buses: &[BusIR]) -> Result<Vec<BusConfig>, JsError> {
                 if timer > 3 || pwm_channel > 5 {
                     return Err(invalid(format!("bus {}: out of LEDC resources (max 6 PWM channels / 4 distinct frequencies)", b.id)));
                 }
-                let cfg = BusConfig::pwm(b.id, pin(&["pin"])?, pwm_channel, timer as u8, res, freq, param_u64(b, &["inverted"], Some(0), 1)? != 0);
+                let cfg = BusConfig::pwm(b.id, pin(&["pin"])?, pwm_channel, timer as u8, res, freq, param_u64(b, &["inverted"], Some(0), 1)? != 0, link_ep);
                 pwm_channel += 1;
                 cfg
             }
@@ -530,7 +685,13 @@ pub fn buses_to_config(buses: &[BusIR]) -> Result<Vec<BusConfig>, JsError> {
                 };
                 BusConfig::rmt_led(b.id, pin(&["pin"])?, order, param_u64(b, &["ledCount", "count"], Some(1), 0xFFFF)? as u16)
             }
+            BusKind::AcDimmer => {
+                let cfg = ac_dimmer_cfg(b, link_ep)?;
+                dimmers.push((b.id, cfg));
+                BusConfig::ac_dimmer(b.id, cfg)
+            }
         });
     }
+    check_ac_dimmers(buses, &dimmers)?;
     Ok(out)
 }

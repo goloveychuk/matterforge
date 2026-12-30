@@ -12,7 +12,7 @@
 #   <sdk>.json     per-SKU metadata (from sdk-manifest.json + verify.json + the archive itself)
 #   index.json     every SKU currently present: sizes, sha256, stdlib_fingerprint, link.rsp arguments, elf2image
 #                  arguments, bootloader / partition-table / otadata / firmware offsets, partitions, OTA capabilities,
-#                  VM capacities ("vm") and the device endpoint limit ("limits")
+#                  VM capacities ("vm"), the device endpoint limit ("limits") and firmware "features"
 #
 # Needs only python3 on the host (no Docker).
 set -euo pipefail
@@ -157,6 +157,7 @@ entry = {
     # VM capacities + endpoint limit of this firmware build (absent in manifests older than the ESP32-H2 SDKs)
     "vm": manifest.get("vm"),
     "limits": manifest.get("limits"),
+    "features": manifest.get("features"),
     "cluster_wrappers": manifest["cluster_wrappers"],
 }
 with open(os.path.join(OUT, f"{SDK}.json"), "w") as f:

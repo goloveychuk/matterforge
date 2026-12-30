@@ -19,6 +19,7 @@ export const BUS_KIND_CODES = {
     uart: 6,
     rmt_tx: 7,
     rmt_led: 8,
+    ac_dimmer: 9,
 } as const;
 export type BusKind = keyof typeof BUS_KIND_CODES;
 
@@ -107,6 +108,23 @@ export interface RmtLedBusIR {
     colorOrder: "GRB" | "RGB";
 }
 
+/** Leading-edge (TRIAC) AC dimmer. `min`, `max` and `startBoostPower` are power fractions of a resistive load, 0..1. */
+export interface AcDimmerBusIR {
+    id: number;
+    kind: "ac_dimmer";
+    gatePin: number;
+    /** The same pin on every ac_dimmer bus of a device. */
+    zeroCrossPin: number;
+    zeroCrossPull: Pull;
+    inverted: boolean;
+    min: number;
+    max: number;
+    rampMs: number;
+    zeroOffsetUs: number;
+    startBoostMs: number;
+    startBoostPower: number;
+}
+
 export type BusIR =
     | GpioInBusIR
     | GpioOutBusIR
@@ -115,7 +133,8 @@ export type BusIR =
     | AdcBusIR
     | UartBusIR
     | RmtTxBusIR
-    | RmtLedBusIR;
+    | RmtLedBusIR
+    | AcDimmerBusIR;
 
 export interface EndpointIR {
     /** 1-based builder handle ID (`local_id` in Section 1). */
@@ -130,7 +149,10 @@ export interface EndpointIR {
     clusterIds: number[];
     /** Enabled features per cluster, by Matter feature name (e.g. `"Lighting"`). */
     features: Partial<Record<ClusterSlug, string[]>>;
-    /** Bus the firmware drives directly from the endpoint's primary attribute (relay, PWM dimmer, LED strip). */
+    /**
+     * Bus that follows the endpoint: pwm and ac_dimmer outputs are driven by the firmware (see `linkedOutputs`),
+     * gpio_out and rmt_led outputs by a JS handler `crates/mf-js` generates.
+     */
     outputBusId?: number;
 }
 
@@ -178,4 +200,19 @@ export interface DeviceBuildIR {
     endpoints: EndpointIR[];
     deviceModules: DeviceModuleIR[];
     lambdas: LambdaIR[];
+}
+
+/**
+ * The outputs the firmware drives itself from OnOff and CurrentLevel (DESIGN.md §2.2, "Linked light outputs"): pwm and
+ * ac_dimmer buses named by the `outputBusId` of an endpoint that has OnOff.
+ */
+export function linkedOutputs(
+    ir: Pick<DeviceBuildIR, "buses" | "endpoints">,
+): { endpoint: EndpointIR; bus: PwmBusIR | AcDimmerBusIR }[] {
+    return ir.endpoints.flatMap(endpoint => {
+        const bus = ir.buses.find(b => b.id === endpoint.outputBusId);
+        return bus && (bus.kind === "pwm" || bus.kind === "ac_dimmer") && endpoint.clusterIds.includes(0x0006)
+            ? [{ endpoint, bus }]
+            : [];
+    });
 }

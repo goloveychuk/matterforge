@@ -31,8 +31,8 @@ pub use ota_envelope::{
     MF_OTA_HEADER_LEN,
 };
 pub use sections::{
-    BusConfig, BusKind, ConfigSection, EndpointConfig, RouteEntry, RoutesSection, SourceKind,
-    UartCfg,
+    AcDimmerCfg, BusConfig, BusKind, ConfigSection, EndpointConfig, RouteEntry, RoutesSection,
+    SourceKind, UartCfg,
 };
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use sign::generate_keypair;
@@ -491,7 +491,7 @@ mod tests {
             BusConfig::gpio_in(1, 9, 1, true, 30),
             BusConfig::gpio_out(2, 8, false, false, false),
             BusConfig::i2c(3, 6, 7, 400_000, 150),
-            BusConfig::pwm(4, 5, 0, 0, 13, 5_000, false),
+            BusConfig::pwm(4, 5, 0, 0, 13, 5_000, false, 0),
             BusConfig::adc(5, 2, 4),
             BusConfig::uart(
                 6,
@@ -510,6 +510,7 @@ mod tests {
             ),
             BusConfig::rmt_tx(7, 4, 38_000, 33),
             BusConfig::rmt_led(8, 21, 0, 60),
+            BusConfig::ac_dimmer(9, sample_dimmer()),
         ];
         for b in &buses {
             assert_eq!(b.cfg.len(), b.kind.cfg_len(), "{:?}", b.kind);
@@ -525,6 +526,71 @@ mod tests {
             buses: buses.to_vec(),
         };
         assert_eq!(ConfigSection::decode(&cfg.encode().unwrap()).unwrap(), cfg);
+    }
+
+    fn sample_dimmer() -> AcDimmerCfg {
+        AcDimmerCfg {
+            gate_pin: 18,
+            zc_pin: 19,
+            zc_pull: 1,
+            inverted: true,
+            link_ep: 0x0102,
+            min_power: 0x1234,
+            max_power: 0xF332,
+            ramp_ms: 400,
+            zc_offset_us: -100,
+            boost_ms: 300,
+            boost_power: 0x4CCD,
+        }
+    }
+
+    /// Byte for byte `mf_cfg_ac_dimmer_t` and `mf_cfg_pwm_t` of mf_hal.h.
+    #[test]
+    fn linked_light_blobs_are_byte_exact() {
+        let dimmer = BusConfig::ac_dimmer(1, sample_dimmer());
+        assert_eq!(dimmer.kind as u8, 9);
+        #[rustfmt::skip]
+        assert_eq!(
+            dimmer.cfg,
+            [
+                18, 19, 1, 1, // gate_pin, zc_pin, zc_pull, inverted
+                0x02, 0x01, // link_ep
+                0x34, 0x12, // min_power
+                0x32, 0xF3, // max_power
+                0x90, 0x01, // ramp_ms
+                0x9C, 0xFF, // zc_offset_us
+                0x2C, 0x01, // boost_ms
+                0xCD, 0x4C, // boost_power
+            ]
+        );
+        assert_eq!(
+            dimmer.describe(),
+            "ac_dimmer gate=18 zero_cross=19 pull=up inverted=true power=7.1..95.0% ramp=400ms offset=-100us \
+             boost=300ms@30.0% linked to endpoint 258"
+        );
+        assert_eq!(
+            BusConfig::pwm(1, 5, 2, 1, 13, 5_000, true, 0x0102).cfg,
+            [5, 2, 1, 13, 0x88, 0x13, 0, 0, 1, 0x02, 0x01]
+        );
+    }
+
+    #[test]
+    fn pwm_blobs_without_link_ep_still_decode() {
+        let section = [
+            0, 0, 1, 0, // no endpoints, one bus
+            4, 4, 9, 5, 2, 1, 13, 0x88, 0x13, 0, 0, 1, // 9-byte pwm struct
+        ];
+        let decoded = ConfigSection::decode(&section).unwrap();
+        assert_eq!(
+            decoded.buses[0].describe(),
+            "pwm pin=5 channel=2 timer=1 res=13bit freq=5000Hz inverted=true"
+        );
+        assert_eq!(decoded.encode().unwrap(), section);
+        let newer = BusConfig {
+            cfg: vec![0; 12],
+            ..decoded.buses[0].clone()
+        };
+        assert!(newer.describe().starts_with("pwm cfg=["));
     }
 
     #[test]

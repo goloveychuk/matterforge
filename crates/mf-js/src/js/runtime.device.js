@@ -149,6 +149,7 @@ export function createRuntime(mf, endpoints, buses) {
         p.readReg = function (addr, reg, rxLen) { return mf.i2cWriteRead(id, addr, toBytes([reg]), rxLen | 0); };
         break;
       case "pwm":
+      case "ac_dimmer":
         p.set = function (duty) { return mf.pwmSet(id, Math.round(clamp(duty, 0, 1) * 65535)); };
         p.setDuty = p.set;
         break;

@@ -4,7 +4,7 @@
 
 import { clusterBySlug, clusterById, deviceTypeByName, deviceTypeById } from "mf:model";
 
-const BUS_KINDS = ["gpio_in", "gpio_out", "i2c", "pwm", "adc", "uart", "rmt_tx", "rmt_led"];
+const BUS_KINDS = ["gpio_in", "gpio_out", "i2c", "pwm", "adc", "uart", "rmt_tx", "rmt_led", "ac_dimmer"];
 const MAX_U16 = 0xffff;
 
 class BuildError extends Error {
@@ -158,6 +158,32 @@ export class DeviceBuilder {
     if (typeof pin === "object") return this.pwm(pin.pin, pin);
     return this.bus("pwm", { pin: pinOf(pin, "pwm"), freqHz, resolutionBits, inverted });
   }
+  /** Leading-edge (TRIAC) AC dimmer. The limits across dimmers and the value ranges are checked by `DeviceBuildIR::validate`. */
+  acDimmer({
+    gatePin,
+    zeroCrossPin,
+    zeroCrossPull = "none",
+    inverted = false,
+    min = 0.08,
+    max = 0.95,
+    rampMs = 400,
+    zeroOffsetUs = 0,
+    startBoostMs = 0,
+    startBoostPower = 0.3,
+  } = {}) {
+    return this.bus("ac_dimmer", {
+      gatePin: pinOf(gatePin, "acDimmer.gatePin"),
+      zeroCrossPin: pinOf(zeroCrossPin, "acDimmer.zeroCrossPin"),
+      zeroCrossPull,
+      inverted,
+      min,
+      max,
+      rampMs,
+      zeroOffsetUs,
+      startBoostMs,
+      startBoostPower,
+    });
+  }
   adc(pin, { attenuationDb = 12 } = {}) {
     if (typeof pin === "object") return this.adc(pin.pin, pin);
     if (![0, 2.5, 6, 12].includes(attenuationDb)) fail(`adc: attenuationDb must be 0, 2.5, 6 or 12`);
@@ -191,8 +217,10 @@ export class DeviceBuilder {
       const c = defs.find((d) => d.slug === key) ?? fail(`endpoint ${slug}: features for missing cluster ${key}`);
       for (const f of features[key]) if (!c.features.includes(f)) fail(`endpoint ${slug}: ${c.name} has no feature ${f}`);
     }
-    if (output && !(output instanceof Bus && ["gpio_out", "pwm", "rmt_led"].includes(output.kind))) {
-      fail(`endpoint ${slug}: output must be a gpio_out, pwm or rmt_led bus`);
+    // Same as packages/sdk: an AC dimmer cannot follow the color of a color light
+    const outputs = ["gpio_out", "pwm", "rmt_led", ...(defs.some((d) => d.slug === "color_control") ? [] : ["ac_dimmer"])];
+    if (output && !(output instanceof Bus && outputs.includes(output.kind))) {
+      fail(`endpoint ${slug}: output must be a ${outputs.slice(0, -1).join(", ")} or ${outputs.at(-1)} bus`);
     }
     const ir = {
       localId: this.endpoints.length + 1,

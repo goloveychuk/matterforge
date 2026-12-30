@@ -18,6 +18,10 @@ pub const SDK_MANIFEST_FILE: &str = "sdk-manifest.json";
 /// Optional token in `link.rsp` marking where `device_manifest.o` goes. Without it, the
 /// object is placed first so its `wrap_*` references are resolved from the archives that follow.
 pub const MANIFEST_OBJ_PLACEHOLDER: &str = "@DEVICE_MANIFEST_O@";
+/// `features` entry: the firmware drives pwm / ac_dimmer outputs from OnOff + CurrentLevel (`link_ep`).
+pub const SDK_FEATURE_LIGHT_LINK: &str = "light_link";
+/// `features` entry: the `ac_dimmer` bus kind (chips with MCPWM).
+pub const SDK_FEATURE_AC_DIMMER: &str = "ac_dimmer";
 #[cfg(feature = "native")]
 const DEFAULT_LD: &str = "riscv32-esp-elf-ld";
 
@@ -214,6 +218,9 @@ pub struct SdkManifest {
     pub vm: VmLimits,
     #[serde(default)]
     pub limits: SdkLimits,
+    /// Optional firmware features (`SDK_FEATURE_*`); older manifests list none.
+    #[serde(default)]
+    pub features: Vec<String>,
     /// Directory the manifest was loaded from.
     #[serde(skip)]
     pub root: PathBuf,
@@ -298,6 +305,24 @@ impl SdkManifest {
             }
         }
         Ok(())
+    }
+
+    /// Reject a build that needs firmware `features` this SDK was built without.
+    pub fn check_features(&self, needed: &[&str]) -> Result<(), LinkerError> {
+        let missing: Vec<&str> = needed
+            .iter()
+            .copied()
+            .filter(|n| !self.features.iter().any(|f| f == n))
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(LinkerError::Sdk(format!(
+            "the device needs {}, but the {} Core SDK does not list it (features in {SDK_MANIFEST_FILE}): this Core SDK \
+             is too old for the device and must be updated, or rebuilt with scripts/package-sdk.sh",
+            missing.join(" and "),
+            self.display_name()
+        )))
     }
 
     pub fn link_rsp_path(&self) -> PathBuf {

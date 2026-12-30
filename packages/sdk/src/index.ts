@@ -4,6 +4,7 @@ export {
     defineModule,
     getBuildWarnings,
     setModuleResolver,
+    type AcDimmerOptions,
     type AdcOptions,
     type DeviceBuilder,
     type DeviceMeta,

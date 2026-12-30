@@ -8,7 +8,7 @@
 - **Compiler-Free Link-Time Treeshaking (Model L):** Prebuilt `chip × radio` SDKs (ESP-IDF v5.5.3 + `espressif/esp_matter` 1.6.1 + `mquickjs`) ship stripped `.a` archives + `link.rsp` + auto-fetched GNU `ld` (`0.58 MB zstd`). `matterforge build` emits a tiny `device_manifest.o` (~700–1,600 B) and links a custom `firmware.bin` via `ld --gc-sections` in ~1.4 s.
 - **Zero-AST Host-Only Builder DSL (Option D1 + M2):** `device.ts` runs **only on the host** inside `rquickjs` (never on the ESP32). Composable npm modules use `defineModule((dev) => ...)`, inline lambdas declare explicit serializable `env` bags (`btn.onClick({ light }, (ctx, env) => ...)`), and multi-function JS drivers ship `.device.ts` runtime modules bundled directly to strict ES5 → 32-bit MicroQuickJS bytecode (`logic.lbc`).
 - **Two-Layer Flash Layout (4 MB Dual-OTA):**
-  - `ota_0` / `ota_1` (`1,920 KB × 2`, `0x1E0000`): Standard ESP-IDF `firmware.bin` (`esp_matter` 1.6.1 + `mquickjs` + 7 Core HAL primitives + EventBus).
+  - `ota_0` / `ota_1` (`1,920 KB × 2`, `0x1E0000`): Standard ESP-IDF `firmware.bin` (`esp_matter` 1.6.1 + `mquickjs` + 8 Core HAL primitives + EventBus).
   - `logic_a` / `logic_b` (`64 KB × 2`, custom data subtype `0x41`): Ed25519-signed `logic.lbc` for `<1 s` live JS hot-reload with 30 s auto-rollback.
 
 ---
@@ -103,9 +103,13 @@ its slot.
 **Linked light outputs.** `pwm` and `ac_dimmer` structs carry `u16 link_ep`: the `local_id` of the endpoint whose
 `outputBusId` names the bus (0 = none). The firmware drives such an output straight from the endpoint's OnOff and
 CurrentLevel attributes, without going through the JS VM: brightness = OnOff ? CurrentLevel / 254 : 0 (an endpoint
-without LevelControl is 0 or full). `gpio_out` and `rmt_led` outputs keep using a generated JS handler. An SDK whose
+without LevelControl is 0 or full). An endpoint without OnOff has nothing to follow, so its bus gets `link_ep` 0. One bus
+is the output of at most one endpoint. `gpio_out` and `rmt_led` outputs keep using a generated JS handler. An SDK whose
 firmware has the link lists `light_link` in `features` of `sdk-manifest.json`, and `ac_dimmer` when the chip has MCPWM;
-a build that needs a feature the SDK lacks fails with an error.
+a build that needs a feature the SDK lacks fails with an error. A manifest without `features` has none of them.
+
+Bus structs only grow at the end, and the firmware reads the missing tail of a shorter one as zeros: bundles from before
+`link_ep` carry a 9-byte `pwm` struct (now 11 bytes) and stay valid.
 
 **Section 2 (`routes` — EventBus route table, little-endian):**
 - `u16 route_count`
@@ -184,7 +188,8 @@ When `rquickjs` evaluates `device.ts`, `defineDevice()` produces this JSON objec
 
 An `ac_dimmer` bus is `{ "id", "kind": "ac_dimmer", "gatePin", "zeroCrossPin", "zeroCrossPull": "none"|"up"|"down",
 "inverted", "min", "max", "rampMs", "zeroOffsetUs", "startBoostMs", "startBoostPower" }`; `min`, `max` and
-`startBoostPower` are power fractions 0..1. At most 3 per device, all with the same `zeroCrossPin`.
+`startBoostPower` are power fractions 0..1, lowered to Q16 as `round(x * 65535)`. At most 3 per device, all with the same
+`zeroCrossPin`, `zeroCrossPull` and `zeroOffsetUs`. The SDK and `DeviceBuildIR::validate` both check this.
 
 `displayName` is the `defineDevice` name (Matter BasicInformation ProductName, 1–32 bytes, written to fctry
 `mf/product_name`); `name` is the slug derived from it (output paths, ProductID hash, OTA version strings).

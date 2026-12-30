@@ -389,6 +389,7 @@ export function createRuntime(mf: MfHost, endpoints: RuntimeEndpoint[], buses: R
                 };
                 break;
             case "pwm":
+            case "ac_dimmer":
                 p.set = function (duty: number) {
                     mf.pwmSet(id, round(clamp(duty, 0, 1) * 65536));
                 };

@@ -444,3 +444,162 @@ fn logic_bundle_for_ir_matches_check_output() {
         .collect();
     assert_eq!(routes, out.runtime.synthetic_routes);
 }
+
+/// One light per output kind, plus a lambda that sets the dimmer directly.
+const LIGHTS_DEVICE: &str = r#"import { defineDevice, boards } from "@matterforge/sdk";
+export default defineDevice({ name: "lights", board: boards.esp32c6_devkit, radio: "thread" }, (dev) => {
+  const relay = dev.gpioOut({ pin: 20 });
+  const pwm = dev.pwm({ pin: 21, freqHz: 1000 });
+  const dimmer = dev.acDimmer({ gatePin: 18, zeroCrossPin: 19, max: 1, zeroOffsetUs: -100, startBoostMs: 300, startBoostPower: 0.25 });
+  const strip = dev.rmtLed({ pin: 22, ledCount: 1 });
+  const spare = dev.pwm({ pin: 23, freqHz: 1000 });
+  dev.matter.temperatureSensor({ id: "temp" });
+  dev.matter.onOffLight({ id: "relay", output: relay });
+  dev.matter.dimmableLight({ id: "pwm", output: pwm });
+  dev.matter.dimmableLight({ id: "dimmer", output: dimmer });
+  dev.matter.onOffLight({ id: "strip", output: strip });
+  dev.every(1000, { dimmer }, (ctx, env) => env.dimmer.set(1));
+});
+"#;
+
+#[test]
+fn pwm_and_ac_dimmer_outputs_are_linked_in_the_config_instead_of_js() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mf-js/lights");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("device.ts"), LIGHTS_DEVICE).unwrap();
+    let out = check_device(
+        &dir.join("device.ts"),
+        &CheckOptions {
+            no_write: true,
+            ..opts("lights-out")
+        },
+    )
+    .unwrap();
+
+    let cfg = |id: usize| out.config.buses[id - 1].cfg.as_slice();
+    let link_ep = 3u8; // "pwm" is the third endpoint
+    assert_eq!(cfg(2), [21, 0, 0, 13, 0xE8, 3, 0, 0, 0, link_ep, 0]);
+    assert_eq!(cfg(5)[9..], [0, 0], "no endpoint names the spare bus");
+    #[rustfmt::skip]
+    assert_eq!(
+        cfg(3),
+        [
+            18, 19, 0, 0, // gate, zero cross, pull, inverted
+            4, 0, // link_ep
+            0x7B, 0x14, 0xFF, 0xFF, // 0.08 and 1 as Q16
+            0x90, 0x01, 0x9C, 0xFF, // 400 ms, -100 us
+            0x2C, 0x01, 0x00, 0x40, // 300 ms at 0.25
+        ]
+    );
+    assert_eq!(
+        out.ir().required_sdk_features(),
+        ["light_link", "ac_dimmer"]
+    );
+
+    // Only gpio_out and rmt_led keep a JS handler.
+    let handlers: Vec<(u8, u16)> = mf_js::output_bindings(out.ir())
+        .unwrap()
+        .iter()
+        .map(|b| (b.bus_id, b.route.source_id))
+        .collect();
+    assert_eq!(handlers, [(1, 2), (4, 5)]);
+    assert_eq!(out.routes.routes.len(), 3, "the timer + 2 output bindings");
+    let script = format!(
+        "{MOCK_MF}\n{}\n__mf_init(); __mf_dispatch(1, null); __mf_dispatch(2, true); __mf_dispatch(3, true);\n__calls.join('\\n')",
+        out.runtime.es5
+    );
+    assert_eq!(
+        eval_on_host(&script).unwrap_or_else(|e| panic!("{e}")),
+        "pwmSet(3,65535)\ngpioWrite(1,1)\nrmtWriteLeds(4,[255,255,255])"
+    );
+}
+
+#[test]
+fn ac_dimmer_rules_are_enforced_on_the_ir() {
+    let dimmer = |id: u8, gate: u8| serde_json::json!({ "id": id, "kind": "ac_dimmer", "gatePin": gate, "zeroCrossPin": 19 });
+    let with = |mut bus: serde_json::Value, key: &str, value: serde_json::Value| {
+        bus[key] = value;
+        bus
+    };
+    let validate_on = |board: &str, buses: Vec<serde_json::Value>| {
+        let ir: mf_js::DeviceBuildIR = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "name": "d", "board": board, "buses": buses,
+            "endpoints": [{ "localId": 1, "slug": "l", "name": "L", "deviceTypeId": 257, "clusterIds": [6, 8], "outputBusId": 1 }]
+        }))
+        .unwrap();
+        ir.validate().map_err(|e| e.to_string())
+    };
+    let validate = |buses| validate_on("esp32c6-devkit", buses);
+
+    validate(vec![dimmer(1, 18), dimmer(2, 20), dimmer(3, 21)]).unwrap();
+    validate(vec![with(dimmer(1, 18), "min", 0.into())]).unwrap();
+    let first = || dimmer(1, 18);
+    let cases = [
+        (
+            vec![first(), dimmer(2, 20), dimmer(3, 21), dimmer(4, 22)],
+            "at most 3",
+        ),
+        (
+            vec![first(), with(dimmer(2, 20), "zeroCrossPin", 21.into())],
+            "share one zero-cross input",
+        ),
+        (
+            vec![first(), with(dimmer(2, 20), "zeroOffsetUs", 5.into())],
+            "share one zero-cross input",
+        ),
+        (vec![first(), dimmer(2, 18)], "GPIO18 is also used by bus 2"),
+        (
+            vec![
+                first(),
+                serde_json::json!({ "id": 2, "kind": "gpio_out", "pin": 19 }),
+            ],
+            "GPIO19 is also used by bus 2 (gpio_out)",
+        ),
+        (vec![dimmer(1, 19)], "must be different pins"),
+        (vec![with(first(), "max", 1.01.into())], "number in 0..1"),
+        (vec![with(first(), "max", 0.08.into())], "below"),
+        // Q16 0 means "full power" in the firmware struct.
+        (
+            vec![with(with(first(), "min", 0.into()), "max", 0.000001.into())],
+            "below",
+        ),
+        (vec![with(first(), "startBoostPower", 0.into())], "above 0"),
+        (vec![with(first(), "rampMs", 0.into())], "10..10000"),
+        (
+            vec![with(first(), "zeroOffsetUs", (-2001).into())],
+            "-2000..2000",
+        ),
+        (vec![with(first(), "startBoostMs", 2001.into())], "0..2000"),
+    ];
+    for (buses, expected) in cases {
+        let err = validate(buses).unwrap_err();
+        assert!(err.contains(expected), "expected `{expected}` in: {err}");
+    }
+    let err = validate_on("esp32c3-devkit", vec![first()]).unwrap_err();
+    assert!(err.contains("no MCPWM"), "{err}");
+}
+
+#[test]
+fn a_linked_bus_drives_one_endpoint_and_needs_on_off() {
+    let ir = |clusters: [u32; 2]| -> mf_js::DeviceBuildIR {
+        let ep = |id: u16, cluster: u32| serde_json::json!({ "localId": id, "slug": format!("e{id}"), "name": "E", "deviceTypeId": 256, "clusterIds": [cluster], "outputBusId": id });
+        serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "name": "d",
+            "buses": [{ "id": 1, "kind": "pwm", "pin": 4 }, { "id": 2, "kind": "pwm", "pin": 5 }],
+            "endpoints": [ep(1, clusters[0]), ep(2, clusters[1])]
+        }))
+        .unwrap()
+    };
+    // A fan has no OnOff to follow: its lambdas drive the bus.
+    assert_eq!(
+        ir([0x0006, 0x0202]).linked_outputs(),
+        [(1, 1)].into_iter().collect()
+    );
+    assert!(ir([0x0202, 0x0202]).required_sdk_features().is_empty());
+
+    let mut shared = ir([0x0006, 0x0006]);
+    shared.validate().unwrap();
+    shared.endpoints[1].output_bus_id = Some(1);
+    let err = shared.validate().unwrap_err().to_string();
+    assert!(err.contains("already drives another endpoint"), "{err}");
+}

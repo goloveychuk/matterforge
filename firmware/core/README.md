@@ -31,7 +31,7 @@ endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `../be
 |---|---|
 | `mf_abi` | header-only: `shared/include/mf_abi.h` + generated stdlib fingerprint |
 | `cluster_wrappers` | `libcluster_wrappers.a`: `core_dispatch.cpp` (weak empty `g_device_clusters` / `g_device_cluster_count`) + one object per `wrap_*` |
-| `hal_bridge` | 7 HAL primitives (gpio, i2c, pwm, adc, uart, rmt, kv); IRAM GPIO ISR → 16-byte events in a static DRAM queue |
+| `hal_bridge` | 8 HAL primitives (gpio, i2c, pwm, adc, uart, rmt, ac dimmer, kv); IRAM GPIO ISR → 16-byte events in a static DRAM queue; light outputs linked to an endpoint |
 | `mquickjs_rt` | mquickjs built from `../bench/components/mquickjs/upstream` + `shared/mquickjs/generated/mf_stdlib_32.h`; 19 `__mf.*` host functions; static `CONFIG_MF_VM_ARENA_SIZE` arena (32 KB C6, 24 KB H2) + bytecode copy of at most `CONFIG_MF_VM_BC_MAX_SIZE` (40 KB; static buffer on C6, heap block on H2); 50 ms interrupt watchdog |
 | `logic_loader` | `logic.lbc` validation + Ed25519 (self-contained one-shot/streaming verifier), A/B slot state with firmware binding, unified `mf_ota` engine, HTTP endpoint (Wi-Fi) |
 | `main` | `hw_irq_dispatch_task`, `matter_task` (aggregator EP1, bridged endpoints, Shadow Attribute Cache), `vm_task` (EventBus routing, timers, hot reload), `ota_storage_task`, `mf_matter_ota.cpp` (Matter OTA requestor glue) |
@@ -56,7 +56,21 @@ Lock/Unlock, Thermostat SetpointRaiseLower, ColorControl MoveToColorTemperature.
 
 **Bus config blobs** (Section 1, `u8 cfg[cfg_len]`, little-endian, zero-extended so fields are append-only) —
 see `components/hal_bridge/include/mf_hal.h` (`mf_cfg_gpio_in_t`, `mf_cfg_gpio_out_t`, `mf_cfg_i2c_t`,
-`mf_cfg_pwm_t`, `mf_cfg_adc_t`, `mf_cfg_uart_t`, `mf_cfg_rmt_tx_t`, `mf_cfg_rmt_led_t`).
+`mf_cfg_pwm_t`, `mf_cfg_adc_t`, `mf_cfg_uart_t`, `mf_cfg_rmt_tx_t`, `mf_cfg_rmt_led_t`, `mf_cfg_ac_dimmer_t`).
+
+**Linked light outputs** — a `pwm` or `ac_dimmer` bus with a non-zero `link_ep` follows the OnOff and CurrentLevel of
+that endpoint. The firmware sets it on the CHIP task, without the JS VM, so a lamp reacts while the VM is busy, reloading
+or stopped. `__mf.pwmSet` still works on such a bus until the next attribute change. A logic hot reload keeps an output
+running when its kind and config bytes are unchanged, so the lamp does not blink; all other outputs are closed and opened
+again. Writing CurrentLevel to NVS is deferred, so a fade does not write flash on every step.
+
+**AC dimmer** — a leading-edge (TRIAC) phase cut on MCPWM, for up to 3 gates on one zero-cross input. One MCPWM timer runs
+one cycle per mains half cycle. A filtered loop steers the length of the next cycle from hardware-timestamped zero-cross
+edges; an edge never moves a gate pulse directly, so noise on the input does not reach the lamp. Gate edges are compare
+events of the timer: the hardware makes them on time even when interrupts are late (flash writes, radio). Gates stay off
+until the loop has locked to the mains, and go off when it loses the lock. The tracker and the phase-cut maths are plain
+C (`mf_mains.h`), so the host test covers them. Needs `CONFIG_SOC_MCPWM_SUPPORTED` (ESP32-C6, ESP32-H2). Wiring, tuning
+and troubleshooting are in `packages/sdk/README.md`.
 
 **Endpoints** — each config endpoint becomes a bridged node under the aggregator (EP1). Its EndpointId is stable
 per slug (NVS `mf_ep`/`s<fnv1a32(slug)>`, monotonic `mf_ep`/`next_ep`). A bundle with a different
@@ -126,5 +140,6 @@ verifier, synthetic signed MFFW/MFOT envelopes in random chunk sizes, header pol
 (before the first archive) is the slot for the generated manifest; the shipped placeholder has no symbols, so the
 weak empty manifest applies and the relink reproduces the Core image. `tests/device_manifest_all12.{c,o}` is a
 golden manifest selecting all 12 wrappers. `sdk-manifest.json` carries chip, radio, stdlib_fingerprint,
-mquickjs_bc_version, abi_version, bin_bytes, ld_rel_path, elf2image arguments and the flash layout;
+mquickjs_bc_version, abi_version, bin_bytes, ld_rel_path, elf2image arguments, the flash layout, VM capacities, limits and
+`features` (`light_link`; `ac_dimmer` on chips with MCPWM), which `matterforge` and the web IDE check before they link;
 `verify.json` records the standalone relink check.

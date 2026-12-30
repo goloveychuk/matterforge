@@ -35,7 +35,7 @@ export interface MfHost {
      * `rxLen` 0 a plain write. Throws on NACK or timeout.
      */
     i2cWriteRead(busId: number, addr: number, tx: Uint8Array, rxLen: number): Uint8Array;
-    /** Duty cycle as Q16 fixed point: 0 = off, 65536 = fully on. */
+    /** Duty cycle of a pwm bus or brightness of an ac_dimmer bus, as Q16 fixed point: 0 = off, 65536 = fully on. */
     pwmSet(busId: number, dutyQ16: number): void;
     adcReadMv(busId: number): number;
     uartWrite(busId: number, data: Uint8Array): void;
@@ -227,6 +227,13 @@ export interface I2cProxy extends BusProxy {
 export interface PwmProxy extends BusProxy {
     /** Duty cycle 0..1. */
     set(duty: number): void;
+}
+export interface AcDimmerProxy extends BusProxy {
+    /**
+     * Brightness: 0 = off, just above 0..1 = the bus's `min`..`max` power. When the bus is the `output` of an endpoint,
+     * the next OnOff or CurrentLevel change of that endpoint overrides it.
+     */
+    set(brightness: number): void;
 }
 export interface AdcProxy extends BusProxy {
     readMv(): number;

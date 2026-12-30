@@ -20,8 +20,9 @@
 #      sdk-manifest.json                 chip, radio, stdlib_fingerprint, mquickjs_bc_version, abi_version,
 #                                        bin_bytes, ld_rel_path, elf2image + flash layout, wrapper table,
 #                                        OTA capabilities (Matter BDX, HTTP POST /api/ota, envelopes, cluster bits),
-#                                        VM capacities (vm.arena_bytes / bytecode_max_bytes / bytecode_storage) and
-#                                        limits.max_device_endpoints, all read from the build's sdkconfig
+#                                        VM capacities (vm.arena_bytes / bytecode_max_bytes / bytecode_storage),
+#                                        limits.max_device_endpoints and the optional firmware features (light_link,
+#                                        ac_dimmer), all read from the build's sdkconfig
 # 3. verifies in a fresh network-less container that only sees the SDK directory:
 #      cd dist/sdks/<sdk> && bin/riscv32-esp-elf-ld @link.rsp -o firmware.elf
 #    reproduces the Core image byte-for-byte (elf2image), and that the all-12 manifest relinks and fits ota_0.
@@ -424,6 +425,8 @@ manifest = {
         # MF_MAX_ENDPOINTS (main/mf_core.h) = ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT - root EP0 - aggregator EP1
         "max_device_endpoints": int(kconfig("ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT", "16")) - 2,
     },
+    # Optional firmware features (DESIGN.md 2.2): the CLI / web IDE refuse a device that needs one this SDK lacks
+    "features": ["light_link"] + (["ac_dimmer"] if kconfig("SOC_MCPWM_SUPPORTED") == "y" else []),
     "contents": {
         "archives": len(archives),
         "objects": len(objects),

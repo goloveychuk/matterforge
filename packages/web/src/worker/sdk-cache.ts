@@ -269,6 +269,7 @@ export interface SdkManifest {
     /** Absent in SDKs packaged before the firmware exported its capacities. */
     vm?: SdkVmLimits;
     limits?: SdkLimits;
+    features?: string[];
     elf2image: { chip: string; args: string[] };
     flash: { files: Record<string, string>; settings: { flash_mode: string; flash_size: string; flash_freq: string } };
     cluster_wrappers: { slug: string; cluster_id: number; symbol: string }[];

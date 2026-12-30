@@ -4,6 +4,7 @@
  */
 
 import type {
+    AcDimmerProxy,
     AdcProxy,
     DeviceCtx,
     DimmableLightProxy,
@@ -124,6 +125,10 @@ export interface I2cBus extends BusHandle<"i2c", I2cProxy> {
 export interface PwmBus extends BusHandle<"pwm", PwmProxy> {
     readonly pin: number;
 }
+export interface AcDimmerBus extends BusHandle<"ac_dimmer", AcDimmerProxy> {
+    readonly gatePin: number;
+    readonly zeroCrossPin: number;
+}
 export interface AdcBus extends BusHandle<"adc", AdcProxy> {
     readonly pin: number;
 }
@@ -139,7 +144,7 @@ export interface RmtLedBus extends BusHandle<"rmt_led", RmtLedProxy> {
     readonly ledCount: number;
 }
 
-export type AnyBusHandle = GpioInBus | GpioOutBus | I2cBus | PwmBus | AdcBus | UartBus | RmtTxBus | RmtLedBus;
+export type AnyBusHandle = GpioInBus | GpioOutBus | I2cBus | PwmBus | AcDimmerBus | AdcBus | UartBus | RmtTxBus | RmtLedBus;
 export type AnyHandle = AnyEndpointHandle | AnyBusHandle;
 
 export interface DeviceModuleRef {

@@ -4,7 +4,7 @@
  */
 
 import type { DeviceModuleMain, MatterCommandArg, MatterValue, MfHost } from "./device-runtime.js";
-import type { DeviceBuildIR, LambdaIR } from "./ir.ts";
+import { linkedOutputs, type DeviceBuildIR, type LambdaIR } from "./ir.ts";
 import { createDispatcher, createRuntime, type Dispatcher } from "./runtime/runtime.device.ts";
 
 export interface MfCall {
@@ -25,6 +25,11 @@ export interface MockMf extends MfHost {
     /** Answers `i2cWriteRead`; defaults to empty reads. */
     i2c?: (busId: number, addr: number, tx: Uint8Array, rxLen: number) => Uint8Array;
     gpioLevels: Map<number, 0 | 1>;
+    /**
+     * Output brightness (or duty) 0..1 of each pwm and ac_dimmer bus, by bus ID. Written by `pwmSet` and, for the
+     * `output` of an endpoint, by the OnOff and CurrentLevel link the firmware runs (set up by `simulate`).
+     */
+    readonly brightness: Map<number, number>;
     /** Called whenever a stored attribute value changes (the firmware's EventBus `matter_attr` events). */
     onAttributeChange?: (ep: number, cluster: number, attr: number, value: MatterValue) => void;
     /** Stores an attribute value, notifying `onAttributeChange` if it changed. */
@@ -42,6 +47,7 @@ export function createMockMf(): MockMf {
         attributes: new Map(),
         timers: new Map(),
         gpioLevels: new Map(),
+        brightness: new Map(),
         now: 0,
         log(level, msg) {
             record("log", level, msg);
@@ -75,6 +81,7 @@ export function createMockMf(): MockMf {
         },
         pwmSet(busId, dutyQ16) {
             record("pwmSet", busId, dutyQ16);
+            mf.brightness.set(busId, dutyQ16 >= 65535 ? 1 : Math.max(dutyQ16, 0) / 65536);
         },
         adcReadMv(busId) {
             record("adcReadMv", busId);
@@ -177,6 +184,16 @@ export function simulate(
             inner.dispatch(handlerId, arg);
         },
     };
+
+    // Linked light outputs: the firmware sets them from the endpoint's attributes, before any lambda sees the change
+    const links = linkedOutputs(ir);
+    const driveOutput = ({ endpoint, bus }: (typeof links)[number]) => {
+        const on = mf.matterGet(endpoint.localId, 0x0006, 0x0000) === true;
+        const level = endpoint.clusterIds.includes(0x0008) ? mf.matterGet(endpoint.localId, 0x0008, 0x0000) : null;
+        mf.brightness.set(bus.id, !on ? 0 : typeof level === "number" ? Math.min(level / 254, 1) : 1);
+    };
+    links.forEach(driveOutput);
+
     dispatcher.init();
 
     const intervals = ir.lambdas
@@ -194,6 +211,9 @@ export function simulate(
     // EventBus: attribute changes reach the lambdas watching the endpoint's primary cluster, up to MF_EVENT_MAX_HOPS deep
     let hops = 0;
     mf.onAttributeChange = (ep, cluster, attr, value) => {
+        if ((cluster === 0x0006 || cluster === 0x0008) && attr === 0x0000) {
+            links.filter(link => link.endpoint.localId === ep).forEach(driveOutput);
+        }
         const endpoint = ir.endpoints.find(e => e.localId === ep);
         if (endpoint?.clusterIds[0] !== cluster || hops >= 4) {
             return;

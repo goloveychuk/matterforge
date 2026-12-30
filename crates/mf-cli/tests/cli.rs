@@ -579,6 +579,55 @@ fn build_rejects_a_bundle_over_the_sdk_limits_before_linking() {
 }
 
 #[test]
+fn a_dimmer_needs_an_sdk_with_the_firmware_features() {
+    let dir = init_project("sdk-features");
+    std::fs::write(
+        dir.join("device.ts"),
+        r#"import { boards, defineDevice } from "@matterforge/sdk";
+export default defineDevice({ name: "dimmer", board: boards.esp32c6_devkit, radio: "wifi" }, (dev) => {
+  dev.matter.dimmableLight({ id: "lamp", output: dev.acDimmer({ gatePin: 18, zeroCrossPin: 19 }) });
+});
+"#,
+    )
+    .unwrap();
+    let sdk = dir.parent().unwrap().join("sdk");
+    std::fs::create_dir_all(&sdk).unwrap();
+    std::fs::write(sdk.join("link.rsp"), "").unwrap();
+    std::fs::write(
+        sdk.join("sdk-manifest.json"),
+        r#"{ "sdk": "esp32c6-wifi", "chip": "esp32c6", "radio": "wifi" }"#,
+    )
+    .unwrap();
+    // Both the full build and the logic-only path, which replaces only the bundle on a device with the SDK's firmware
+    for args in [&["build"][..], &["flash", "--logic-only"]] {
+        let out = bin()
+            .current_dir(&dir)
+            .args(args)
+            .arg("--sdk")
+            .arg(&sdk)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(
+            err.contains("needs light_link and ac_dimmer, but the esp32c6-wifi Core SDK")
+                && err.contains("too old"),
+            "{args:?}: {err}"
+        );
+    }
+
+    let out = ok(bin()
+        .arg("info")
+        .arg(dir.join(".matterforge/build/logic.lbc"))
+        .output()
+        .unwrap());
+    assert!(
+        out.contains("#1 ac_dimmer gate=18 zero_cross=19") && out.contains("linked to endpoint 1"),
+        "{out}"
+    );
+}
+
+#[test]
 fn check_accepts_the_esp32h2_board_with_its_thread_default() {
     let dir = init_project("h2-board");
     std::fs::write(

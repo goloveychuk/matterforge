@@ -23,6 +23,8 @@ function busPins(bus: BusIR): [string, number][] {
             return [["SDA", bus.sda], ["SCL", bus.scl]];
         case "uart":
             return [["TX", bus.tx], ["RX", bus.rx]];
+        case "ac_dimmer":
+            return [["GATE", bus.gatePin], ["ZERO-CROSS", bus.zeroCrossPin]];
         default:
             return [[bus.kind.toUpperCase(), bus.pin]];
     }
@@ -46,6 +48,19 @@ function busParams(bus: BusIR): string {
             return `${bus.resolutionHz / 1e6} MHz ticks`;
         case "rmt_led":
             return `${bus.ledCount}× ${bus.chipset} ${bus.colorOrder}`;
+        case "ac_dimmer": {
+            const percent = (power: number) => `${+(power * 100).toFixed(1)}`;
+            return [
+                `power ${percent(bus.min)}–${percent(bus.max)} %`,
+                `ramp ${bus.rampMs} ms`,
+                bus.inverted && "active low",
+                bus.zeroCrossPull !== "none" && `zero-cross pull ${bus.zeroCrossPull}`,
+                bus.zeroOffsetUs && `zero offset ${bus.zeroOffsetUs} µs`,
+                bus.startBoostMs && `start boost ${bus.startBoostMs} ms at ${percent(bus.startBoostPower)} %`,
+            ]
+                .filter(Boolean)
+                .join(", ");
+        }
     }
 }
 
@@ -110,7 +125,8 @@ export function renderTopology(state: TopologyState): HTMLElement {
     const used = new Map<number, string>();
     for (const bus of ir.buses) {
         for (const [role, pin] of busPins(bus)) {
-            used.set(pin, `${role} · ${bus.kind} #${bus.id}`);
+            // AC dimmers share their zero-cross pin: list every bus on it
+            used.set(pin, [used.get(pin), `${role} · ${bus.kind} #${bus.id}`].filter(Boolean).join("\n"));
         }
     }
 

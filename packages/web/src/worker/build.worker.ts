@@ -15,7 +15,7 @@ import { elfSizeReport, parseElf32 } from "../toolchain/elf.ts";
 import { elf2image, elf2imageOptionsFromArgs } from "../toolchain/elf2image.ts";
 import { compileWasm, type EmscriptenFactory } from "../toolchain/emscripten.ts";
 import { linkedWrappers, WasmLinker, type LdModule } from "../toolchain/ld.ts";
-import { sdkLimitErrors } from "../toolchain/limits.ts";
+import { requiredSdkFeatures, sdkLimitErrors } from "../toolchain/limits.ts";
 import { emitDeviceManifest, manifestClusters } from "../toolchain/manifest.ts";
 import { MqjsCompiler, type MqjsModule } from "../toolchain/mqjs.ts";
 import { MfWasm } from "../wasm/mf-wasm.ts";
@@ -195,7 +195,11 @@ async function build(req: BuildRequest) {
     if (sdk.manifest.radio !== ir.radio && !(ir.radio === "thread" && sdk.manifest.radio.startsWith("thread"))) {
         throw new StepFailed(`device.ts declares radio "${ir.radio}" but the ${req.target} SDK is ${sdk.manifest.radio}`);
     }
-    const overLimit = sdkLimitErrors(sdk.manifest, { bytecodeBytes: bytecode?.length, endpointCount: ir.endpoints.length });
+    const overLimit = sdkLimitErrors(sdk.manifest, {
+        bytecodeBytes: bytecode?.length,
+        endpointCount: ir.endpoints.length,
+        features: requiredSdkFeatures(ir),
+    });
     if (overLimit.length) {
         throw new StepFailed(overLimit.join("\n"));
     }

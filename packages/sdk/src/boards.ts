@@ -21,8 +21,14 @@ export interface Board<Gpio extends number = number> {
     readonly shared: Readonly<Record<number, string>>;
     /** ADC1 capable pins. */
     readonly adc: readonly Gpio[];
-    /** Peripheral instance limits. */
-    readonly limits: { readonly i2c: number; readonly uart: number; readonly rmtTx: number; readonly ledc: number };
+    /** Peripheral instance limits. `acDimmer` is 0 on chips without MCPWM. */
+    readonly limits: {
+        readonly i2c: number;
+        readonly uart: number;
+        readonly rmtTx: number;
+        readonly ledc: number;
+        readonly acDimmer: number;
+    };
 }
 
 export type GpioOf<B extends Board> = B extends Board<infer G> ? G : number;
@@ -51,7 +57,7 @@ const esp32c6_devkit = {
     strapping: { 4: "MTMS", 5: "MTDI", 8: "boot mode (on-board RGB LED)", 9: "BOOT button", 15: "JTAG source" },
     shared: { 8: "on-board WS2812 RGB LED", 12: "USB D-", 13: "USB D+", 16: "UART0 TX (console)", 17: "UART0 RX (console)" },
     adc: range(0, 1, 2, 3, 4, 5, 6),
-    limits: { i2c: 2, uart: 1, rmtTx: 2, ledc: 6 },
+    limits: { i2c: 2, uart: 1, rmtTx: 2, ledc: 6, acDimmer: 3 },
 } as const satisfies Board;
 
 /** Espressif ESP32-C3-DevKitM-1 (ESP32-C3-MINI-1-N4, 4 MB flash). */
@@ -74,7 +80,7 @@ const esp32c3_devkit = {
     strapping: { 2: "boot mode", 8: "boot mode (on-board RGB LED)", 9: "BOOT button" },
     shared: { 8: "on-board WS2812 RGB LED", 18: "USB D-", 19: "USB D+", 20: "UART0 RX (console)", 21: "UART0 TX (console)" },
     adc: range(0, 1, 2, 3, 4),
-    limits: { i2c: 1, uart: 1, rmtTx: 2, ledc: 6 },
+    limits: { i2c: 1, uart: 1, rmtTx: 2, ledc: 6, acDimmer: 0 },
 } as const satisfies Board;
 
 /** Espressif ESP32-H2-DevKitM-1 (ESP32-H2-MINI-1-N4, 4 MB flash). Thread and Bluetooth LE only: no Wi-Fi. */
@@ -101,7 +107,7 @@ const esp32h2_devkit = {
     strapping: { 2: "MTMS", 3: "MTDO", 8: "boot mode (on-board RGB LED)", 9: "BOOT button", 25: "JTAG source" },
     shared: { 8: "on-board WS2812 RGB LED", 23: "UART0 RX (console)", 24: "UART0 TX (console)", 26: "USB D-", 27: "USB D+" },
     adc: range(1, 2, 3, 4, 5),
-    limits: { i2c: 2, uart: 1, rmtTx: 2, ledc: 6 },
+    limits: { i2c: 2, uart: 1, rmtTx: 2, ledc: 6, acDimmer: 3 },
 } as const satisfies Board;
 
 export const boards = { esp32c6_devkit, esp32c3_devkit, esp32h2_devkit } as const;

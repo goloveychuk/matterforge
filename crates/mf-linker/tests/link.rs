@@ -404,4 +404,21 @@ fn sdk_manifest_limits_are_optional_and_enforced() {
             && err.contains("at most 6"),
         "{err}"
     );
+
+    // Features: unlike a limit, a missing `features` key means the firmware has none of them.
+    old.check_features(&[]).unwrap();
+    let err = old
+        .check_features(&["light_link", "ac_dimmer"])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("needs light_link and ac_dimmer")
+            && err.contains("esp32c6-wifi Core SDK")
+            && err.contains("too old")
+            && err.contains("updated, or rebuilt"),
+        "{err}"
+    );
+    let new = load(r#"{ "chip": "esp32c6", "features": ["light_link", "other"] }"#);
+    new.check_features(&["light_link"]).unwrap();
+    assert!(new.check_features(&["light_link", "ac_dimmer"]).is_err());
 }

@@ -26,7 +26,7 @@ pub use image::{elf_to_esp_bin, flash_settings, parse_chip};
 pub use sdk::link_firmware;
 pub use sdk::{
     default_sdk_cache_dir, resolve_sdk_dir, FlashLayout, LinkReport, SdkManifest,
-    MANIFEST_OBJ_PLACEHOLDER, SDK_MANIFEST_FILE,
+    MANIFEST_OBJ_PLACEHOLDER, SDK_FEATURE_AC_DIMMER, SDK_FEATURE_LIGHT_LINK, SDK_MANIFEST_FILE,
 };
 
 /// `logic_a` partition offset (`DESIGN.md §3`).

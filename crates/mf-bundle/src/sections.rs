@@ -14,10 +14,11 @@ pub enum BusKind {
     Uart = 6,
     RmtTx = 7,
     RmtLed = 8,
+    AcDimmer = 9,
 }
 
 impl BusKind {
-    pub const ALL: [BusKind; 8] = [
+    pub const ALL: [BusKind; 9] = [
         BusKind::GpioIn,
         BusKind::GpioOut,
         BusKind::I2c,
@@ -26,6 +27,7 @@ impl BusKind {
         BusKind::Uart,
         BusKind::RmtTx,
         BusKind::RmtLed,
+        BusKind::AcDimmer,
     ];
 
     pub fn from_u8(v: u8) -> Option<Self> {
@@ -43,6 +45,7 @@ impl BusKind {
             BusKind::Uart => "uart",
             BusKind::RmtTx => "rmt_tx",
             BusKind::RmtLed => "rmt_led",
+            BusKind::AcDimmer => "ac_dimmer",
         }
     }
 
@@ -56,11 +59,12 @@ impl BusKind {
             BusKind::GpioIn => 6,
             BusKind::GpioOut => 4,
             BusKind::I2c => 12,
-            BusKind::Pwm => 9,
+            BusKind::Pwm => 11,
             BusKind::Adc => 2,
             BusKind::Uart => 14,
             BusKind::RmtTx => 9,
             BusKind::RmtLed => 4,
+            BusKind::AcDimmer => 18,
         }
     }
 }
@@ -123,11 +127,14 @@ pub struct EndpointConfig {
 /// | `gpio_in`  | 6  | `u8 pin, u8 pull (0 none/1 up/2 down), u8 active_low, u8 rsv, u16 debounce_ms` |
 /// | `gpio_out` | 4  | `u8 pin, u8 initial_level, u8 open_drain, u8 inverted` |
 /// | `i2c`      | 12 | `u8 sda, u8 scl, u8 port, u8 internal_pullup, u32 freq_hz, u16 clock_stretch_ms, u16 timeout_ms` |
-/// | `pwm`      | 9  | `u8 pin, u8 channel, u8 timer, u8 resolution_bits, u32 freq_hz, u8 inverted` |
+/// | `pwm`      | 11 | `u8 pin, u8 channel, u8 timer, u8 resolution_bits, u32 freq_hz, u8 inverted, u16 link_ep` (9 bytes without `link_ep` in older bundles) |
 /// | `adc`      | 2  | `u8 pin, u8 atten (0 default=12dB, 1=0dB, 2=2.5dB, 3=6dB, 4=12dB)` |
 /// | `uart`     | 14 | `u8 port, u8 tx, u8 rx, u8 de_re, u32 baud, u8 data_bits, u8 parity, u8 stop_bits, u8 frame_gap_ms, u16 rx_buf` |
 /// | `rmt_tx`   | 9  | `u8 pin, u8 rsv[3], u32 carrier_hz, u8 carrier_duty_pct` |
 /// | `rmt_led`  | 4  | `u8 pin, u8 order (0 GRB/1 RGB), u16 led_count` |
+/// | `ac_dimmer` | 18 | `u8 gate_pin, u8 zc_pin, u8 zc_pull, u8 inverted, u16 link_ep, u16 min_power, u16 max_power, u16 ramp_ms, i16 zc_offset_us, u16 boost_ms, u16 boost_power` |
+///
+/// `link_ep` is the `local_id` of the endpoint whose OnOff + CurrentLevel drive the output in firmware, 0 = none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BusConfig {
     pub bus_id: u8,
@@ -150,6 +157,26 @@ pub struct UartCfg {
     pub stop_bits: u8,
     pub frame_gap_ms: u8,
     pub rx_buf: u16,
+}
+
+/// `mf_cfg_ac_dimmer_t` fields. Powers are Q16 fractions of the full power of a resistive load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AcDimmerCfg {
+    pub gate_pin: u8,
+    pub zc_pin: u8,
+    /// 0 none, 1 up, 2 down.
+    pub zc_pull: u8,
+    pub inverted: bool,
+    pub link_ep: u16,
+    pub min_power: u16,
+    /// 0 = 65535.
+    pub max_power: u16,
+    /// 0 = 400 ms.
+    pub ramp_ms: u16,
+    pub zc_offset_us: i16,
+    pub boost_ms: u16,
+    /// 0 = 30 %.
+    pub boost_power: u16,
 }
 
 impl BusConfig {
@@ -203,6 +230,7 @@ impl BusConfig {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn pwm(
         bus_id: u8,
         pin: u8,
@@ -211,10 +239,12 @@ impl BusConfig {
         resolution_bits: u8,
         freq_hz: u32,
         inverted: bool,
+        link_ep: u16,
     ) -> Self {
         let mut cfg = vec![pin, channel, timer, resolution_bits];
         cfg.extend_from_slice(&freq_hz.to_le_bytes());
         cfg.push(inverted as u8);
+        cfg.extend_from_slice(&link_ep.to_le_bytes());
         Self {
             bus_id,
             kind: BusKind::Pwm,
@@ -265,19 +295,41 @@ impl BusConfig {
         }
     }
 
-    /// Human-readable rendering of the kind-specific struct (for `matterforge info`).
-    pub fn describe(&self) -> String {
-        let c = &self.cfg;
-        if c.len() != self.kind.cfg_len() {
-            return format!("{} cfg={:02x?}", self.kind.as_str(), c);
+    pub fn ac_dimmer(bus_id: u8, d: AcDimmerCfg) -> Self {
+        let mut cfg = vec![d.gate_pin, d.zc_pin, d.zc_pull, d.inverted as u8];
+        for v in [d.link_ep, d.min_power, d.max_power, d.ramp_ms] {
+            cfg.extend_from_slice(&v.to_le_bytes());
         }
+        cfg.extend_from_slice(&d.zc_offset_us.to_le_bytes());
+        cfg.extend_from_slice(&d.boost_ms.to_le_bytes());
+        cfg.extend_from_slice(&d.boost_power.to_le_bytes());
+        Self {
+            bus_id,
+            kind: BusKind::AcDimmer,
+            cfg,
+        }
+    }
+
+    /// Human-readable rendering of the kind-specific struct (for `matterforge info`). Like the firmware, it reads
+    /// the missing tail of a shorter blob (written before a field was appended) as zeros.
+    pub fn describe(&self) -> String {
+        if self.cfg.is_empty() || self.cfg.len() > self.kind.cfg_len() {
+            return format!("{} cfg={:02x?}", self.kind.as_str(), self.cfg);
+        }
+        let mut c = self.cfg.clone();
+        c.resize(self.kind.cfg_len(), 0);
+        let pull = |v: u8| *["none", "up", "down"].get(v as usize).unwrap_or(&"?");
+        let link = |ep: u16| match ep {
+            0 => String::new(),
+            ep => format!(" linked to endpoint {ep}"),
+        };
         let u16_at = |o: usize| u16::from_le_bytes([c[o], c[o + 1]]);
         let u32_at = |o: usize| u32::from_le_bytes(c[o..o + 4].try_into().unwrap());
         match self.kind {
             BusKind::GpioIn => format!(
                 "gpio_in pin={} pull={} active_low={} debounce={}ms",
                 c[0],
-                ["none", "up", "down"].get(c[1] as usize).unwrap_or(&"?"),
+                pull(c[1]),
                 c[2] != 0,
                 u16_at(4)
             ),
@@ -301,13 +353,14 @@ impl BusConfig {
                 u16_at(10)
             ),
             BusKind::Pwm => format!(
-                "pwm pin={} channel={} timer={} res={}bit freq={}Hz inverted={}",
+                "pwm pin={} channel={} timer={} res={}bit freq={}Hz inverted={}{}",
                 c[0],
                 c[1],
                 c[2],
                 c[3],
                 u32_at(4),
-                c[8] != 0
+                c[8] != 0,
+                link(u16_at(9))
             ),
             BusKind::Adc => format!(
                 "adc pin={} atten={}",
@@ -333,6 +386,26 @@ impl BusConfig {
                 if c[1] == 1 { "RGB" } else { "GRB" },
                 u16_at(2)
             ),
+            BusKind::AcDimmer => {
+                let or = |v: u16, default: u16| if v == 0 { default } else { v };
+                let pct = |q16: u16| f64::from(q16) * 100.0 / 65535.0;
+                format!(
+                    "ac_dimmer gate={} zero_cross={} pull={} inverted={} power={:.1}..{:.1}% ramp={}ms offset={}us boost={}{}",
+                    c[0],
+                    c[1],
+                    pull(c[2]),
+                    c[3] != 0,
+                    pct(u16_at(6)),
+                    pct(or(u16_at(8), 65535)),
+                    or(u16_at(10), 400),
+                    u16_at(12) as i16,
+                    match u16_at(14) {
+                        0 => "none".into(),
+                        ms => format!("{ms}ms@{:.1}%", pct(or(u16_at(16), 19661))),
+                    },
+                    link(u16_at(4))
+                )
+            }
         }
     }
 }

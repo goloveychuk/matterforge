@@ -34,6 +34,15 @@ defineDevice({ name: "types", board: boards.esp32c3_devkit }, dev => {
     dev.matter.dimmableLight({ id: "x", features: { level_control: ["Dimming"] } });
 });
 
+defineDevice({ name: "types-dimmer", board: boards.esp32c6_devkit }, dev => {
+    const out = dev.acDimmer({ gatePin: 18, zeroCrossPin: 19 });
+    dev.matter.dimmableLight({ id: "lamp", output: out }).onChange({ out }, (_ctx, env) => env.out.set(0.5));
+    // @ts-expect-error GPIO30 is SPI flash on the ESP32-C6
+    dev.acDimmer({ gatePin: 30, zeroCrossPin: 19 });
+    // @ts-expect-error an AC dimmer has no color
+    dev.matter.extendedColorLight({ id: "color", output: out });
+});
+
 const mod = defineModule((dev, options: { pin: number }) => dev.gpioOut({ pin: options.pin }));
 defineDevice({ name: "types2", board: boards.esp32c6_devkit, radio: "thread" }, dev => {
     const relay = dev.use(mod({ pin: 4 }));

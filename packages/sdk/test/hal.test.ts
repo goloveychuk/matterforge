@@ -3,7 +3,17 @@ import { describe, it } from "node:test";
 import { bme280 } from "@matterforge/driver-bme280";
 import { sht4x } from "@matterforge/driver-sht4x";
 import { smartSwitch } from "@matterforge/driver-smart-switch";
-import { boards, defineDevice, defineModule, getBuildWarnings, MatterForgeError, type DeviceBuilder } from "../src/index.ts";
+import {
+    boards,
+    defineDevice,
+    defineModule,
+    getBuildWarnings,
+    MatterForgeError,
+    type AcDimmerOptions,
+    type DeviceBuilder,
+} from "../src/index.ts";
+import { loadDevice } from "../src/node.ts";
+import { simulate } from "../src/sim.ts";
 
 const THIS_FILE = /hal\.test\.ts:\d+:\d+/g;
 
@@ -79,6 +89,138 @@ describe("GPIO claims", () => {
                 }),
             /i2c "i2c" \(at .*\): ESP32-C3-DevKitM-1 has only 1 I2C controller\(s\)/,
         );
+    });
+});
+
+describe("AC dimmers", () => {
+    const PINS = { gatePin: 18, zeroCrossPin: 19 };
+    const build = (...dimmers: AcDimmerOptions[]) =>
+        defineDevice({ name: "dimmers", board: boards.esp32c6_devkit }, dev => {
+            lamp(dev);
+            dimmers.forEach((options, i) => (dev as DeviceBuilder).acDimmer({ label: `d${i + 1}`, ...options }));
+        });
+
+    it("lowers examples/dimmer to the DESIGN.md §2.4 bus shape with the defaults filled in", async () => {
+        const { ir, warnings } = await loadDevice(new URL("../../../examples/dimmer/device.ts", import.meta.url).pathname);
+        assert.deepEqual(ir.buses, [
+            {
+                id: 1,
+                kind: "ac_dimmer",
+                gatePin: 18,
+                zeroCrossPin: 19,
+                zeroCrossPull: "none",
+                inverted: false,
+                min: 0.08,
+                max: 0.95,
+                rampMs: 400,
+                zeroOffsetUs: 0,
+                startBoostMs: 0,
+                startBoostPower: 0.3,
+            },
+        ]);
+        assert.equal(ir.endpoints[0].outputBusId, 1);
+        assert.deepEqual(warnings, []);
+        assert.deepEqual(build(PINS).buses, ir.buses, "min and max default to the example's values");
+    });
+
+    it("shares the zero-cross pin between up to 3 dimmers, but with nothing else", () => {
+        const three = [18, 20, 21].map(gatePin => ({ gatePin, zeroCrossPin: 19 }));
+        assert.equal(build(...three).buses.length, 3);
+        assert.throws(() => build(...three, { gatePin: 22, zeroCrossPin: 19 }), /acDimmer "d4" .*has only 3 MCPWM outputs for AC dimmers/);
+        assert.throws(() => build(PINS, { gatePin: 19, zeroCrossPin: 19 }), /"d2" .*gatePin and zeroCrossPin must be different pins/);
+        assert.throws(() => build(PINS, PINS), /GPIO18 conflict: already claimed by acDimmer "d1" .*claimed again by acDimmer "d2"/);
+        const withOutput = (first: boolean) =>
+            defineDevice({ name: "zc-conflict", board: boards.esp32c6_devkit }, dev => {
+                lamp(dev);
+                if (first) dev.gpioOut({ pin: 19 });
+                dev.acDimmer({ gatePin: 18, zeroCrossPin: 19 });
+                dev.gpioOut({ pin: 19 });
+            });
+        assert.throws(() => withOutput(false), /GPIO19 conflict: already claimed by acDimmer .*claimed again by gpioOut/);
+        assert.throws(() => withOutput(true), /GPIO19 conflict: already claimed by gpioOut .*claimed again by acDimmer/);
+    });
+
+    it("rejects dimmers that disagree on the zero-cross input, naming both", () => {
+        const second = { gatePin: 20, zeroCrossPin: 19 };
+        assert.throws(
+            () => build(PINS, { ...second, zeroCrossPin: 21 }),
+            /acDimmer "d2" .*: zeroCrossPin is 21, but acDimmer "d1" .* has 19; all AC dimmers of a device share one zero-cross input/,
+        );
+        assert.throws(() => build({ ...PINS, zeroCrossPull: "up" }, second), /zeroCrossPull is "none", but acDimmer "d1" .* has "up"/);
+        assert.throws(() => build(PINS, { ...second, zeroOffsetUs: -50 }), /zeroOffsetUs is -50, but acDimmer "d1" .* has 0/);
+    });
+
+    it("rejects values out of range and chips without MCPWM", () => {
+        const bad = (options: Partial<AcDimmerOptions>, message: RegExp) => assert.throws(() => build({ ...PINS, ...options }), message);
+        bad({ min: 0.5, max: 0.5 }, /min \(0\.5\) must be below max \(0\.5\)/);
+        bad({ min: -0.1 }, /min must be a number in 0\.\.1, got -0\.1/);
+        bad({ max: 95 }, /max must be a number in 0\.\.1, got 95/);
+        bad({ max: Number.NaN }, /max must be a number in 0\.\.1/);
+        bad({ rampMs: 9 }, /rampMs must be an integer in 10\.\.10000/);
+        bad({ zeroOffsetUs: 2001 }, /zeroOffsetUs must be an integer in -2000\.\.2000/);
+        bad({ startBoostMs: 2001 }, /startBoostMs must be an integer in 0\.\.2000/);
+        bad({ startBoostPower: 0 }, /startBoostPower must be above 0/);
+        assert.equal(build({ ...PINS, min: 0, max: 1 }).buses.length, 1);
+        assert.throws(
+            () => defineDevice({ name: "c3-dimmer", board: boards.esp32c3_devkit }, dev => void dev.acDimmer({ gatePin: 4, zeroCrossPin: 5 })),
+            /ESP32-C3-DevKitM-1 has no MCPWM peripheral, which AC dimmers need/,
+        );
+    });
+
+    it("warns about strapping and shared pins once per pin", () => {
+        const ir = build({ gatePin: 9, zeroCrossPin: 12 }, { gatePin: 18, zeroCrossPin: 12 });
+        assert.deepEqual(getBuildWarnings(ir), [
+            `acDimmer "d1": zeroCrossPin GPIO12 is also wired to the USB D- on ESP32-C6-DevKitC-1`,
+            `acDimmer "d1": gatePin GPIO9 is a strapping pin (BOOT button); an external pull-up/down can change the boot mode`,
+        ]);
+    });
+
+    it("drives onOffLight and dimmableLight, not extendedColorLight", () => {
+        const light = (kind: "onOffLight" | "dimmableLight" | "extendedColorLight") =>
+            defineDevice({ name: "outputs", board: boards.esp32c6_devkit }, dev => {
+                dev.matter[kind]({ id: "lamp", output: dev.acDimmer({ gatePin: 18, zeroCrossPin: 19 }) as never });
+            }).endpoints[0].outputBusId;
+        assert.equal(light("onOffLight"), 1);
+        assert.equal(light("dimmableLight"), 1);
+        assert.throws(() => light("extendedColorLight"), /output cannot be a acDimmer bus \(allowed: rmtLed, pwm\)/);
+    });
+});
+
+describe("simulated light outputs", () => {
+    const ir = defineDevice({ name: "links", board: boards.esp32c6_devkit }, dev => {
+        const dimmer = dev.acDimmer({ gatePin: 18, zeroCrossPin: 19 });
+        const pwm = dev.pwm({ pin: 20 });
+        const relay = dev.gpioOut({ pin: 21 });
+        dev.matter.dimmableLight({ id: "dimmed", output: dimmer });
+        dev.matter.onOffLight({ id: "strip", output: pwm });
+        dev.matter.onOffLight({ id: "relay", output: relay });
+        dev.every(1000, { dimmer }, (_ctx, env) => env.dimmer.set(0.5));
+    });
+
+    it("follow OnOff and CurrentLevel through the firmware link", () => {
+        const { mf, setAttribute } = simulate(ir);
+        const outputs = () => [...mf.brightness];
+        assert.deepEqual(outputs(), [[1, 0], [2, 0]], "off at boot; gpio_out has no link");
+        setAttribute(1, 0x0008, 0x0000, 127);
+        assert.equal(mf.brightness.get(1), 0, "a level alone does not turn the lamp on");
+        setAttribute(1, 0x0006, 0x0000, true);
+        assert.equal(mf.brightness.get(1), 0.5);
+        setAttribute(1, 0x0008, 0x0000, 254);
+        setAttribute(2, 0x0006, 0x0000, true);
+        setAttribute(3, 0x0006, 0x0000, true);
+        assert.deepEqual(outputs(), [[1, 1], [2, 1]]);
+        setAttribute(1, 0x0006, 0x0000, false);
+        assert.equal(mf.brightness.get(1), 0);
+        assert.deepEqual(mf.calls.filter(c => c.fn === "pwmSet"), [], "no JS runs for the link");
+    });
+
+    it("are overridden by set() until the next attribute change", () => {
+        const { mf, advance, setAttribute } = simulate(ir);
+        advance(1000);
+        assert.deepEqual(mf.calls.filter(c => c.fn === "pwmSet").map(c => c.args), [[1, 32768]]);
+        assert.equal(mf.brightness.get(1), 0.5);
+        setAttribute(1, 0x0006, 0x0000, true);
+        assert.equal(mf.brightness.get(1), 1);
     });
 });
 

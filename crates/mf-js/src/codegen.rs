@@ -120,7 +120,8 @@ impl Bundler<'_> {
     }
 }
 
-/// An implicit handler driving an endpoint's `output` bus from its OnOff attribute.
+/// An implicit handler driving an endpoint's `gpio_out` or `rmt_led` `output` bus from its OnOff attribute. The firmware
+/// drives `pwm` and `ac_dimmer` outputs itself ([`DeviceBuildIR::linked_outputs`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputBinding {
     pub endpoint_slug: String,
@@ -148,7 +149,6 @@ pub fn output_bindings(ir: &DeviceBuildIR) -> Result<Vec<OutputBinding>, JsError
         };
         let body = match BusKind::parse(&bus.kind) {
             Some(BusKind::GpioOut) => format!("__mf.gpioWrite({bus_id}, arg ? 1 : 0);"),
-            Some(BusKind::Pwm) => format!("__mf.pwmSet({bus_id}, arg ? 65535 : 0);"),
             Some(BusKind::RmtLed) => {
                 let count = bus
                     .params
@@ -318,7 +318,7 @@ pub fn generate_runtime(
         );
     }
 
-    // Implicit handlers: endpoint `output` buses follow the OnOff attribute (Section 1 has no output field).
+    // Implicit handlers: gpio_out and rmt_led `output` buses follow the OnOff attribute.
     let bindings = output_bindings(ir)?;
     for b in &bindings {
         let _ = writeln!(
