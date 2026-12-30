@@ -20,6 +20,7 @@
 
 #include "mf_cluster_wrappers.h"
 #include "mf_core.h"
+#include "mf_hal.h"
 
 using namespace esp_matter;
 using namespace esp_matter::endpoint;
@@ -185,6 +186,7 @@ static esp_err_t attribute_cb(attribute::callback_type_t type, uint16_t endpoint
                               uint32_t attribute_id, esp_matter_attr_val_t *val, void *priv_data)
 {
     if (type != attribute::POST_UPDATE) return ESP_OK;
+    light_link_attribute_changed(endpoint_id, cluster_id, attribute_id); /* also for writes of a JS lambda */
     /* Writes issued by matter_task for a JS lambda were already cached + published by matterSet */
     if (s_applying && xTaskGetCurrentTaskHandle() == s_mt_task) return ESP_OK;
     uint16_t local = local_for_matter(endpoint_id);
@@ -272,6 +274,9 @@ static esp_err_t instantiate(const mf_logic_config_t *cfg)
         if (id + 1 > s_next_ep) s_next_ep = id + 1;
 
         add_device_type(ep, e->device_type_id, device_type_version(e->device_type_id));
+        /* A linked light comes back after a power cut as it was. Other outputs start at their configured level, because
+         * no JS handler runs for the restored attributes, so OnOff has to start as off with them. */
+        g_mf_restore_on_off = mf_hal_light_linked(e->local_id);
         for (uint8_t c = 0; c < e->cluster_count; c++) mf_core_create_cluster(ep, mf_rd32(e->cluster_ids + 4 * c), nullptr);
         cluster_t *bdbi = cluster::get(ep, chip::app::Clusters::BridgedDeviceBasicInformation::Id);
         if (bdbi && e->name_len) {
@@ -284,6 +289,7 @@ static esp_err_t instantiate(const mf_logic_config_t *cfg)
         set_parent_endpoint(ep, s_aggregator);
         endpoint::enable(ep);
         s_eps[s_ep_count++] = {e->local_id, id};
+        light_link_add(e->local_id, id);
         ESP_LOGI(TAG, "EP%u <- local %u '%.*s' (device type 0x%04x, %u clusters)", id, e->local_id, e->slug_len,
                  e->slug, e->device_type_id, e->cluster_count);
     }
