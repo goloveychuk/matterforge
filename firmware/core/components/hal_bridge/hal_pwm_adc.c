@@ -9,13 +9,17 @@ static const char *TAG = "mf_hal";
 
 /* ---- PWM ---- */
 
+static uint8_t pwm_bits(const mf_cfg_pwm_t *c)
+{
+    return c->resolution_bits ? c->resolution_bits : 13;
+}
+
 esp_err_t hal_pwm_open(mf_bus_t *b)
 {
-    mf_cfg_pwm_t *c = &b->u.pwm;
-    if (!c->resolution_bits) c->resolution_bits = 13;
+    const mf_cfg_pwm_t *c = &b->u.pwm;
     ledc_timer_config_t t = {
         .speed_mode = LEDC_LOW_SPEED_MODE,
-        .duty_resolution = (ledc_timer_bit_t)c->resolution_bits,
+        .duty_resolution = (ledc_timer_bit_t)pwm_bits(c),
         .timer_num = (ledc_timer_t)c->timer,
         .freq_hz = c->freq_hz ? c->freq_hz : 1000,
         .clk_cfg = LEDC_AUTO_CLK,
@@ -41,20 +45,13 @@ void hal_pwm_close(mf_bus_t *b)
     gpio_reset_pin(b->u.pwm.pin);
 }
 
-esp_err_t mf_hal_pwm_set(uint8_t bus_id, uint32_t duty_q16)
+esp_err_t hal_pwm_set_duty(mf_bus_t *b, uint32_t duty_q16)
 {
-    esp_err_t err = ESP_ERR_NOT_FOUND;
-    HAL_LOCK();
-    mf_bus_t *b = mf_hal_find(bus_id, MF_BUS_PWM);
-    if (b) {
-        uint32_t max = (1u << b->u.pwm.resolution_bits) - 1;
-        uint32_t duty = duty_q16 >= 0xFFFF ? max : (uint32_t)(((uint64_t)duty_q16 * max) >> 16);
-        ledc_channel_t ch = (ledc_channel_t)b->u.pwm.channel;
-        err = ledc_set_duty(LEDC_LOW_SPEED_MODE, ch, duty);
-        if (err == ESP_OK) err = ledc_update_duty(LEDC_LOW_SPEED_MODE, ch);
-    }
-    HAL_UNLOCK();
-    return err;
+    uint32_t max = (1u << pwm_bits(&b->u.pwm)) - 1;
+    uint32_t duty = duty_q16 >= 0xFFFF ? max : (uint32_t)(((uint64_t)duty_q16 * max) >> 16);
+    ledc_channel_t ch = (ledc_channel_t)b->u.pwm.channel;
+    esp_err_t err = ledc_set_duty(LEDC_LOW_SPEED_MODE, ch, duty);
+    return err == ESP_OK ? ledc_update_duty(LEDC_LOW_SPEED_MODE, ch) : err;
 }
 
 /* ---- ADC ---- */
