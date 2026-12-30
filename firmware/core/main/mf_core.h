@@ -4,6 +4,7 @@
  *   hw_irq_dispatch_task  debounced HAL events (GPIO click, UART frame) -> EventBus
  *   matter_task           Bridge/Aggregator EP1, bridged endpoint lifecycle, attribute writes (chip stack lock)
  *   vm_task               owns mquickjs + routes: EventBus routing, timers, periodic routes, hot reload, rollback
+ *   CHIP task             Matter stack; also drives the linked light outputs (light_link.cpp), so they need no VM
  *   ota_storage_task      30 s health gate (logic slot + firmware image, rolled back together), kv write-back
  *
  * OTA: Matter BDX (MfOtaImageProcessor, mf_matter_ota.cpp) and HTTP POST /api/ota (Wi-Fi only) both stream into
@@ -129,6 +130,16 @@ uint16_t matter_bridge_endpoint_count(void);
 void matter_bridge_set_vm_ready(bool ready);
 /* matterSet/matterGet/matterInvoke implementation (Shadow Attribute Cache) handed to mf_vm */
 const mf_vm_host_ops_t *matter_bridge_host_ops(void);
+
+/* ---- linked light outputs (light_link.cpp): OnOff + CurrentLevel -> mf_hal_light_set() ---- */
+
+/* CHIP stack lock held. Registers an endpoint, linked or not. */
+void light_link_add(uint16_t local_ep, uint16_t matter_ep);
+/* CHIP stack lock held. Call for every attribute change, whatever its source; ignores all but OnOff and CurrentLevel. */
+void light_link_attribute_changed(uint16_t matter_ep, uint32_t cluster_id, uint32_t attribute_id);
+/* vm_task, after the buses were (re)configured: brings every linked output to the current state of its endpoint. Takes
+ * the CHIP stack lock. */
+void light_link_sync(void);
 
 /* ---- Matter OTA (mf_matter_ota.cpp) ---- */
 

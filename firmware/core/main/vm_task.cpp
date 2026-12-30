@@ -24,15 +24,18 @@ static mf_logic_view_t s_view;
 static mf_logic_config_t s_cfg;
 static volatile int64_t s_loaded_at_us;
 
+/* Parks the light outputs instead of closing them, for the bundle that starts next. Every path that ends without a
+ * running bundle has to release them with mf_hal_reset(false). */
 static void stop_bundle(void)
 {
     matter_bridge_set_vm_ready(false);
     mf_vm_unload();
     event_bus_set_routes(NULL, 0);
-    mf_hal_reset();
+    mf_hal_reset(true);
 }
 
-/* Configures HAL buses, Matter endpoints (when allowed), routes, and runs the bytecode of a verified bundle. */
+/* Configures HAL buses, Matter endpoints (when allowed), routes, and runs the bytecode of a verified bundle. After a
+ * failure the caller starts another bundle or calls mf_hal_reset(false), see stop_bundle(). */
 static esp_err_t start_bundle(int slot, const mf_logic_view_t *view, char *msg, size_t msg_len)
 {
     const char *err = NULL;
@@ -62,6 +65,7 @@ static esp_err_t start_bundle(int slot, const mf_logic_view_t *view, char *msg, 
     }
     /* Endpoints are created once per boot; topology changes go through a reboot (see vm_reload) */
     if (cfg.endpoint_count && !matter_bridge_has_endpoints()) matter_bridge_instantiate(&cfg);
+    light_link_sync(); /* before the VM: the lamps do not depend on it */
     event_bus_set_routes(view->routes, view->routes_len);
     /* The VM's own error: ESP_ERR_NO_MEM means "short of RAM", not "bad bundle" */
     esp_err_t vm_err = mf_vm_load_bytecode(view->bytecode, view->bytecode_len);
@@ -89,7 +93,7 @@ static void boot_load(void)
         if (mf_logic_select_boot(&slot, &view, &err) != ESP_OK) {
             ESP_LOGW(TAG, "no runnable logic bundle (%s): Core idles until a Matter OTA / POST /api/ota",
                      err ? err : "?");
-            return;
+            break;
         }
         if (start_bundle(slot, &view, msg, sizeof(msg)) == ESP_OK) return;
         ESP_LOGE(TAG, "slot %d failed to start: %s", slot, msg);
@@ -97,6 +101,7 @@ static void boot_load(void)
         mf_logic_set_state(slot, MF_SLOT_INVALID);
         mf_logic_unmap(slot);
     }
+    mf_hal_reset(false);
 }
 
 static void handle_reload(vm_reload_req_t *req)
@@ -121,7 +126,9 @@ static void handle_reload(vm_reload_req_t *req)
     } else if (old_slot >= 0) {
         char ignored[64];
         ESP_LOGW(TAG, "live reload failed (%s): restoring slot %d", req->msg, old_slot);
-        start_bundle(old_slot, &old_view, ignored, sizeof(ignored));
+        if (start_bundle(old_slot, &old_view, ignored, sizeof(ignored)) != ESP_OK) mf_hal_reset(false);
+    } else {
+        mf_hal_reset(false);
     }
 }
 
@@ -152,6 +159,7 @@ static void watchdog_rollback(void)
             ESP_LOGE(TAG, "previous bundle failed too (%s): running without logic", msg);
         }
     }
+    if (s_slot == MF_LOGIC_SLOT_NONE) mf_hal_reset(false);
     mf_logic_unmap(bad);
 }
 

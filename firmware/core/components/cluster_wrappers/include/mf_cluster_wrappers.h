@@ -33,6 +33,11 @@ void *wrap_door_lock(void *endpoint, void *config);
 void *wrap_elec_power(void *endpoint, void *config);
 void *wrap_switch(void *endpoint, void *config);
 
+/* Set before creating the clusters of an endpoint. true: OnOff keeps its value across a power cut (wrap_on_off defaults
+ * StartUpOnOff to null). false: it starts as off (esp_matter's default, StartUpOnOff = 0). A StartUpOnOff that a
+ * controller has written wins over both. */
+extern bool g_mf_restore_on_off;
+
 /* ---- Canonical starter-cluster bit order (DESIGN.md §2.1 table order) ----
  * Bit i of a cluster mask (mf_core_linked_cluster_mask(), mf_ota_header_t.fw_cluster_mask) = i-th row. */
 #define MF_CANONICAL_CLUSTER_COUNT 12u

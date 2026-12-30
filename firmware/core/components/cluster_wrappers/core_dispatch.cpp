@@ -12,6 +12,8 @@ extern __attribute__((weak)) const mf_cluster_reg_t g_device_clusters[1] = {{0, 
 extern __attribute__((weak)) const uint32_t g_device_cluster_count = 0;
 }
 
+bool g_mf_restore_on_off;
+
 extern "C" uint32_t mf_core_cluster_count(void)
 {
     /* volatile: never let the compiler fold the weak default into the code */
