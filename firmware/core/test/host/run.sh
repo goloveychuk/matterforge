@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Host unit test of the portable OTA verification code (mf_ed25519 streaming API, MFFW/MFOT envelope + MTLG checks).
-#   firmware/core/test/host/run.sh        (needs only a C99 compiler; CC=gcc|clang)
+# Host unit tests of the portable firmware code: OTA verification (mf_ed25519 streaming API, MFFW/MFOT envelope + MTLG
+# checks), AC dimmer timing (mf_mains.c in a simulated mains + MCPWM timer) and the turn-on of linked lights.
+#   firmware/core/test/host/run.sh        (needs only a C11 compiler with sanitizers; CC=gcc|clang)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CORE="$HERE/../.."
@@ -13,3 +14,11 @@ mkdir -p "$OUT"
     -I"$ROOT/shared/include" -I"$ROOT/shared/mquickjs/generated" \
     "$HERE/test_ota_host.c" "$LL/logic_verify.c" "$LL/mf_ota_verify.c" -o "$OUT/test_ota_host"
 "$OUT/test_ota_host"
+
+SAN=(-fsanitize=address,undefined -fno-sanitize-recover=undefined)
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror "${SAN[@]}" -I"$CORE/components/hal_bridge/include" \
+    "$HERE/test_dimmer_host.c" "$CORE/components/hal_bridge/mf_mains.c" -lm -o "$OUT/test_dimmer_host"
+"$OUT/test_dimmer_host"
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror "${SAN[@]}" -I"$CORE/main" \
+    "$HERE/test_light_settle.c" -o "$OUT/test_light_settle"
+"$OUT/test_light_settle"

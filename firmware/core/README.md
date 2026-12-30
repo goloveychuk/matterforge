@@ -136,8 +136,10 @@ firmware, `sw_ver`, `max_ota_seq`, `product_id`, running partition + state, stdl
 "live_reload":…,"reboot":…}`, `400` on rejection, `409` while another update/reboot is pending, `429` during the
 bad-signature cooldown. Thread SKUs build without it and update through Matter BDX only.
 
-**Host test** — `test/host/run.sh` (any C99 compiler): RFC 8032 vectors through the one-shot and streaming
-verifier, synthetic signed MFFW/MFOT envelopes in random chunk sizes, header policy and cluster checks.
+**Host test** — `test/host/run.sh` (any C11 compiler with sanitizers): RFC 8032 vectors through the one-shot and streaming
+verifier, synthetic signed MFFW/MFOT envelopes in random chunk sizes, header policy and cluster checks. Also the turn-on
+sequence of linked lights, and the AC dimmer timing: `dimmer_sim.h` models the mains, a faulty zero-cross detector, the
+MCPWM timer and late interrupts, and measures each gate pulse against the true zero crossings.
 
 ## Link-only SDK (`dist/sdks/<sdk>/`)
 

@@ -46,11 +46,57 @@ typedef struct {
     uint32_t next_len; /* length of the next timer cycle in ticks, a multiple of `quantum` */
 } mf_mains_cycle_t;
 
+/* The best edges seen for one zero crossing */
+typedef struct {
+    uint32_t idx;  /* crossing number */
+    uint32_t t[2]; /* leading / trailing edge of the pulse, or rising / falling edge of a square signal */
+    int32_t err[2];
+    uint8_t have;  /* bit per t[] */
+} mf_zc_slot_t;
+
+#define MF_ACQ_EDGES 32
+
 typedef struct {
     uint32_t tick_hz;
     uint32_t quantum;
     int32_t offset;
     mf_mains_stats_t stats;
+
+    /* private */
+    uint32_t us; /* ticks per microsecond */
+
+    /* searching: the latest level changes, with the new level in bit 0 */
+    uint32_t acq[MF_ACQ_EDGES];
+    uint32_t acq_last; /* latest edge that belongs to the newest one */
+    uint8_t acq_n;
+
+    /* tracking: crossing number k is predicted at time z, the following ones `half` apart */
+    bool tracking;
+    bool every_zero;  /* MF_ZC_PULSE: a pulse at every crossing, else only at the even ones */
+    bool lead_rising; /* MF_ZC_PULSE: the pulse is high */
+    uint32_t k;
+    uint64_t z;       /* Q16 ticks, integer part modulo 2^32 */
+    int64_t half;     /* Q16 ticks */
+    int64_t pend;     /* second half of the last phase correction, due at the next crossing */
+    int32_t width_q6; /* pulse width, or by how much the high half of a square signal is too long; may be negative */
+    int32_t err_avg;  /* signed average of the phase error: large only when the loop is too slow for the mains */
+    uint32_t noise_q8; /* average deviation from err_avg */
+    uint32_t pair;    /* first crossing of the last evaluated pair */
+    uint16_t n;       /* loop memory in mains cycles: sets both gains */
+    uint16_t idle;    /* half cycles without a usable pair of crossings, paid back by usable ones */
+    bool far_off;     /* the last measured error was too large to keep firing */
+    uint8_t foreign;  /* good pulses in the wrong place since the last usable pair: the mains jumped */
+    bool foreign_open; /* the latest rejected edge, at foreign_t, can be the start of one */
+    uint32_t foreign_t;
+    mf_zc_slot_t slot[4];
+
+    /* the timer */
+    bool aligned;
+    bool start_valid;
+    uint8_t run;      /* consecutive cycles seen without a gap, saturating */
+    uint32_t start, len;
+    uint32_t last_len;
+    uint32_t jitter_q8, step_q8;
 } mf_mains_t;
 
 /* tick_hz: capture timer rate. quantum: capture ticks per PWM timer count. offset_us: added to every measured zero. */
@@ -86,6 +132,15 @@ typedef struct {
 typedef struct {
     uint32_t tick_hz;
     volatile uint32_t target; /* conduction Q16, 0 = off: the only field shared between task and ISR */
+
+    /* private: fixed after init */
+    uint32_t min_power, max_power;
+    uint32_t bottom;      /* conduction at min_power, Q24 */
+    uint32_t boost;       /* conduction during the start boost, Q24 */
+    uint32_t ramp_ticks, boost_ticks;
+    /* private: ISR */
+    uint32_t cur;         /* conduction Q24, 0 = off */
+    uint32_t boost_left;  /* ticks */
 } mf_phasecut_t;
 
 /* [task] Conduction fraction (Q16 of the half cycle) that delivers power_q16: the inverse of
