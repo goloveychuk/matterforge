@@ -328,21 +328,22 @@ static void track_edge(mf_mains_t *m, uint32_t t, bool rising)
     }
     mf_zc_slot_t *s = &m->slot[idx % 4];
     if (s->idx != idx) *s = (mf_zc_slot_t){.idx = idx};
-    /* Chatter: the nearest edge counts. But the spike of a gate that opens is always where the tracker expects it, because
-     * it is timed by the tracker: following it would mean to follow itself. Any other edge is better, and of several right
-     * after a gate-on the last one. While the true edge is lost among them, the error stays below what `far_off` allows. */
-    uint8_t bit = (uint8_t)(1u << which);
-    bool by_gate = false;
-    for (int i = 0; i < MF_MAINS_GATES; i++) {
-        by_gate |= t - m->opens[i][0] < GATE_NOISE_US * m->us || t - m->opens[i][1] < GATE_NOISE_US * m->us;
+    /* A gate that opens can disturb a square signal. Its spike is always where the tracker expects it, because the tracker
+     * times the gate: taking it for the edge would mean to follow itself. The spike comes right after the gate-on, so of
+     * edges close to one the one that is furthest from it counts. While the true edge is lost in between, the error stays
+     * below what `far_off` allows. Pulses need no such rule: noise at one of their edges does not have their width. */
+    uint32_t clear = GATE_NOISE_US * m->us;
+    for (int i = 0; square && i < 2 * MF_MAINS_GATES; i++) {
+        uint32_t since = t - m->opens[i / 2][i % 2];
+        if (since < clear) clear = since;
     }
+    uint8_t bit = (uint8_t)(1u << which);
     if (s->have & bit) {
-        bool had_by_gate = s->by_gate & bit;
-        if (by_gate && !had_by_gate) return;
-        if (!by_gate && !had_by_gate && iabs(s->err[which]) <= iabs(err)) return;
+        if (clear < s->clear[which]) return;
+        if (clear == s->clear[which] && iabs(s->err[which]) <= iabs(err)) return; /* chatter: the nearest edge counts */
     }
     s->have |= bit;
-    s->by_gate = by_gate ? s->by_gate | bit : s->by_gate & (uint8_t)~bit;
+    s->clear[which] = clear;
     s->t[which] = t;
     s->err[which] = err;
 }

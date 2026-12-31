@@ -166,6 +166,36 @@ static void test_edge_meets_gate(int chip)
     }
 }
 
+/* At high brightness the gates open while the zero-cross pulse still lasts, or near an edge of an uneven square signal */
+static void test_early_gates(int chip)
+{
+    for (int i = 0; i < 9; i++) {
+        sim_cfg_t c = base(chip);
+        c.pc.max_power = 65535;
+        c.brightness = 65535;
+        c.noise_us = 10;
+        c.width_us = 200 + 50 * i;
+        c.chatter = 3;
+        c.fire_burst = i & 1;
+        seen_t s = run("bouncing pulses, full power", &c, 3);
+        CHECK(s.dark == 0 && s_out.stats.lock_losses == 0, "%.0f us: dark %d, lost %u", c.width_us, s.dark, s_out.stats.lock_losses);
+    }
+    for (int i = 0; i < 16; i++) {
+        sim_cfg_t c = base(chip);
+        c.brightness = 65535;
+        c.pc.max_power = 62259; /* 95 %: 1970 us after the zero */
+        c.noise_us = 10;
+        c.square = true;
+        c.asym_us = (i & 1 ? -1 : 1) * 2100;
+        c.fire_burst = 1;
+        c.burst_us = 20;
+        c.gate2_us = 40 + 20 * i;
+        seen_t s = run("square, two gates near an edge", &c, 3);
+        CHECK(s.dark == 0 && s.delay_max < 30 && s_out.stats.lock_losses == 0, "second gate %.0f us later: dark %d, moved %.1f us, lost %u",
+              c.gate2_us, s.dark, s.delay_max, s_out.stats.lock_losses);
+    }
+}
+
 /* Input faults that must leave the lamp as steady as a clean signal does */
 static void test_faults(int chip)
 {
@@ -582,6 +612,7 @@ int main(void)
         test_steady(chip);
         test_asymmetry(chip);
         test_edge_meets_gate(chip);
+        test_early_gates(chip);
         test_faults(chip);
         test_masked(chip);
         test_mains_moves(chip);

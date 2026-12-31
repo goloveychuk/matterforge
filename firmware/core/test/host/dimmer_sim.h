@@ -44,6 +44,7 @@ typedef struct {
     double odd_us;            /* once a second one mains cycle of the detector is off by this */
     int fire_burst;           /* spikes right after each gate-on, or dips where the signal is high */
     double burst_us;          /* and their width; default 5 */
+    double gate2_us;          /* a second lamp opens its gate this much later, with the same spikes */
     span_t loss, garbage;     /* no signal at all; only random edges */
     /* CPU */
     double latency_us;        /* interrupts are up to this late; default 30 */
@@ -267,6 +268,7 @@ static void sim_run(const sim_cfg_t *c, sim_out_t *o)
                         mf_mains_cycle_t r = mf_mains_cycle(&m, measured, (uint32_t)len);
                         shadow_gate = mf_phasecut_step(&pc, r.next_len, r.fire_ok);
                         mf_mains_gate(&m, 0, shadow_gate.on, shadow_gate.fire);
+                        if (c->gate2_us) mf_mains_gate(&m, 1, shadow_gate.on, shadow_gate.fire + (uint32_t)(c->gate2_us * tpu));
                         if (r.next_len % q || r.next_len / q > 65535 || r.next_len < 2000 * tpu) o->bad_len++;
                         shadow_len = r.next_len;
                         double s = (double)(now - c->t0) / rate;
@@ -306,9 +308,9 @@ static void sim_run(const sim_cfg_t *c, sim_out_t *o)
             h.power = (float)power_of(fmin(1, fmax(0, (next - on_s) / (next - z))));
             if (o->first_on < 0) o->first_on = z;
             o->on_time += next - z;
-            for (int k = 0; k < c->fire_burst; k++) {
+            for (int k = 0; k < c->fire_burst * (c->gate2_us ? 2 : 1); k++) {
                 double w = c->burst_us ? c->burst_us : 5;
-                int64_t t = on + (int64_t)((2 + (w + 7) * k) * us);
+                int64_t t = on + (int64_t)((2 + (w + 7) * (k % c->fire_burst) + (k < c->fire_burst ? 0 : c->gate2_us)) * us);
                 bool high = level_at(&eq, t);
                 add_edge(&eq, t, !high);
                 add_edge(&eq, t + (int64_t)(w * us), high);

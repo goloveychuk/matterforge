@@ -53,7 +53,7 @@ typedef struct {
     uint32_t t[2]; /* leading / trailing edge of the pulse, or rising / falling edge of a square signal */
     int32_t err[2];
     uint8_t have;  /* bit per t[] */
-    uint8_t by_gate; /* bits of `have` that can be noise of a gate that had just opened */
+    uint32_t clear[2]; /* time since a gate opened, as far as its noise reaches */
 } mf_zc_slot_t;
 
 /* Edges the driver passes on per timer cycle, against interrupt storms. A clean detector gives 1 or 2. Contact bounce on
