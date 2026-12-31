@@ -1,8 +1,8 @@
 /*
  * Linked light outputs (DESIGN.md §2.2): OnOff + CurrentLevel of an endpoint -> mf_hal_light_set(), without the VM.
  *
- * All state is guarded by the CHIP stack lock: attribute changes arrive with it held (CHIP task, or matter_task for a JS
- * lambda), light_link_sync() takes it, and the settle wait is a CHIP timer. That is what makes a fixed wait safe: a busy
+ * All state is guarded by the CHIP stack lock: attribute changes arrive with it held, whatever their source,
+ * light_link_sync() takes it, and the settle wait is a CHIP timer. That is what makes a fixed wait safe: a busy
  * CHIP task delays LevelControl's 0 ms step to the final level and the end of the wait alike, and CHIP runs due timers in
  * order of expiry. Only if writing OnOff to NVS takes longer than the wait does the step come second, and then both run
  * back to back in the same pass.

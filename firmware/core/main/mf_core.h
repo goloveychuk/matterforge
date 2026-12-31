@@ -85,6 +85,8 @@ void event_bus_set_routes(const uint8_t *routes, size_t len);
 void event_bus_route(const mf_event_t *ev);
 int64_t event_bus_next_periodic_us(void);
 void event_bus_run_periodic(void);
+/* A lambda is running because an attribute changed */
+bool event_bus_in_attr_event(void);
 
 /* ---- vm_task ---- */
 

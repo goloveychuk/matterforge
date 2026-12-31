@@ -20,6 +20,7 @@
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "soc/soc_caps.h"
 
 #include "mf_cluster_wrappers.h"
 #include "mf_ota.h"
@@ -38,6 +39,13 @@ static const char *TAG = "mf_http";
 #endif
 
 #define STATUS_BUF 2048
+
+/* What a bundle can rely on beyond clusters and stdlib, as in sdk-manifest.json (scripts/package-sdk.sh) */
+#if SOC_MCPWM_SUPPORTED
+#define MF_FEATURES "\"light_link\",\"ac_dimmer\""
+#else
+#define MF_FEATURES "\"light_link\""
+#endif
 
 static mf_logic_http_hooks_t s_hooks;
 static httpd_handle_t s_server;
@@ -121,7 +129,7 @@ static esp_err_t status_get(httpd_req_t *req)
                         "\"slots\":[{\"name\":\"logic_a\",\"state\":\"%s\",\"bundle_seq\":%" PRIu64
                         ",\"boot_attempts\":%u,\"bound_ota\":%u},{\"name\":\"logic_b\",\"state\":\"%s\",\"bundle_seq\":%" PRIu64
                         ",\"boot_attempts\":%u,\"bound_ota\":%u}],"
-                        "\"linked_cluster_mask\":%" PRIu32 ",\"linked_clusters\":[",
+                        "\"features\":[" MF_FEATURES "],\"linked_cluster_mask\":%" PRIu32 ",\"linked_clusters\":[",
                         CONFIG_IDF_TARGET, MF_RADIO, esp_app_get_description()->version, esp_get_idf_version(),
                         mf_ota_get_sw_ver(), mf_ota_get_max_seq(), mf_ota_get_product_id(),
                         esp_ota_get_running_partition()->label, fw_state_name(), mf_ota_cooldown_ms(),

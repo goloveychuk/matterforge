@@ -39,11 +39,6 @@ esp_err_t mf_hal_init(void)
     return g_mf_bus_lock && s_light_lock ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
-static bool is_light(uint8_t kind)
-{
-    return kind == MF_BUS_PWM || kind == MF_BUS_AC_DIMMER;
-}
-
 /* Changes what the holders of s_light_lock see of a slot; on return none of them still uses its previous state */
 static void publish(mf_bus_t *b, uint8_t id, bool used, bool parked)
 {
@@ -72,13 +67,20 @@ static void close_bus(mf_bus_t *b)
     memset(b, 0, sizeof(*b));
 }
 
+/* The endpoint that drives a light output, 0 = none */
+static uint16_t link_ep(const mf_bus_t *b)
+{
+    if (b->kind == MF_BUS_PWM) return b->u.pwm.link_ep;
+    return b->kind == MF_BUS_AC_DIMMER ? b->u.dim.cfg.link_ep : 0;
+}
+
 void mf_hal_reset(bool keep_lights)
 {
     HAL_LOCK();
     for (int i = 0; i < MF_HAL_MAX_BUSES; i++) {
         mf_bus_t *b = &g_mf_buses[i];
         if (!b->used) continue;
-        if (keep_lights && is_light(b->kind)) {
+        if (keep_lights && link_ep(b)) {
             publish(b, b->id, true, true);
         } else {
             close_bus(b);
@@ -222,8 +224,7 @@ static esp_err_t light_write(mf_bus_t *b, uint32_t brightness_q16)
 
 static bool light_drives(const mf_bus_t *b, uint16_t local_ep)
 {
-    if (!local_ep || !b->used || b->parked || !is_light(b->kind)) return false;
-    return local_ep == (b->kind == MF_BUS_PWM ? b->u.pwm.link_ep : b->u.dim.cfg.link_ep);
+    return local_ep && b->used && !b->parked && link_ep(b) == local_ep;
 }
 
 esp_err_t mf_hal_pwm_set(uint8_t bus_id, uint32_t duty_q16)

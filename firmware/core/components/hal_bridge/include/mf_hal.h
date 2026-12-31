@@ -150,8 +150,8 @@ typedef struct {
 /* ---- Lifecycle ---- */
 
 esp_err_t mf_hal_init(void);
-/* Releases every configured bus. With keep_lights (logic hot reload) the PWM and AC dimmer outputs are parked
- * instead: they keep driving their last brightness until the next mf_hal_configure() adopts the ones whose kind and
+/* Releases every configured bus. With keep_lights (logic hot reload) the PWM and AC dimmer outputs linked to an endpoint
+ * are parked instead (one that only JS drives is closed: nothing would turn it off any more). Parked outputs keep driving their last brightness until the next mf_hal_configure() adopts the ones whose kind and
  * config are byte-identical (under any bus id) and closes the others, so an unchanged lamp never blinks. A later
  * mf_hal_reset(false) closes parked outputs too. */
 void mf_hal_reset(bool keep_lights);

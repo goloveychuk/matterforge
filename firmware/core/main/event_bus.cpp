@@ -21,6 +21,7 @@ static struct {
 } s_periodic[MAX_PERIODIC];
 static uint8_t s_periodic_count;
 static uint32_t s_dropped_hops;
+static bool s_in_attr_event; /* vm_task only */
 
 static mf_route_entry_t route_at(uint16_t i)
 {
@@ -80,7 +81,14 @@ static void dispatch(const mf_route_entry_t &r, const mf_event_t *ev)
     /* Self-origin suppression: a lambda never re-triggers itself through its own side effects */
     if (ev->origin == MF_ORIGIN_JS_LAMBDA_BASE + r.handler_id) return;
     mf_vm_set_event_hops(ev->hops);
+    s_in_attr_event = ev->source_kind == MF_SRC_MATTER_ATTR;
     mf_vm_dispatch(r.handler_id, ev->value);
+    s_in_attr_event = false;
+}
+
+bool event_bus_in_attr_event(void)
+{
+    return s_in_attr_event;
 }
 
 void event_bus_route(const mf_event_t *ev)

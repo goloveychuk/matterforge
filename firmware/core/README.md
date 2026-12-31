@@ -41,7 +41,7 @@ endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `../be
 **`__mf_dispatch(handlerId, arg)`** — route handler ids are 1-based. `handlerId 0` is reserved for
 `__mf.after/every` timers (`arg` = timerId). Route `arg`: gpio_click → 1, matter_attr → new attribute value
 (booleans as 0/1), uart_frame → bytes buffered, timer_interval/driver_poll → `nowMs()`. `matter_attr` routes
-match `param` = attribute id (`0xFFFF` = any attribute of the endpoint). `timer_interval`/`driver_poll` routes
+match `param` = attribute id in the endpoint's primary (first) cluster (`0xFFFF` = any of that cluster). `timer_interval`/`driver_poll` routes
 fire every `param` seconds.
 
 **Budgets** — `__mf_dispatch` runs under a 50 ms interrupt watchdog; the bundle top level + `__mf_init()` get
@@ -61,14 +61,18 @@ see `components/hal_bridge/include/mf_hal.h` (`mf_cfg_gpio_in_t`, `mf_cfg_gpio_o
 **Linked light outputs** — a `pwm` or `ac_dimmer` bus with a non-zero `link_ep` follows the OnOff and CurrentLevel of
 that endpoint. The firmware sets it on the CHIP task, without the JS VM, so a lamp reacts while the VM is busy, reloading
 or stopped. Only turning on waits, for 30 ms: Matter passes through the old level and MinLevel before the final one.
-`__mf.pwmSet` still works on such a bus until the next attribute change. A logic hot reload keeps an output running when
-its kind and config bytes are unchanged, so the lamp does not blink; all other outputs are closed and opened again. When no
-bundle runs, the outputs are off.
+`__mf.pwmSet` still works on such a bus until the next attribute change. A logic hot reload keeps a linked
+output running when its kind and config bytes are unchanged, so the lamp does not blink; all other outputs are closed and
+opened again. When no bundle runs, the outputs are off.
 
 After a power cut a linked light returns to its previous state (StartUpOnOff and StartUpCurrentLevel default to null; a
 value set by a controller wins). A light that was never dimmed starts at level 254. CurrentLevel is written to NVS at most
 every 3 s, so a fade does not write flash on every step, and a level set in the last 3 s before a power cut can be lost.
-A JS lambda that sets the level or turns the light off stops a running Matter transition.
+
+What a lambda writes to OnOff and CurrentLevel goes through the cluster servers, like a Matter command: turning on restores
+the level (or OnLevel), and setting a level or turning off ends a running Matter transition, even at the current value
+(except from an attribute handler, which would stop the transition that woke it). As with the Matter On command, turning on
+a light that is fading to off does not stop the fade; set a level for that.
 
 **AC dimmer** — a leading-edge (TRIAC) phase cut on MCPWM, for up to 3 gates on one zero-cross input. One MCPWM timer runs
 one cycle per mains half cycle. A filtered loop steers the length of the next cycle from hardware-timestamped zero-cross
@@ -131,7 +135,7 @@ ProductName.
 
 **HTTP** (Wi-Fi SKU only, port 80, CORS `*` + `OPTIONS /api/*` preflight) — `GET /api/status` → JSON (chip, radio,
 firmware, `sw_ver`, `max_ota_seq`, `product_id`, running partition + state, stdlib_fingerprint, slots incl.
-`bound_ota`, `linked_cluster_mask` + `linked_clusters`, heap, vm status, …). `POST /api/ota` (alias
+`bound_ota`, `features` (as in `sdk-manifest.json`), `linked_cluster_mask` + `linked_clusters`, heap, vm status, …). `POST /api/ota` (alias
 `POST /api/logic`) with a raw MTLG/MFFW/MFOT body → `200 {"ok":true,"kind":…,"ota_seq":…,"sw_ver":…,"slot":…,
 "live_reload":…,"reboot":…}`, `400` on rejection, `409` while another update/reboot is pending, `429` during the
 bad-signature cooldown. Thread SKUs build without it and update through Matter BDX only.

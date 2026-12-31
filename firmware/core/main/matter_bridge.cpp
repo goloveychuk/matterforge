@@ -25,16 +25,25 @@
 using namespace esp_matter;
 using namespace esp_matter::endpoint;
 
+/* In esp_matter's private esp_matter_nvs.h (version pinned in idf_component.yml) */
+namespace esp_matter {
+namespace attribute {
+esp_err_t erase_val_in_nvs(uint16_t endpoint_id, uint32_t cluster_id, uint32_t attribute_id);
+}
+}
+
 static const char *TAG = "mf_matter";
 
 #define EP_NS          "mf_ep"
 #define CACHE_ENTRIES  64
+#define MT_QUEUE_LEN   16 /* a lambda can write many attributes at once while the CHIP task is busy */
 
 /* ---- endpoint map ---- */
 
 typedef struct {
     uint16_t local_id;
     uint16_t matter_id;
+    uint32_t primary_cluster; /* the one matter_attr routes watch */
 } ep_map_t;
 
 static node_t *s_node;
@@ -48,7 +57,8 @@ static volatile bool s_vm_ready;
 
 typedef struct {
     bool used;
-    uint8_t kind; /* 1 number, 2 boolean */
+    uint8_t kind;    /* 1 number, 2 boolean */
+    uint8_t pending; /* writes of JS lambdas that matter_task has not applied yet: until then `value` is theirs */
     uint16_t local_ep;
     uint32_t cluster_id;
     uint32_t attr_id;
@@ -75,8 +85,7 @@ typedef struct {
 } mt_msg_t;
 
 static QueueHandle_t s_mt_queue;
-static TaskHandle_t s_mt_task;
-static volatile bool s_applying; /* matter_task is writing an attribute on behalf of a JS lambda */
+static SemaphoreHandle_t s_applied;
 
 static uint16_t matter_for_local(uint16_t local)
 {
@@ -94,40 +103,84 @@ static uint16_t local_for_matter(uint16_t matter)
     return 0;
 }
 
-/* Returns true when the value changed (or was not cached yet). */
+/* s_cache_mux held */
+static shadow_t *cache_find(uint16_t local, uint32_t cluster, uint32_t attr)
+{
+    for (int i = 0; i < CACHE_ENTRIES; i++) {
+        shadow_t *e = &s_cache[i];
+        if (e->used && e->local_ep == local && e->cluster_id == cluster && e->attr_id == attr) return e;
+    }
+    return NULL;
+}
+
+/* s_cache_mux held. Never takes an entry with pending writes; there are fewer of those than entries. */
+static shadow_t *cache_alloc(uint16_t local, uint32_t cluster, uint32_t attr, double value, uint8_t kind)
+{
+    shadow_t *slot;
+    do {
+        slot = &s_cache[s_cache_next];
+        s_cache_next = (s_cache_next + 1) % CACHE_ENTRIES;
+    } while (slot->used && slot->pending);
+    *slot = (shadow_t){true, kind, 0, local, cluster, attr, value};
+    return slot;
+}
+
+/* A value of the data model. Returns true when it changed (or was not cached yet). While writes of lambdas are pending
+ * nothing is stored: they come later, overwrite it, and JS never sees it. */
 static bool cache_store(uint16_t local, uint32_t cluster, uint32_t attr, double value, uint8_t kind)
 {
     bool changed = true;
     taskENTER_CRITICAL(&s_cache_mux);
-    shadow_t *slot = NULL;
-    for (int i = 0; i < CACHE_ENTRIES; i++) {
-        shadow_t *e = &s_cache[i];
-        if (e->used && e->local_ep == local && e->cluster_id == cluster && e->attr_id == attr) {
-            slot = e;
-            changed = e->value != value || e->kind != kind;
-            break;
-        }
-    }
+    shadow_t *slot = cache_find(local, cluster, attr);
     if (!slot) {
-        slot = &s_cache[s_cache_next];
-        s_cache_next = (s_cache_next + 1) % CACHE_ENTRIES;
+        cache_alloc(local, cluster, attr, value, kind);
+    } else if (slot->pending) {
+        changed = false;
+    } else {
+        changed = slot->value != value || slot->kind != kind;
+        slot->value = value;
+        slot->kind = kind;
     }
-    *slot = (shadow_t){true, kind, local, cluster, attr, value};
     taskEXIT_CRITICAL(&s_cache_mux);
     return changed;
+}
+
+/* A lambda writes `value`. *prev: in the current value in case it is not cached, out the value it replaces. Without
+ * `repeat` nothing begins when both are equal. Returns true when a write is pending now. */
+static bool cache_begin_write(uint16_t local, uint32_t cluster, uint32_t attr, double value, uint8_t kind, bool repeat,
+                              double *prev)
+{
+    taskENTER_CRITICAL(&s_cache_mux);
+    shadow_t *slot = cache_find(local, cluster, attr);
+    if (!slot) slot = cache_alloc(local, cluster, attr, *prev, kind);
+    *prev = slot->value;
+    bool begin = repeat || slot->value != value;
+    if (begin) {
+        slot->value = value;
+        slot->pending++;
+    }
+    taskEXIT_CRITICAL(&s_cache_mux);
+    return begin;
+}
+
+/* The write was applied, or (`failed`) will never be: then the value is read from the data model again */
+static void cache_end_write(uint16_t local, uint32_t cluster, uint32_t attr, bool failed)
+{
+    taskENTER_CRITICAL(&s_cache_mux);
+    shadow_t *slot = cache_find(local, cluster, attr);
+    if (slot && slot->pending) slot->pending--;
+    if (slot && failed && !slot->pending) slot->used = false;
+    taskEXIT_CRITICAL(&s_cache_mux);
 }
 
 static uint8_t cache_load(uint16_t local, uint32_t cluster, uint32_t attr, double *value)
 {
     uint8_t kind = 0;
     taskENTER_CRITICAL(&s_cache_mux);
-    for (int i = 0; i < CACHE_ENTRIES; i++) {
-        shadow_t *e = &s_cache[i];
-        if (e->used && e->local_ep == local && e->cluster_id == cluster && e->attr_id == attr) {
-            *value = e->value;
-            kind = e->kind;
-            break;
-        }
+    shadow_t *e = cache_find(local, cluster, attr);
+    if (e) {
+        *value = e->value;
+        kind = e->kind;
     }
     taskEXIT_CRITICAL(&s_cache_mux);
     return kind;
@@ -180,6 +233,27 @@ static bool double_to_val(esp_matter_attr_val_t *v, double d)
     }
 }
 
+static bool is_on_off(uint32_t cluster, uint32_t attr)
+{
+    return cluster == chip::app::Clusters::OnOff::Id && attr == chip::app::Clusters::OnOff::Attributes::OnOff::Id;
+}
+
+static bool is_level(uint32_t cluster, uint32_t attr)
+{
+    using namespace chip::app::Clusters;
+    return cluster == LevelControl::Id && attr == LevelControl::Attributes::CurrentLevel::Id;
+}
+
+/* matter_attr routes name an attribute of the endpoint's primary cluster. Others are not published: CurrentLevel has the
+ * same attribute id as OnOff, and a fade would fill the vm queue with 253 events. */
+static void publish_attr(mf_event_t *ev)
+{
+    ev->source_kind = MF_SRC_MATTER_ATTR;
+    for (uint16_t i = 0; i < s_ep_count; i++) {
+        if (s_eps[i].local_id == ev->source_id && s_eps[i].primary_cluster == ev->cluster_id) event_bus_publish(ev);
+    }
+}
+
 /* ---- esp_matter callbacks ---- */
 
 static esp_err_t attribute_cb(attribute::callback_type_t type, uint16_t endpoint_id, uint32_t cluster_id,
@@ -187,20 +261,18 @@ static esp_err_t attribute_cb(attribute::callback_type_t type, uint16_t endpoint
 {
     if (type != attribute::POST_UPDATE) return ESP_OK;
     light_link_attribute_changed(endpoint_id, cluster_id, attribute_id); /* also for writes of a JS lambda */
-    /* Writes issued by matter_task for a JS lambda were already cached + published by matterSet */
-    if (s_applying && xTaskGetCurrentTaskHandle() == s_mt_task) return ESP_OK;
+    /* Writes of a JS lambda were already cached + published by matterSet: cache_store() reports no change */
     uint16_t local = local_for_matter(endpoint_id);
     double d;
     uint8_t kind = local ? val_to_double(val, &d) : 0;
     if (!kind || !cache_store(local, cluster_id, attribute_id, d, kind)) return ESP_OK;
     mf_event_t ev = {};
-    ev.source_kind = MF_SRC_MATTER_ATTR;
     ev.source_id = local;
     ev.param = attribute_id;
     ev.cluster_id = cluster_id;
     ev.origin = s_vm_ready ? MF_ORIGIN_MATTER_IM : MF_ORIGIN_BOOT_RESTORE;
     ev.value = d;
-    if (s_vm_ready) event_bus_publish(&ev);
+    if (s_vm_ready) publish_attr(&ev);
     return ESP_OK;
 }
 
@@ -277,6 +349,15 @@ static esp_err_t instantiate(const mf_logic_config_t *cfg)
         /* A linked light comes back after a power cut as it was. Other outputs start at their configured level, because
          * no JS handler runs for the restored attributes, so OnOff has to start as off with them. */
         g_mf_restore_on_off = mf_hal_light_linked(e->local_id);
+        /* esp_matter saves the default of a linked light (null), which would then outlive its change to a relay */
+        key[0] = 'l';
+        uint8_t was_linked = 0;
+        nvs_get_u8(nvs, key, &was_linked);
+        if (was_linked && !g_mf_restore_on_off) {
+            using namespace chip::app::Clusters;
+            attribute::erase_val_in_nvs(id, OnOff::Id, OnOff::Attributes::StartUpOnOff::Id);
+        }
+        if (was_linked != g_mf_restore_on_off) nvs_set_u8(nvs, key, g_mf_restore_on_off);
         for (uint8_t c = 0; c < e->cluster_count; c++) mf_core_create_cluster(ep, mf_rd32(e->cluster_ids + 4 * c), nullptr);
         cluster_t *bdbi = cluster::get(ep, chip::app::Clusters::BridgedDeviceBasicInformation::Id);
         if (bdbi && e->name_len) {
@@ -288,7 +369,7 @@ static esp_err_t instantiate(const mf_logic_config_t *cfg)
         }
         set_parent_endpoint(ep, s_aggregator);
         endpoint::enable(ep);
-        s_eps[s_ep_count++] = {e->local_id, id};
+        s_eps[s_ep_count++] = {e->local_id, id, e->cluster_count ? mf_rd32(e->cluster_ids) : 0};
         light_link_add(e->local_id, id);
         ESP_LOGI(TAG, "EP%u <- local %u '%.*s' (device type 0x%04x, %u clusters)", id, e->local_id, e->slug_len,
                  e->slug, e->device_type_id, e->cluster_count);
@@ -299,24 +380,49 @@ static esp_err_t instantiate(const mf_logic_config_t *cfg)
     return ESP_OK;
 }
 
-static void apply_attr(const mt_msg_t *m)
+/* CHIP stack lock held */
+static void write_attr(const mt_msg_t *m)
 {
-    lock::ScopedChipStackLock lock(portMAX_DELAY);
+    uint16_t local = local_for_matter(m->matter_ep);
     esp_matter_attr_val_t val;
-    if (attribute::get_val(m->matter_ep, m->cluster_id, m->attr_id, &val) != ESP_OK || !double_to_val(&val, m->value)) {
+    bool ok = attribute::get_val(m->matter_ep, m->cluster_id, m->attr_id, &val) == ESP_OK;
+    bool was_on = ok && is_on_off(m->cluster_id, m->attr_id) && val.val.b;
+    if (!ok || !double_to_val(&val, m->value)) {
         ESP_LOGW(TAG, "EP%u 0x%04lx/0x%04lx: not a writable numeric attribute", m->matter_ep,
                  (unsigned long)m->cluster_id, (unsigned long)m->attr_id);
+        cache_end_write(local, m->cluster_id, m->attr_id, true);
         return;
     }
-    /* CHIP steps a transition from its own last level: moving CurrentLevel under it trips an assert (reboot), and after
-     * an off the end of a MoveToLevelWithOnOff would turn the light on again. The lambda's write wins. */
-    using namespace chip::app::Clusters;
-    bool sets_level = m->cluster_id == LevelControl::Id && m->attr_id == LevelControl::Attributes::CurrentLevel::Id;
-    bool turns_off = m->cluster_id == OnOff::Id && m->attr_id == OnOff::Attributes::OnOff::Id && m->value == 0;
-    if (g_mf_stop_level_transition && (sets_level || turns_off)) g_mf_stop_level_transition(m->matter_ep);
-    s_applying = true;
-    attribute::update(m->matter_ep, m->cluster_id, m->attr_id, &val);
-    s_applying = false;
+    if (is_level(m->cluster_id, m->attr_id) && g_mf_move_to_level) {
+        g_mf_move_to_level(m->matter_ep, val.val.u8 ? val.val.u8 : 1);
+    } else if (is_on_off(m->cluster_id, m->attr_id) && g_mf_set_on_off) {
+        /* An off light can be on its way to a level at which a MoveToLevelWithOnOff turns it on */
+        if (!val.val.b && !was_on && g_mf_move_to_level) g_mf_move_to_level(m->matter_ep, MF_LEVEL_STAY);
+        g_mf_set_on_off(m->matter_ep, val.val.b);
+    } else {
+        attribute::update(m->matter_ep, m->cluster_id, m->attr_id, &val);
+    }
+    cache_end_write(local, m->cluster_id, m->attr_id, false);
+}
+
+static void apply_timer(chip::System::Layer *, void *arg)
+{
+    write_attr(static_cast<const mt_msg_t *>(arg));
+    xSemaphoreGive(s_applied);
+}
+
+/* Turning on passes through MinLevel and restores the level from a 0 ms timer, and other steps of the servers work the
+ * same way. A write must not get in between, or the level is lost: a timer that is started later also runs later. */
+static void apply_attr(mt_msg_t *m)
+{
+    {
+        lock::ScopedChipStackLock lock(portMAX_DELAY);
+        if (chip::DeviceLayer::SystemLayer().StartTimer(chip::System::Clock::kZero, apply_timer, m) != CHIP_NO_ERROR) {
+            write_attr(m);
+            return;
+        }
+    }
+    xSemaphoreTake(s_applied, portMAX_DELAY);
 }
 
 static void matter_task(void *)
@@ -342,27 +448,35 @@ static bool host_matter_set(uint16_t local, uint32_t cluster, uint32_t attr, dou
 {
     uint16_t matter = matter_for_local(local);
     if (matter == 0xFFFF) return false;
-    double cur;
-    uint8_t kind = (uint8_t)host_matter_get(local, cluster, attr, &cur); /* shadow cache, else the data model */
+    double prev;
+    uint8_t kind = (uint8_t)host_matter_get(local, cluster, attr, &prev); /* shadow cache, else the data model */
     if (!kind) return false;
-    if (kind && cur == value) return true; /* value diffing: nothing to do, nothing to publish */
-    cache_store(local, cluster, attr, value, kind);
+    /* Value diffing: a write that changes nothing is dropped. But setting a level, or off, also ends a running Matter
+     * transition, even at the current value. Not from a lambda that reacts to a change: it would stop the very transition
+     * that woke it. */
+    bool repeat = g_mf_move_to_level && !event_bus_in_attr_event() &&
+                  (is_level(cluster, attr) || (is_on_off(cluster, attr) && value == 0));
+    if (!cache_begin_write(local, cluster, attr, value, kind, repeat, &prev)) return true;
     mt_msg_t m = {};
     m.type = MT_APPLY;
     m.matter_ep = matter;
     m.cluster_id = cluster;
     m.attr_id = attr;
     m.value = value;
-    if (xQueueSend(s_mt_queue, &m, pdMS_TO_TICKS(20)) != pdTRUE) return false;
+    if (xQueueSend(s_mt_queue, &m, pdMS_TO_TICKS(20)) != pdTRUE) {
+        ESP_LOGW(TAG, "matter queue full: a write of a lambda was dropped");
+        cache_end_write(local, cluster, attr, true);
+        return false;
+    }
+    if (prev == value) return true;
     mf_event_t ev = {};
-    ev.source_kind = MF_SRC_MATTER_ATTR;
     ev.source_id = local;
     ev.param = attr;
     ev.cluster_id = cluster;
     ev.origin = origin;
     ev.hops = hops + 1;
     ev.value = value;
-    event_bus_publish(&ev);
+    publish_attr(&ev);
     return true;
 }
 
@@ -396,10 +510,10 @@ static bool host_matter_invoke(uint16_t local, uint32_t cluster, uint32_t cmd, d
         }
         break;
     case LevelControl::Id:
-        if (cmd == 0 || cmd == 4) {
-            bool ok = host_matter_set(local, cluster, 0x0000, arg, origin, hops);
-            if (cmd == 4) host_matter_set(local, OnOff::Id, 0x0000, arg > 0 ? 1 : 0, origin, hops);
-            return ok;
+        if (cmd == 0) return host_matter_set(local, cluster, 0x0000, arg, origin, hops);
+        if (cmd == 4) { /* on first: turning on restores the old level, or OnLevel */
+            bool ok = host_matter_set(local, OnOff::Id, 0x0000, arg > 0 ? 1 : 0, origin, hops);
+            return arg > 0 ? ok && host_matter_set(local, cluster, 0x0000, arg, origin, hops) : ok;
         }
         break;
     case WindowCovering::Id: /* TargetPositionLiftPercent100ths */
@@ -442,8 +556,10 @@ esp_err_t matter_bridge_init(void)
     /* SetConfigurationMgr() + CommissionableDataProvider + OTA requestor: before node::create() and esp_matter::start() */
     /* vm_task (prio 4) starts before matter_bridge_start() and may call matter_bridge_instantiate() at once */
     static StaticQueue_t q;
-    static uint8_t storage[8 * sizeof(mt_msg_t)];
-    if (!s_mt_queue) s_mt_queue = xQueueCreateStatic(8, sizeof(mt_msg_t), storage, &q);
+    static uint8_t storage[MT_QUEUE_LEN * sizeof(mt_msg_t)];
+    if (!s_mt_queue) s_mt_queue = xQueueCreateStatic(MT_QUEUE_LEN, sizeof(mt_msg_t), storage, &q);
+    static StaticSemaphore_t applied;
+    if (!s_applied) s_applied = xSemaphoreCreateBinaryStatic(&applied);
 
     esp_err_t err = mf_commissioning_init();
     if (err != ESP_OK) ESP_LOGE(TAG, "Matter commissioning init: %s", esp_err_to_name(err));
@@ -474,7 +590,7 @@ esp_err_t matter_bridge_start(void)
     esp_err_t err = esp_matter::start(app_event_cb);
     if (err != ESP_OK) return err;
     mf_commissioning_print_codes();
-    return xTaskCreate(matter_task, "matter_task", 4096, nullptr, 5, &s_mt_task) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    return xTaskCreate(matter_task, "matter_task", 4096, nullptr, 5, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 esp_err_t matter_bridge_instantiate(const mf_logic_config_t *cfg)

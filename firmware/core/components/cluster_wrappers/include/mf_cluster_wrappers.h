@@ -38,9 +38,13 @@ void *wrap_switch(void *endpoint, void *config);
  * controller has written wins over both. */
 extern bool g_mf_restore_on_off;
 
-/* Stops a running LevelControl transition at the current level; NULL until an endpoint with LevelControl exists. CHIP
- * stack lock held. A pointer set by wrap_level_control, so a device without LevelControl does not link its server. */
-extern void (*g_mf_stop_level_transition)(uint16_t matter_ep);
+/* Changes from JS go through the cluster servers, like Matter commands: they end a running transition, keep the servers' own
+ * copies right, and restore the level (or OnLevel) when a light turns on. CHIP stack lock held. NULL until an endpoint
+ * has the cluster: pointers set by the wrappers, so a device without the cluster does not link its server.
+ * g_mf_move_to_level: 1..254, or MF_LEVEL_STAY to only end the transition. */
+#define MF_LEVEL_STAY 0
+extern void (*g_mf_set_on_off)(uint16_t matter_ep, bool on);
+extern void (*g_mf_move_to_level)(uint16_t matter_ep, uint8_t level);
 
 /* ---- Canonical starter-cluster bit order (DESIGN.md §2.1 table order) ----
  * Bit i of a cluster mask (mf_core_linked_cluster_mask(), mf_ota_header_t.fw_cluster_mask) = i-th row. */
