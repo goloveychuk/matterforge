@@ -332,15 +332,17 @@ static void track_edge(mf_mains_t *m, uint32_t t, bool rising)
      * times the gate: taking it for the edge would mean to follow itself. The spike comes right after the gate-on, so of
      * edges close to one the one that is furthest from it counts. While the true edge is lost in between, the error stays
      * below what `far_off` allows. Pulses need no such rule: noise at one of their edges does not have their width. */
-    uint32_t clear = GATE_NOISE_US * m->us;
+    uint32_t reach = GATE_NOISE_US * m->us, clear = reach;
     for (int i = 0; square && i < 2 * MF_MAINS_GATES; i++) {
         uint32_t since = t - m->opens[i / 2][i % 2];
         if (since < clear) clear = since;
     }
     uint8_t bit = (uint8_t)(1u << which);
     if (s->have & bit) {
-        if (clear < s->clear[which]) return;
-        if (clear == s->clear[which] && iabs(s->err[which]) <= iabs(err)) return; /* chatter: the nearest edge counts */
+        /* Close to two different gates, the distances say nothing */
+        bool two_gates = clear < reach && s->clear[which] < reach && (uint32_t)iabs((int32_t)(t - s->t[which])) > reach;
+        bool same = two_gates || clear == s->clear[which];
+        if (same ? iabs(s->err[which]) <= iabs(err) : clear < s->clear[which]) return; /* chatter: the nearest edge counts */
     }
     s->have |= bit;
     s->clear[which] = clear;

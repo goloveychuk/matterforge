@@ -194,6 +194,21 @@ static void test_early_gates(int chip)
         CHECK(s.dark == 0 && s.delay_max < 30 && s_out.stats.lock_losses == 0, "second gate %.0f us later: dark %d, moved %.1f us, lost %u",
               c.gate2_us, s.dark, s.delay_max, s_out.stats.lock_losses);
     }
+    for (int i = 0; i < 40; i++) { /* the edge comes right after the first gate, the second gate opens much later */
+        sim_cfg_t c = base(chip);
+        c.brightness = 65535;
+        c.pc.max_power = 62259;
+        c.noise_us = 10;
+        c.square = true;
+        c.asym_us = (i & 1 ? -1 : 1) * (1980 + 10 * (i / 2 % 10));
+        c.fire_burst = 1;
+        c.burst_us = 20;
+        c.gate2_us = 240 + 20 * i;
+        seen_t s = run("square, edge right after a gate", &c, 3);
+        CHECK(s.dark == 0 && s.delay_max < 30 && s_out.stats.lock_losses == 0,
+              "edge at %.0f us, second gate %.0f us later: dark %d, moved %.1f us, lost %u", c.asym_us, c.gate2_us, s.dark,
+              s.delay_max, s_out.stats.lock_losses);
+    }
 }
 
 /* Input faults that must leave the lamp as steady as a clean signal does */

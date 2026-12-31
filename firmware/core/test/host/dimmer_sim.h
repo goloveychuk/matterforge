@@ -154,6 +154,20 @@ static bool level_at(const edges_t *q, int64_t t)
     return i ? q->q[i - 1].rising : q->n && !q->q[0].rising;
 }
 
+/* Noise holds the input at the other level from t to t + w. An edge of the signal in between is hidden, and shows in the
+ * level afterwards. */
+static void add_spike(edges_t *q, int64_t t, int64_t w)
+{
+    bool before = level_at(q, t), after = level_at(q, t + w);
+    int n = 0;
+    for (int i = 0; i < q->n; i++) {
+        if (q->q[i].t <= t || q->q[i].t > t + w) q->q[n++] = q->q[i];
+    }
+    q->n = n;
+    add_edge(q, t, !before);
+    if (after == before) add_edge(q, t + w, after);
+}
+
 static void sim_run(const sim_cfg_t *c, sim_out_t *o)
 {
     memset(o, 0, sizeof(*o));
@@ -235,9 +249,7 @@ static void sim_run(const sim_cfg_t *c, sim_out_t *o)
         }
         while (next_spur < now_s + 0.05) {
             if (!within(c->loss, next_spur)) {
-                bool high = level_at(&eq, TICKS(next_spur));
-                add_edge(&eq, TICKS(next_spur), !high);
-                add_edge(&eq, TICKS(next_spur + 5e-6), high);
+                add_spike(&eq, TICKS(next_spur), (int64_t)(5 * us));
             }
             next_spur += -log(rnd() + 1e-12) / c->spurious_hz;
         }
@@ -311,9 +323,7 @@ static void sim_run(const sim_cfg_t *c, sim_out_t *o)
             for (int k = 0; k < c->fire_burst * (c->gate2_us ? 2 : 1); k++) {
                 double w = c->burst_us ? c->burst_us : 5;
                 int64_t t = on + (int64_t)((2 + (w + 7) * (k % c->fire_burst) + (k < c->fire_burst ? 0 : c->gate2_us)) * us);
-                bool high = level_at(&eq, t);
-                add_edge(&eq, t, !high);
-                add_edge(&eq, t + (int64_t)(w * us), high);
+                add_spike(&eq, t, (int64_t)(w * us));
             }
         }
         if (o->n < SIM_MAX_HALVES) o->h[o->n++] = h;
