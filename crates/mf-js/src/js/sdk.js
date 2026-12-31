@@ -94,7 +94,7 @@ export class Endpoint extends Handle {
     const c = typeof cluster === "number" ? clusterById(cluster) : clusterBySlug(cluster);
     if (!c || !this.ir.clusterIds.includes(c.id)) fail(`endpoint ${this.slug}: has no cluster ${cluster}`);
     if (!Number.isInteger(attrId) || attrId < 0 || attrId > MAX_U16) fail(`endpoint ${this.slug}: bad attribute id ${attrId}`);
-    return this.dev.lambda("matter_attr", this.localId, attrId, env, fn);
+    return this.dev.lambda("matter_attr", this.localId, attrId, env, fn, c.id);
   }
   /** Shorthand for OnOff.OnOff (0x0006/0x0000) changes. */
   onChange(env, fn) {
@@ -262,7 +262,7 @@ export class DeviceBuilder {
   }
 
   // ---- Logic -----------------------------------------------------------------------------
-  lambda(sourceKind, sourceId, param, env, fn) {
+  lambda(sourceKind, sourceId, param, env, fn, clusterId) {
     if (typeof env === "function" && fn === undefined) {
       fn = env;
       env = {};
@@ -275,6 +275,7 @@ export class DeviceBuilder {
       handlerId,
       sourceId,
       sourceKind,
+      clusterId,
       param,
       env: serialize(env, `${what} env`),
       source: captureLambda(fn, what),

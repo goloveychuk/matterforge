@@ -81,7 +81,7 @@ typedef enum {
 typedef struct __attribute__((packed)) {
     uint16_t source_id;
     uint8_t  source_kind;
-    uint8_t  reserved;
+    uint8_t  cluster;    /* matter_attr: 1 + index of the watched cluster in the endpoint's cluster_ids, 0 = not named */
     uint16_t handler_id;
     uint16_t param;
 } mf_route_entry_t;

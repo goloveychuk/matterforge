@@ -723,3 +723,43 @@ fn a_linked_bus_drives_one_endpoint_and_needs_on_off() {
     let err = shared.validate().unwrap_err().to_string();
     assert!(err.contains("already drives another endpoint"), "{err}");
 }
+
+/// CurrentLevel and OnOff have the same attribute id, so a route also says which cluster it means.
+#[test]
+fn routes_name_the_watched_cluster() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mf-js/watched-cluster");
+    std::fs::create_dir_all(&dir).unwrap();
+    let device = dir.join("device.ts");
+    std::fs::write(
+        &device,
+        r#"import { boards, defineDevice } from "@matterforge/sdk";
+export default defineDevice({ name: "watched", board: boards.esp32c6_devkit }, (dev) => {
+  const lamp = dev.matter.endpoint({ id: "lamp", deviceType: "DimmableLight", clusters: ["on_off", "level_control"] });
+  lamp.onAttributeChange("level_control", 0, {}, (ctx, env, level) => { __mf.log(1, "" + level); });
+  lamp.onChange({}, (ctx, env, on) => { __mf.log(1, "" + on); });
+  dev.matter.endpoint({ id: "fan", deviceType: "Fan", clusters: ["fan_control", "on_off"], output: dev.gpioOut(3) });
+});
+"#,
+    )
+    .unwrap();
+    let out = check_device(
+        &device,
+        &CheckOptions {
+            no_write: true,
+            ..opts("watched-cluster")
+        },
+    )
+    .unwrap();
+    let watched: Vec<(u16, u8)> = out
+        .routes
+        .routes
+        .iter()
+        .map(|r| (r.source_id, r.cluster))
+        .collect();
+    assert_eq!(watched, [(1, 2), (1, 1), (2, 2)]);
+
+    let mut ir = out.ir().clone();
+    ir.lambdas[0].cluster_id = Some(0x0300);
+    let err = ir.routes_section(&[]).unwrap_err().to_string();
+    assert!(err.contains("has no cluster 0x0300"), "{err}");
+}

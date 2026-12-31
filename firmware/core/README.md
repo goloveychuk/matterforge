@@ -41,8 +41,9 @@ endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `../be
 **`__mf_dispatch(handlerId, arg)`** — route handler ids are 1-based. `handlerId 0` is reserved for
 `__mf.after/every` timers (`arg` = timerId). Route `arg`: gpio_click → 1, matter_attr → new attribute value
 (booleans as 0/1), uart_frame → bytes buffered, timer_interval/driver_poll → `nowMs()`. `matter_attr` routes
-match `param` = attribute id in the endpoint's primary (first) cluster (`0xFFFF` = any of that cluster). `timer_interval`/`driver_poll` routes
-fire every `param` seconds.
+match `param` = attribute id (`0xFFFF` = any) in the endpoint's cluster number `cluster` (1 = the first; 0 = any, see DESIGN.md).
+When the VM queue is full, attribute events are not lost but merged: the handler gets the latest value once there is space.
+`timer_interval` routes fire every `param` × 100 ms, `driver_poll` routes every `param` seconds.
 
 **Budgets** — `__mf_dispatch` runs under a 50 ms interrupt watchdog; the bundle top level + `__mf_init()` get
 250 ms. 3 watchdog trips invalidate the running bundle and the previous Valid slot takes over live.

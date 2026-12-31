@@ -1,5 +1,8 @@
 /* Origin-tagged EventBus (route table = Section 2 of the logic bundle) + Section 1 config parser. */
+#include <stdlib.h>
 #include <string.h>
+
+#include <atomic>
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -11,6 +14,7 @@
 static const char *TAG = "mf_bus";
 
 #define MAX_PERIODIC 16
+#define MAX_ATTR     20 /* attribute events in the vm queue: the other places are for clicks, frames and reloads */
 
 static const uint8_t *s_routes; /* XIP: points into the mapped bundle */
 static uint16_t s_route_count;
@@ -20,7 +24,21 @@ static struct {
     uint32_t period_us;
 } s_periodic[MAX_PERIODIC];
 static uint8_t s_periodic_count;
-static uint32_t s_dropped_hops;
+/* The clusters matter_attr routes watch, one entry per route. Written by vm_task under s_watch_mux. */
+typedef struct {
+    uint16_t local_ep;
+    uint16_t route_index;
+    uint32_t cluster_id;
+} watch_t;
+#define ANY_CLUSTER       0xFFFFFFFFu
+#define ANY_BUT_LEVEL_HUE 0xFFFFFFFEu
+#define ON_OFF            0x0006u
+#define LEVEL_CONTROL     0x0008u
+#define COLOR_CONTROL     0x0300u
+static watch_t *s_watches;
+static uint16_t s_watch_count;
+static portMUX_TYPE s_watch_mux = portMUX_INITIALIZER_UNLOCKED;
+static std::atomic<uint8_t> s_attr_queued;
 static bool s_in_attr_event; /* vm_task only */
 
 static mf_route_entry_t route_at(uint16_t i)
@@ -32,27 +50,97 @@ static mf_route_entry_t route_at(uint16_t i)
 
 bool event_bus_publish(const mf_event_t *ev)
 {
-    if (ev->hops >= MF_EVENT_MAX_HOPS) {
-        s_dropped_hops++;
-        ESP_LOGW(TAG, "event (kind %u src %u origin 0x%lx) dropped: %u hops (echo loop?)", ev->source_kind,
-                 ev->source_id, (unsigned long)ev->origin, ev->hops);
-        return false;
-    }
     vm_msg_t msg = {};
     msg.type = VM_MSG_EVENT;
     msg.ev = *ev;
-    if (!g_vm_queue || xQueueSend(g_vm_queue, &msg, 0) != pdTRUE) {
-        ESP_LOGW(TAG, "vm queue full, event dropped");
+    /* An attribute event is not lost: its latest value is sent later, see matter_bridge_publish_unsent() */
+    bool attr = ev->source_kind == MF_SRC_MATTER_ATTR;
+    if (!g_vm_queue || (attr && s_attr_queued >= MAX_ATTR)) return false;
+    if (attr) s_attr_queued++; /* before vm_task can take it out again */
+    if (xQueueSend(g_vm_queue, &msg, 0) != pdTRUE) {
+        if (attr) s_attr_queued--;
+        else ESP_LOGW(TAG, "vm queue full, event dropped");
         return false;
     }
     return true;
 }
 
-void event_bus_set_routes(const uint8_t *routes, size_t len)
+static bool covers(uint32_t watched, uint32_t cluster_id)
+{
+    if (watched == ANY_BUT_LEVEL_HUE) return cluster_id != LEVEL_CONTROL && cluster_id != COLOR_CONTROL;
+    return watched == ANY_CLUSTER || watched == cluster_id;
+}
+
+bool event_bus_watched(uint16_t local_ep, uint32_t cluster_id)
+{
+    bool found = false;
+    taskENTER_CRITICAL(&s_watch_mux);
+    for (uint16_t i = 0; i < s_watch_count && !found; i++) {
+        const watch_t &w = s_watches[i];
+        found = w.local_ep == local_ep && covers(w.cluster_id, cluster_id);
+    }
+    taskEXIT_CRITICAL(&s_watch_mux);
+    return found;
+}
+
+static bool watches(uint16_t route_index, uint32_t cluster_id)
+{
+    for (uint16_t i = 0; i < s_watch_count; i++) {
+        if (s_watches[i].route_index == route_index) return covers(s_watches[i].cluster_id, cluster_id);
+    }
+    return false;
+}
+
+/* The cluster(s) a route means. Bundles from before mf_route_entry_t.cluster only name the attribute. Attribute 0 of an
+ * endpoint with OnOff is that to them: their output handlers would take a level, a hue or a temperature for "on". */
+static uint32_t watched_cluster(const mf_route_entry_t &r, const mf_endpoint_cfg_t *e)
+{
+    if (r.cluster) return mf_rd32(e->cluster_ids + 4 * (r.cluster - 1));
+    for (uint8_t c = 0; r.param == 0 && c < e->cluster_count; c++) {
+        if (mf_rd32(e->cluster_ids + 4 * c) == ON_OFF) return c ? ANY_BUT_LEVEL_HUE : ON_OFF;
+    }
+    return ANY_CLUSTER;
+}
+
+static void set_watches(watch_t *list, uint16_t count)
+{
+    taskENTER_CRITICAL(&s_watch_mux);
+    watch_t *old = s_watches;
+    s_watches = list;
+    s_watch_count = count;
+    taskEXIT_CRITICAL(&s_watch_mux);
+    free(old);
+}
+
+static void watch_clusters(const mf_logic_config_t *cfg)
+{
+    uint16_t want = 0, n = 0;
+    for (uint16_t i = 0; i < s_route_count; i++) want += route_at(i).source_kind == MF_SRC_MATTER_ATTR;
+    if (!want) return;
+    watch_t *list = (watch_t *)malloc(want * sizeof(watch_t));
+    for (uint16_t i = 0; list && i < s_route_count; i++) {
+        mf_route_entry_t r = route_at(i);
+        if (r.source_kind != MF_SRC_MATTER_ATTR) continue;
+        const mf_endpoint_cfg_t *e = NULL;
+        for (uint16_t j = 0; j < cfg->endpoint_count && !e; j++) {
+            if (cfg->endpoints[j].local_id == r.source_id) e = &cfg->endpoints[j];
+        }
+        if (!e || r.cluster > e->cluster_count) {
+            ESP_LOGE(TAG, "handler %u will never run: no cluster %u in endpoint %u", r.handler_id, r.cluster, r.source_id);
+            continue;
+        }
+        list[n++] = {r.source_id, i, watched_cluster(r, e)};
+    }
+    if (!list) ESP_LOGE(TAG, "no memory: attribute handlers will not run");
+    set_watches(list, n);
+}
+
+void event_bus_set_routes(const uint8_t *routes, size_t len, const mf_logic_config_t *cfg)
 {
     s_routes = NULL;
     s_route_count = 0;
     s_periodic_count = 0;
+    set_watches(NULL, 0);
     if (routes && len >= 2) {
         uint16_t n = mf_rd16(routes);
         if (2 + (size_t)n * sizeof(mf_route_entry_t) > len) {
@@ -62,6 +150,7 @@ void event_bus_set_routes(const uint8_t *routes, size_t len)
         s_routes = routes;
         s_route_count = n;
     }
+    watch_clusters(cfg);
     int64_t now = esp_timer_get_time();
     for (uint16_t i = 0; i < s_route_count && s_periodic_count < MAX_PERIODIC; i++) {
         mf_route_entry_t r = route_at(i);
@@ -91,12 +180,20 @@ bool event_bus_in_attr_event(void)
     return s_in_attr_event;
 }
 
+void event_bus_received(const mf_event_t *ev)
+{
+    if (ev->source_kind == MF_SRC_MATTER_ATTR) s_attr_queued--;
+}
+
 void event_bus_route(const mf_event_t *ev)
 {
     for (uint16_t i = 0; i < s_route_count; i++) {
         mf_route_entry_t r = route_at(i);
         if (r.source_kind != ev->source_kind || r.source_id != ev->source_id) continue;
-        if (ev->source_kind == MF_SRC_MATTER_ATTR && r.param != 0xFFFF && r.param != (ev->param & 0xFFFF)) continue;
+        if (ev->source_kind == MF_SRC_MATTER_ATTR &&
+            (!watches(i, ev->cluster_id) || (r.param != 0xFFFF && r.param != (ev->param & 0xFFFF)))) {
+            continue;
+        }
         dispatch(r, ev);
     }
 }

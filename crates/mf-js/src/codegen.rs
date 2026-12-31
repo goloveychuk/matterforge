@@ -141,9 +141,9 @@ pub fn output_bindings(ir: &DeviceBuildIR) -> Result<Vec<OutputBinding>, JsError
         let Some(bus_id) = ep.output_bus_id else {
             continue;
         };
-        if !ep.cluster_ids.contains(&0x0006) {
+        let Some(cluster) = ir.watched_cluster(ep.local_id, 0x0006) else {
             continue;
-        }
+        };
         let Some(bus) = ir.buses.iter().find(|b| b.id == bus_id) else {
             continue;
         };
@@ -173,6 +173,7 @@ pub fn output_bindings(ir: &DeviceBuildIR) -> Result<Vec<OutputBinding>, JsError
             route: RouteEntry {
                 source_id: ep.local_id,
                 source_kind: SourceKind::MatterAttr,
+                cluster,
                 handler_id: next_handler,
                 param: 0x0000,
             },

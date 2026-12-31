@@ -30,7 +30,7 @@ static void stop_bundle(void)
 {
     matter_bridge_set_vm_ready(false);
     mf_vm_unload();
-    event_bus_set_routes(NULL, 0);
+    event_bus_set_routes(NULL, 0, NULL);
     mf_hal_reset(true);
 }
 
@@ -66,7 +66,7 @@ static esp_err_t start_bundle(int slot, const mf_logic_view_t *view, char *msg, 
     /* Endpoints are created once per boot; topology changes go through a reboot (see vm_reload) */
     if (cfg.endpoint_count && !matter_bridge_has_endpoints()) matter_bridge_instantiate(&cfg);
     light_link_sync(); /* before the VM: the lamps do not depend on it */
-    event_bus_set_routes(view->routes, view->routes_len);
+    event_bus_set_routes(view->routes, view->routes_len, &cfg);
     /* The VM's own error: ESP_ERR_NO_MEM means "short of RAM", not "bad bundle" */
     esp_err_t vm_err = mf_vm_load_bytecode(view->bytecode, view->bytecode_len);
     if (vm_err != ESP_OK) {
@@ -174,7 +174,10 @@ static void vm_task(void *)
         TickType_t wait = pdMS_TO_TICKS(1000);
         if (next >= 0 && next < 1000000) wait = pdMS_TO_TICKS(next / 1000);
 
-        if (xQueueReceive(g_vm_queue, &msg, wait) == pdTRUE) {
+        bool received = xQueueReceive(g_vm_queue, &msg, wait) == pdTRUE;
+        if (received && msg.type == VM_MSG_EVENT) event_bus_received(&msg.ev);
+        matter_bridge_publish_unsent(); /* before the handler: a fade would fill the space again while it runs */
+        if (received) {
             if (msg.type == VM_MSG_EVENT) {
                 event_bus_route(&msg.ev);
             } else if (msg.type == VM_MSG_RELOAD) {

@@ -505,6 +505,9 @@ impl ConfigSection {
 pub struct RouteEntry {
     pub source_id: u16,
     pub source_kind: SourceKind,
+    /// `matter_attr`: 1 + index of the watched cluster in the endpoint's `cluster_ids`. Bundles from before this field
+    /// have 0, as other kinds do.
+    pub cluster: u8,
     pub handler_id: u16,
     pub param: u16,
 }
@@ -524,7 +527,7 @@ impl RoutesSection {
         for r in &self.routes {
             out.extend_from_slice(&r.source_id.to_le_bytes());
             out.push(r.source_kind as u8);
-            out.push(0);
+            out.push(r.cluster);
             out.extend_from_slice(&r.handler_id.to_le_bytes());
             out.extend_from_slice(&r.param.to_le_bytes());
         }
@@ -540,12 +543,13 @@ impl RoutesSection {
             let kind_raw = r.u8()?;
             let source_kind = SourceKind::from_u8(kind_raw)
                 .ok_or_else(|| malformed("routes", format!("unknown source kind {kind_raw}")))?;
-            let _reserved = r.u8()?;
+            let cluster = r.u8()?;
             let handler_id = r.u16()?;
             let param = r.u16()?;
             routes.push(RouteEntry {
                 source_id,
                 source_kind,
+                cluster,
                 handler_id,
                 param,
             });

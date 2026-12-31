@@ -378,12 +378,14 @@ mod tests {
                 RouteEntry {
                     source_id: 2,
                     source_kind: SourceKind::GpioClick,
+                    cluster: 0,
                     handler_id: 1,
                     param: 0,
                 },
                 RouteEntry {
                     source_id: 1,
                     source_kind: SourceKind::DriverPoll,
+                    cluster: 0,
                     handler_id: 2,
                     param: 30,
                 },
@@ -599,14 +601,14 @@ mod tests {
             routes: vec![RouteEntry {
                 source_id: 0x0102,
                 source_kind: SourceKind::MatterAttr,
+                cluster: 7,
                 handler_id: 0x0304,
                 param: 0x0506,
             }],
         };
-        assert_eq!(
-            routes.encode().unwrap(),
-            vec![1, 0, 0x02, 0x01, 2, 0, 0x04, 0x03, 0x06, 0x05]
-        );
+        let bytes = routes.encode().unwrap();
+        assert_eq!(bytes, [1, 0, 0x02, 0x01, 2, 7, 0x04, 0x03, 0x06, 0x05]);
+        assert_eq!(RoutesSection::decode(&bytes).unwrap(), routes);
     }
 
     #[test]

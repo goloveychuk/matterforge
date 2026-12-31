@@ -89,6 +89,9 @@ pub struct LambdaIR {
     pub handler_id: u16,
     pub source_id: u16,
     pub source_kind: String,
+    /// `matter_attr`: the watched cluster of the endpoint, by default its first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_id: Option<u32>,
     #[serde(default)]
     pub param: u16,
     #[serde(default)]
@@ -410,14 +413,32 @@ impl DeviceBuildIR {
         })
     }
 
+    /// [`RouteEntry::cluster`] of a cluster of an endpoint.
+    pub fn watched_cluster(&self, local_id: u16, cluster_id: u32) -> Option<u8> {
+        let ep = self.endpoints.iter().find(|e| e.local_id == local_id)?;
+        let index = ep.cluster_ids.iter().position(|&c| c == cluster_id)?;
+        u8::try_from(index + 1).ok()
+    }
+
     /// Section 2 (`routes`): one route per lambda plus `extra` synthetic routes.
     pub fn routes_section(&self, extra: &[RouteEntry]) -> Result<RoutesSection, JsError> {
         let mut routes = Vec::with_capacity(self.lambdas.len() + extra.len());
         for l in &self.lambdas {
+            let source_kind = SourceKind::parse(&l.source_kind)
+                .ok_or_else(|| invalid(format!("unknown sourceKind `{}`", l.source_kind)))?;
+            let cluster = match l.cluster_id {
+                Some(id) => self.watched_cluster(l.source_id, id).ok_or_else(|| {
+                    invalid(format!(
+                        "{}: the endpoint has no cluster {id:#06x}",
+                        l.describe()
+                    ))
+                })?,
+                None => u8::from(source_kind == SourceKind::MatterAttr),
+            };
             routes.push(RouteEntry {
                 source_id: l.source_id,
-                source_kind: SourceKind::parse(&l.source_kind)
-                    .ok_or_else(|| invalid(format!("unknown sourceKind `{}`", l.source_kind)))?,
+                source_kind,
+                cluster,
                 handler_id: l.handler_id,
                 param: l.param,
             });

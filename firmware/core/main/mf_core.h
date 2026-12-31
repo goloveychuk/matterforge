@@ -78,10 +78,14 @@ typedef struct {
     double value;
 } mf_event_t;
 
-/* Any task (not ISR). Drops events that already reached MF_EVENT_MAX_HOPS. */
+/* Any task (not ISR). Returns false when the event did not fit into the vm queue. */
 bool event_bus_publish(const mf_event_t *ev);
-/* vm_task only */
-void event_bus_set_routes(const uint8_t *routes, size_t len);
+/* Any task: does a route watch this cluster of the endpoint? */
+bool event_bus_watched(uint16_t local_ep, uint32_t cluster_id);
+/* vm_task only. `cfg` is the config of the same bundle. NULL routes: remove all. */
+void event_bus_set_routes(const uint8_t *routes, size_t len, const mf_logic_config_t *cfg);
+/* For every event taken out of g_vm_queue, at once */
+void event_bus_received(const mf_event_t *ev);
 void event_bus_route(const mf_event_t *ev);
 int64_t event_bus_next_periodic_us(void);
 void event_bus_run_periodic(void);
@@ -132,6 +136,8 @@ uint16_t matter_bridge_endpoint_count(void);
 void matter_bridge_set_vm_ready(bool ready);
 /* matterSet/matterGet/matterInvoke implementation (Shadow Attribute Cache) handed to mf_vm */
 const mf_vm_host_ops_t *matter_bridge_host_ops(void);
+/* vm_task, when there can be space in g_vm_queue: sends the attribute events that did not fit into it */
+void matter_bridge_publish_unsent(void);
 
 /* ---- linked light outputs (light_link.cpp): OnOff + CurrentLevel -> mf_hal_light_set() ---- */
 

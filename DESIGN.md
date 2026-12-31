@@ -118,7 +118,9 @@ Bus structs only grow at the end, and the firmware reads the missing tail of a s
 - Repeated `route_count` times (`8 bytes` each):
   - `u16 source_id` (bus_id or local endpoint_id)
   - `u8 source_kind` (`1=gpio_click, 2=matter_attr, 3=timer_interval, 4=uart_frame, 5=driver_poll`)
-  - `u8 reserved`
+  - `u8 cluster` (`matter_attr`: 1 + index of the watched cluster in the endpoint's `cluster_ids`; other kinds: 0.
+    Bundles from before this field have 0: any cluster, but attribute 0 of an endpoint is OnOff when that comes first, and
+    never a level or hue when it has OnOff at all)
   - `u16 handler_id` (passed to `__mf_dispatch(handler_id, arg)` in JS bytecode)
   - `u16 param` (e.g. attr_id, `timer_interval` in 100 ms units, or `driver_poll` in seconds)
 
