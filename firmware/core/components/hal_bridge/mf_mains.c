@@ -98,6 +98,7 @@ mf_gate_t mf_phasecut_step(mf_phasecut_t *p, uint32_t half, bool fire_ok)
 #define ACQ_PAIRS     6   /* mains cycles that have to agree before locking */
 #define GLITCH_US     60  /* searching: shorter levels are chatter on a slow slope */
 #define PERIOD_TOL_US 300 /* searching: spread of the measured periods */
+#define ASYM_MAX_US   800 /* searching: the two pulses of a mains cycle are half a cycle apart within this */
 
 #define N_START 6  /* loop memory right after locking, in mains cycles */
 #define N_FAST  12 /* after the mains turned out to move faster than the loop */
@@ -159,8 +160,9 @@ static void acq_add(mf_mains_t *m, uint32_t t, bool rising)
         m->acq[n - 1] = first | level;
         return;
     }
-    /* A late interrupt can deliver the end of a pulse before its start: put the start where it belongs */
-    bool earlier = n && (int32_t)(t - EDGE_T(n - 1)) < 0;
+    /* A late interrupt can deliver the end of a pulse before its start: put the start where it belongs. Only a little
+     * earlier: after half a counter turn without edges every new one would look earlier than the last. */
+    bool earlier = n && EDGE_T(n - 1) - t < m->tick_hz / 50;
     if (earlier) {
         bool fits = EDGE_RISING(n - 1) != rising &&
                     (n < 2 || (EDGE_RISING(n - 2) != rising && (int32_t)(t - EDGE_T(n - 2)) > 0));
@@ -218,7 +220,7 @@ static bool try_lock(mf_mains_t *m)
     if (dmin < full_min || dmax > full_max || dmax - dmin > tol) return false;
 
     /* Least squares over the pairs: pos[j] is four times the centre of mains cycle j */
-    int64_t total = 0, slope = 0, width = 0;
+    int64_t total = 0, slope = 0, width = 0, apart_sum = 0;
     for (uint32_t j = 0; j < ACQ_PAIRS; j++) {
         uint32_t e[4];
         for (uint32_t i = 0; i < 4; i++) e[i] = EDGE_T(first + per * j + i % per) - base;
@@ -229,7 +231,8 @@ static bool try_lock(mf_mains_t *m)
         if (per == 4) { /* two pulses per mains cycle, but are they half a cycle apart and alike? */
             uint32_t w0 = e[1] - e[0], w1 = e[3] - e[2], apart = (e[2] + e[3]) / 2 - (e[0] + e[1]) / 2;
             if (!in_range(w1, w0 - w0 / 4 - w0 / 8, w0 + w0 / 2 + 50 * m->us)) return false;
-            if (!in_range(apart, dmin / 2 - tol, dmax / 2 + tol)) return false;
+            if (!in_range(apart, dmin / 2 - ASYM_MAX_US * m->us, dmax / 2 + ASYM_MAX_US * m->us)) return false;
+            apart_sum += apart;
         }
     }
     int64_t full = slope * 65536 / (4 * 35); /* 35 = 2 * sum((j - 2.5)^2) for 6 pairs */
@@ -249,9 +252,10 @@ static bool try_lock(mf_mains_t *m)
     m->noise_q8 = 0;
     m->n = N_START;
     m->idle = 0;
-    m->far_off = m->asym_known = false;
+    m->far_off = false;
     m->suspect = m->unusable = 0;
-    m->asym = 0;
+    m->asym_known = per == 4;
+    m->asym = per == 4 ? (int32_t)(apart_sum / ACQ_PAIRS) - (int32_t)int_part((uint64_t)m->half) : 0;
     m->foreign = 0;
     m->foreign_open = false;
     m->foreign_t = base;
@@ -297,12 +301,14 @@ static void track_edge(mf_mains_t *m, uint32_t t, bool rising)
     rel += which ? -m->width_q6 / 128 : m->width_q6 / 128;
     if (iabs(rel) > GAP_MAX_S * (int32_t)m->tick_hz) return;
 
-    int32_t away = div_round(rel, half), err = rel - away * half;
+    int32_t away = div_round(rel, half);
     uint32_t idx = m->k + (uint32_t)away;
+    /* The loop keeps the average of a pair at zero, so its crossings are half the asymmetry before and after it */
+    int32_t err = rel - away * half + (idx & 1 ? -m->asym / 2 : m->asym / 2);
     bool expected = square ? (idx & 1) == which : m->every_zero || !(idx & 1);
-    if (!expected || iabs(err) > edge_window(m)) {
-        m->stats.rejected++;
-        /* Noise makes short pulses; one of the right width in the wrong place is the detector itself */
+    if (!expected || iabs(err) > FAR_US * (int32_t)m->us) {
+        /* Noise makes short pulses; one of the right width in the wrong place is the detector itself. That includes places
+         * inside the window: a source that takes over can put one edge of every pulse inside and the other outside. */
         int32_t width = (int32_t)(t - m->foreign_t) - (square ? half : 0);
         if (which && m->foreign_open && right_width(m, width) && (square || width >= m->width_q6 / 128) &&
             m->foreign < UINT8_MAX) {
@@ -311,9 +317,13 @@ static void track_edge(mf_mains_t *m, uint32_t t, bool rising)
         bool in_order = (int32_t)(t - m->foreign_t) > 0; /* else its end has been here already */
         m->foreign_open = !which && in_order;
         if (in_order) m->foreign_t = t;
+    } else {
+        m->foreign_open = false;
+    }
+    if (!expected || iabs(err) > edge_window(m)) {
+        m->stats.rejected++;
         return;
     }
-    m->foreign_open = false;
     mf_zc_slot_t *s = &m->slot[idx % 4];
     if (s->idx != idx) *s = (mf_zc_slot_t){.idx = idx};
     if ((s->have & 1u << which) && iabs(s->err[which]) <= iabs(err)) return; /* chatter: the nearest edge counts */
@@ -427,8 +437,9 @@ static void track(mf_mains_t *m, uint32_t start)
         if (split && m->suspect < UINT8_MAX) m->suspect++; /* the mains can also jump between the two */
         m->idle += 2;
         if (m->unusable < UINT8_MAX) m->unusable++;
-        /* more than the pulses of one odd mains cycle, which can lie in two pairs */
-        bool jumped = m->unusable >= 2 && m->foreign >= (alternate ? 3 : 2);
+        /* More than the pulses of one odd mains cycle, which can lie in two pairs. A split pair is no jump: when one
+         * crossing moves for good, `asym` follows. */
+        bool jumped = !ok && m->unusable >= 2 && m->foreign >= (alternate ? 3 : 2);
         if (m->idle >= LOST_HALVES || jumped) lose_lock(m);
     }
 }

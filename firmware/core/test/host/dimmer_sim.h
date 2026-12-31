@@ -38,7 +38,9 @@ typedef struct {
     int chatter;              /* extra edge pairs within 50 us of each edge */
     double p_miss;            /* probability that a crossing gives no pulse */
     double p_ragged;          /* probability that a pulse ends 700 us early */
-    double spurious_hz;       /* extra 5 us pulses at random times */
+    double spurious_hz;       /* 5 us spikes at random times, or dips where the signal is high */
+    double shift_at, shift_us; /* from then on every second crossing is off by this */
+    double stray_at;          /* a single pulse, also while there is no signal */
     double odd_us;            /* once a second one mains cycle of the detector is off by this */
     int fire_burst;           /* extra pulses right after each gate-on */
     double burst_us;          /* and their width; default 5 */
@@ -144,6 +146,13 @@ static double masked_until(const sim_cfg_t *c, double t)
     return t;
 }
 
+static bool level_at(const edges_t *q, int64_t t)
+{
+    int i = 0;
+    while (i < q->n && q->q[i].t <= t) i++;
+    return i ? q->q[i - 1].rising : q->n && !q->q[0].rising;
+}
+
 static void sim_run(const sim_cfg_t *c, sim_out_t *o)
 {
     memset(o, 0, sizeof(*o));
@@ -165,6 +174,10 @@ static void sim_run(const sim_cfg_t *c, sim_out_t *o)
     for (int i = 0; i < 8; i++) zero[i] = (c->phase + i - 7) * half0;
     uint32_t zn = 7;
     bool jumped = false;
+    if (c->stray_at) {
+        add_edge(&eq, TICKS(c->stray_at), true);
+        add_edge(&eq, TICKS(c->stray_at + 1e-3), false);
+    }
     double next_spur = c->spurious_hz ? -log(rnd() + 1e-12) / c->spurious_hz : 1e9;
 
     /* timer */
@@ -194,6 +207,7 @@ static void sim_run(const sim_cfg_t *c, sim_out_t *o)
             if (c->p_miss && rnd() < c->p_miss) continue;
             double e[2], n = c->noise_us * gauss();
             if (c->odd_us && (zn & 127) < 2 + (zn >> 7 & 1) && (zn & 127) >= (zn >> 7 & 1)) n += c->odd_us;
+            if (c->shift_at && z > c->shift_at && (zn & 1)) n += c->shift_us;
             bool pol[2];
             int count = 2;
             if (c->square) {
@@ -220,8 +234,9 @@ static void sim_run(const sim_cfg_t *c, sim_out_t *o)
         }
         while (next_spur < now_s + 0.05) {
             if (!within(c->loss, next_spur)) {
-                add_edge(&eq, TICKS(next_spur), true);
-                add_edge(&eq, TICKS(next_spur + 5e-6), false);
+                bool high = level_at(&eq, TICKS(next_spur));
+                add_edge(&eq, TICKS(next_spur), !high);
+                add_edge(&eq, TICKS(next_spur + 5e-6), high);
             }
             next_spur += -log(rnd() + 1e-12) / c->spurious_hz;
         }

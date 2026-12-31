@@ -92,8 +92,36 @@ static void test_steady(int chip)
         CHECK(s.step_rms < 0.3 && s.step_max < 0.6, "step rms %.2f max %.2f us", s.step_rms, s.step_max);
         CHECK(s_out.stats.jitter_ns > 5000 && s_out.stats.jitter_ns < 15000, "jitter_ns %u for 10 us of noise",
               s_out.stats.jitter_ns);
-        CHECK(s.vis_rms < 0.3 && s.vis_max < 1.0, "visible rms %.2f max %.2f %%", s.vis_rms, s.vis_max);
+        /* The largest of a minute depends on the random numbers: at 2 % it is 0.74 % as a rule, and 1.11 % in 1 of 1200 */
+        CHECK(s.vis_rms < 0.3 && s.vis_max < (i ? 1.0 : 1.2), "visible rms %.2f max %.2f %%", s.vis_rms, s.vis_max);
         report(k_names[i], &c, s);
+    }
+}
+
+/* Detectors that see positive and negative half cycles differently */
+static void test_asymmetry(int chip)
+{
+    for (int i = 0; i < 8; i++) {
+        sim_cfg_t c = base(chip);
+        c.noise_us = 10;
+        c.asym_us = (i & 1 ? -1 : 1) * (100 + 35 * i);
+        seen_t s = run("asymmetric pulses", &c, 3);
+        CHECK(s_out.first_on >= 0 && s_out.first_on < 0.3, "%.0f us: on after %.2f s", c.asym_us, s_out.first_on);
+        CHECK(s.dark == 0 && s.step_max < 0.6 && s.vis_rms < 0.3, "%.0f us: dark %d, step %.2f us", c.asym_us, s.dark, s.step_max);
+
+        c.width_us = 250; /* a bounce at the end of a pulse is about as far from the zero as its start */
+        c.chatter = 3;
+        s = run("asymmetric pulses that chatter", &c, 3);
+        CHECK(s.dark == 0 && s_out.stats.lock_losses == 0, "%.0f us: dark %d, lost %u", c.asym_us, s.dark, s_out.stats.lock_losses);
+
+        c = base(chip);
+        c.noise_us = 10;
+        c.shift_at = 5;
+        c.shift_us = (i & 1 ? -1 : 1) * (200 + 80 * i);
+        s = run("one crossing moves for good", &c, 3);
+        /* beyond 500 us the middle of the two moves by more than FAR_US, as if the mains did: a short pause is right */
+        CHECK(s.dark <= (fabs(c.shift_us) < 500 ? 0 : 10) && s_out.stats.lock_losses == 0, "%.0f us: dark %d, lost %u", c.shift_us,
+              s.dark, s_out.stats.lock_losses);
     }
 }
 
@@ -121,6 +149,7 @@ static void test_faults(int chip)
         case 10: c.p_ragged = 0.1; break;
         }
         seen_t s = run(k_names[i], &c, 4);
+        CHECK(s_out.first_on >= 0 && s_out.first_on < 2, "on after %.2f s", s_out.first_on);
         CHECK(s.dark == 0 && s_out.stats.lock_losses == 0, "dark %d, lost %u", s.dark, s_out.stats.lock_losses);
         CHECK(s.step_rms < 0.3 && s.step_max < 1.0, "step rms %.2f max %.2f us", s.step_rms, s.step_max);
         CHECK(s.vis_rms < 0.35 && s.vis_max < 1.6, "visible rms %.2f max %.2f %%", s.vis_rms, s.vis_max);
@@ -173,8 +202,8 @@ static void test_mains_moves(int chip)
     for (int i = 0; i < 12; i++) {
         c.step_hz = (i & 1 ? -1 : 1) * (0.05 + 0.05 * i / 2);
         c.phase = rnd();
-        s = run("mains jumps up to 0.3 Hz", &c, 10);
-        CHECK(s.dark == 0 && s.step_max < 2.0, "%.2f Hz, not settled after 2 s: dark %d, step %.2f us", c.step_hz, s.dark,
+        s = run("mains jumps up to 0.3 Hz", &c, 10.5);
+        CHECK(s.dark == 0 && s.step_max < 1.0, "%.2f Hz, not settled after 2.5 s: dark %d, step %.2f us", c.step_hz, s.dark,
               s.step_max);
     }
 }
@@ -203,7 +232,40 @@ static void test_takeover(int chip)
     }
 }
 
-/* The same after a long time with a clean detector: no rejected edge has refreshed anything for half a counter turn */
+/* The pulses of the new source lie just where edges are no longer accepted: some have one edge inside and one outside */
+static void test_takeover_at_window(int chip)
+{
+    for (int i = 0; i < 40; i++) {
+        sim_cfg_t c = base(chip);
+        c.noise_us = 10;
+        c.seconds = 6;
+        c.step_at = 4;
+        c.step_phase = (i & 1 ? 0.9 : 0.1) + 0.002 * (rnd() - 0.5);
+        s_case = "source takeover at the edge window";
+        sim_run(&c, &s_out);
+        CHECK(s_out.overlaps <= 9, "phase %.4f: %d pulses touch a zero", c.step_phase, s_out.overlaps);
+    }
+}
+
+/* A square signal whose edges have drifted since the lock: the pulses of the new source are as wide as these are now */
+static void test_takeover_after_drift(int chip)
+{
+    for (int i = 0; i < 4; i++) {
+        sim_cfg_t c = base(chip);
+        c.noise_us = 10;
+        c.square = true;
+        c.asym_us = -800;
+        c.drift_us_s = 80;
+        c.step_at = 15 + i;
+        c.step_phase = 0.3 + 0.1 * i;
+        c.seconds = c.step_at + 2;
+        s_case = "source takeover after a drift";
+        sim_run(&c, &s_out);
+        CHECK(s_out.overlaps <= 9, "phase %.1f: %d pulses touch a zero", c.step_phase, s_out.overlaps);
+    }
+}
+
+/* A takeover after a long time with a clean detector: no rejected edge has refreshed anything for half a counter turn */
 static void test_late_takeover(int chip)
 {
     for (int i = 0; i < 6; i++) {
@@ -267,6 +329,15 @@ static void test_edge_order(int chip)
 
 static void test_signal_loss(int chip)
 {
+    for (int i = 0; i < 4; i++) { /* the counter turns more than halfway between a stray pulse and the mains */
+        sim_cfg_t c = base(chip);
+        c.stray_at = 0.5;
+        c.loss = (span_t){0, 0.5 + (0.55 + 0.1 * i) * 4294967296.0 / c.tick_hz};
+        c.seconds = c.loss.to + 1;
+        s_case = "mains long after a stray pulse";
+        sim_run(&c, &s_out);
+        CHECK(s_out.first_on >= 0 && s_out.first_on < c.loss.to + 0.3, "on %.2f s after the mains", s_out.first_on - c.loss.to);
+    }
     sim_cfg_t c = base(chip);
     c.noise_us = 10;
     c.loss = (span_t){6, 8};
@@ -447,10 +518,13 @@ int main(void)
     for (int chip = 0; chip < 2; chip++) {
         test_lock(chip);
         test_steady(chip);
+        test_asymmetry(chip);
         test_faults(chip);
         test_masked(chip);
         test_mains_moves(chip);
         test_takeover(chip);
+        test_takeover_at_window(chip);
+        test_takeover_after_drift(chip);
         test_late_takeover(chip);
         test_combined_faults(chip);
         test_edge_order(chip);
