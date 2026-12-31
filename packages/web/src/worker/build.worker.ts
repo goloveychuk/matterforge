@@ -90,6 +90,7 @@ async function build(req: BuildRequest) {
         otaSlotBytes: FLASH.otaSlotBytes,
         logicSlotBytes: FLASH.logicSlotBytes,
         clustersLinked: [],
+        requiredFeatures: requiredSdkFeatures(ir),
         totalMs: 0,
         mfWasm: { available: !!mf, source: mf?.source, reason, capabilities: mf?.capabilities() ?? [] },
     };
@@ -198,7 +199,7 @@ async function build(req: BuildRequest) {
     const overLimit = sdkLimitErrors(sdk.manifest, {
         bytecodeBytes: bytecode?.length,
         endpointCount: ir.endpoints.length,
-        features: requiredSdkFeatures(ir),
+        features: report.requiredFeatures,
     });
     if (overLimit.length) {
         throw new StepFailed(overLimit.join("\n"));

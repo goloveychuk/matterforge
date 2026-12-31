@@ -2,7 +2,7 @@ import "./styles.css";
 import type { DeviceBuildIR } from "@matterforge/sdk";
 import { DslEvaluator } from "./dsl/client.ts";
 import type { Diagnostic } from "./dsl/evaluate.ts";
-import { deviceStatus, LAN_PUSH_HINT, lanPushAvailable, pushOta } from "./ota/lan-push.ts";
+import { deviceStatus, LAN_PUSH_HINT, lanPushAvailable, pushOta, requireFirmwareFeatures } from "./ota/lan-push.ts";
 import { detectSupport, webSerialHint } from "./serial/compat.ts";
 import { flashImages, FULL_FLASH_LAYOUT, nvsEraseImage, type FlashImage } from "./serial/flasher.ts";
 import { SerialLink } from "./serial/link.ts";
@@ -477,6 +477,7 @@ function renderFlashTab() {
     const updateOta = artifact("update.ota");
     const logic = artifact("logic.lbc");
     const combo = artifact("update.mfot") ?? artifact("update.mffw");
+    const requiredFeatures = state.report?.requiredFeatures ?? [];
 
     const lan = async (what: "logic" | "update" | "status") => {
         const host = (document.querySelector<HTMLInputElement>("#lan-host")?.value ?? "").trim();
@@ -495,6 +496,9 @@ function renderFlashTab() {
             if (!payload) {
                 sconsole.note(`nothing to push: build ${what === "logic" ? "logic.lbc" : "update.mfot"} first`, "error");
                 return;
+            }
+            if (what === "logic") {
+                await requireFirmwareFeatures(host, requiredFeatures, support);
             }
             sconsole.note(`POST ${host}/api/ota (${formatBytes(payload.length)})…`);
             sconsole.note(`device: ${JSON.stringify(await pushOta(host, payload, support))}`);
@@ -618,6 +622,13 @@ function renderFlashTab() {
                 "Logic only rewrites the 64 KiB logic_a slot (< 1 s) and leaves firmware.bin alone. ",
                 "A device that is still paired to a controller does not advertise over BLE: factory reset it before pairing again.",
             ),
+            logic && requiredFeatures.length
+                ? h(
+                      "div",
+                      { class: "diag warnings" },
+                      `"Flash logic only" and logic.ota need a device that already runs firmware with ${requiredFeatures.join(" and ")}. For others use "Full flash" or update.ota.`,
+                  )
+                : null,
             h("progress", { id: "flash-progress", max: 1, value: state.flash.progress, class: busy ? "active" : "" }),
             h("div", { id: "flash-status", class: "small mono" }, state.flash.status),
 

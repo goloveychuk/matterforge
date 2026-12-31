@@ -19,6 +19,8 @@ pub struct HostEvaluation {
     pub ir: DeviceBuildIR,
     /// The raw JSON produced by `JSON.stringify(default export)`.
     pub ir_json: String,
+    /// Build warnings of the SDK (`getBuildWarnings`): strapping, USB and console pins, lowered I2C clocks, …
+    pub warnings: Vec<String>,
     /// `console.*` output captured from device.ts / SDK code.
     pub console: Vec<String>,
     /// Every module loaded while evaluating (absolute paths or `<embedded …>`).
@@ -116,6 +118,25 @@ fn describe_exception(ctx: &Ctx<'_>, err: rquickjs::Error) -> String {
         .unwrap_or_else(|| format!("{exc:?}"))
 }
 
+/// What `getBuildWarnings` of the SDK that `device.ts` imported says about `ir`, the default export. The embedded SDK
+/// and older ones have no such function: no warnings.
+fn build_warnings<'js>(
+    ctx: &Ctx<'js>,
+    shared: &Shared,
+    ir: Value<'js>,
+) -> rquickjs::Result<Vec<String>> {
+    let Ok(sdk) = shared.resolver.resolve(None, "@matterforge/sdk") else {
+        return Ok(Vec::new());
+    };
+    if !shared.loaded.borrow().contains(&sdk.display()) {
+        return Ok(Vec::new());
+    }
+    let exports: Object = Module::import(ctx, sdk.to_name())?.finish()?;
+    let get: Value = exports.get("getBuildWarnings")?;
+    get.as_function()
+        .map_or(Ok(Vec::new()), |get| get.call((ir,)))
+}
+
 /// Evaluate `device_ts` and return its validated DeviceBuildIR.
 pub fn evaluate_device(device_ts: &Path, source: SdkSource) -> Result<HostEvaluation, JsError> {
     let device_ts = std::fs::canonicalize(device_ts)
@@ -137,7 +158,7 @@ pub fn evaluate_device(device_ts: &Path, source: SdkSource) -> Result<HostEvalua
     let ctx = Context::full(&rt).map_err(|e| JsError::Other(format!("rquickjs context: {e}")))?;
     let console: Rc<RefCell<Vec<String>>> = Rc::default();
 
-    let result = ctx.with(|ctx| -> Result<String, JsError> {
+    let result = ctx.with(|ctx| -> Result<(String, Vec<String>), JsError> {
         let fail = |ctx: &Ctx<'_>, e: rquickjs::Error, what: &str| -> JsError {
             if let Some(err) = shared.last_error.borrow_mut().take() {
                 return err;
@@ -209,13 +230,17 @@ pub fn evaluate_device(device_ts: &Path, source: SdkSource) -> Result<HostEvalua
             default = p.finish().map_err(|e| fail(&ctx, e, &name))?;
         }
         let json = ctx
-            .json_stringify(default)
+            .json_stringify(default.clone())
             .map_err(|e| fail(&ctx, e, "JSON.stringify(default export)"))?
             .ok_or_else(|| JsError::Host("default export is not JSON-serializable".into()))?;
-        json.to_string()
-            .map_err(|e| fail(&ctx, e, "JSON.stringify(default export)"))
+        let json = json
+            .to_string()
+            .map_err(|e| fail(&ctx, e, "JSON.stringify(default export)"))?;
+        let warnings = build_warnings(&ctx, &shared, default)
+            .map_err(|e| fail(&ctx, e, "getBuildWarnings"))?;
+        Ok((json, warnings))
     });
-    let ir_json = result?;
+    let (ir_json, warnings) = result?;
     let ir: DeviceBuildIR = serde_json::from_str(&ir_json).map_err(|e| {
         JsError::InvalidIr(format!(
             "default export of {} is not a DeviceBuildIR: {e}",
@@ -228,6 +253,7 @@ pub fn evaluate_device(device_ts: &Path, source: SdkSource) -> Result<HostEvalua
     Ok(HostEvaluation {
         ir,
         ir_json,
+        warnings,
         console,
         modules,
     })

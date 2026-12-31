@@ -77,8 +77,8 @@ enum Command {
         no_link: bool,
     },
     /// Build and send a signed OTA payload over HTTP (`POST http://<host>/api/ota`): logic.lbc
-    /// (MTLG) when the device firmware already links every needed cluster (per `GET /api/status`),
-    /// else a relinked firmware + logic combo (MFOT).
+    /// (MTLG) when the device firmware already has every needed cluster and feature (per
+    /// `GET /api/status`), else a relinked firmware + logic combo (MFOT).
     Push {
         /// Device host name or IP (optionally with :port or http:// prefix).
         host: String,
@@ -89,7 +89,7 @@ enum Command {
         /// HTTP timeout in seconds.
         #[arg(long, default_value_t = 10)]
         timeout: u64,
-        /// Always send firmware + logic (MFOT), even when the clusters match.
+        /// Always send firmware + logic (MFOT), even when the device's firmware would do.
         #[arg(long)]
         force_firmware: bool,
         /// Prebuilt chip×radio SDK used when a firmware update is needed.
@@ -130,7 +130,8 @@ enum Command {
         port: Option<String>,
         #[arg(long)]
         baud: Option<u32>,
-        /// Only write logic.lbc into the logic_a partition (no firmware link/flash).
+        /// Only write logic.lbc into the logic_a partition (no firmware link/flash). The firmware on the
+        /// device must have what the logic needs.
         #[arg(long)]
         logic_only: bool,
         /// Factory reset: also erase the nvs partition (Matter fabrics, Thread network). A device that is
@@ -299,7 +300,17 @@ fn check(target: &Target, source: SdkSource) -> Result<CheckOutput> {
         target.device.display(),
         start.elapsed()
     );
+    for warning in &out.host.warnings {
+        eprintln!("warning: {warning}");
+    }
     Ok(out)
+}
+
+/// The firmware features `out`'s logic cannot run without, e.g. `light_link and ac_dimmer`; `None` when any firmware will
+/// do.
+fn needed_features(out: &CheckOutput) -> Option<String> {
+    let features = out.ir().required_sdk_features();
+    (!features.is_empty()).then(|| features.join(" and "))
 }
 
 fn cluster_names(ids: &[u32]) -> Vec<String> {
@@ -518,23 +529,30 @@ fn write_manifest_obj(out: &CheckOutput) -> Result<PathBuf> {
 /// (bytecode size, device endpoints) before anything is linked or flashed.
 fn check_sdk_limits(out: &CheckOutput, sdk: &mf_linker::SdkManifest) -> Result<()> {
     sdk.check_features(&out.ir().required_sdk_features())?;
+    check_sdk_capacity(out, sdk)
+}
+
+fn check_sdk_capacity(out: &CheckOutput, sdk: &mf_linker::SdkManifest) -> Result<()> {
     sdk.check_limits(out.bytecode.bytes.len(), out.ir().endpoints.len())?;
     Ok(())
 }
 
-/// [`check_sdk_limits`] against whichever SDK resolves (`--sdk`, `$MATTERFORGE_SDK`, the cache), for the paths that
-/// do not link firmware (`flash --logic-only`, a logic-only `push`). No SDK found: nothing to check against.
-fn check_resolved_sdk_limits(out: &CheckOutput, explicit: Option<&Path>) -> Result<()> {
+/// Whichever SDK resolves (`--sdk`, `$MATTERFORGE_SDK`, the cache), as a stand-in for the device's firmware on the paths
+/// that do not link any (`flash --logic-only`, a logic-only `push`). `None`: nothing to check against.
+fn resolved_sdk(
+    out: &CheckOutput,
+    explicit: Option<&Path>,
+) -> Result<Option<mf_linker::SdkManifest>> {
     let chip = chip_for_board(&out.ir().board)?;
     let radio = if out.ir().radio.is_empty() {
         "wifi"
     } else {
         &out.ir().radio
     };
-    let Some(dir) = mf_linker::resolve_sdk_dir(explicit, &chip, radio) else {
-        return Ok(());
-    };
-    check_sdk_limits(out, &mf_linker::SdkManifest::load(&dir)?)
+    let sdk = mf_linker::resolve_sdk_dir(explicit, &chip, radio)
+        .map(|dir| mf_linker::SdkManifest::load(&dir))
+        .transpose()?;
+    Ok(sdk)
 }
 
 /// Link `firmware.elf` against an SDK and produce `firmware.bin` + signed `firmware.mffw`,
@@ -656,6 +674,12 @@ fn build(
         &logic,
         "MTLG",
     )?;
+    if let Some(features) = needed_features(&logic.out) {
+        println!(
+            "note        logic.ota needs a device that already runs firmware with {features}; send update.ota \
+             (firmware + logic) to others"
+        );
+    }
     write_fctry(&logic)?;
     let obj = write_manifest_obj(&logic.out)?;
     let firmware = if no_link {
@@ -700,7 +724,12 @@ fn push(
             );
         }
     }
-    let plan = ota::plan_push(status.as_ref(), needed_mask, args.force_firmware);
+    let plan = ota::plan_push(
+        status.as_ref(),
+        needed_mask,
+        &logic.out.ir().required_sdk_features(),
+        args.force_firmware,
+    )?;
     println!("plan        {}: {}", plan.kind.as_str(), plan.reason);
 
     let (payload, kind) = if plan.kind == mf_bundle::PayloadKind::Combo {
@@ -719,7 +748,10 @@ fn push(
             ),
         }
     } else {
-        check_resolved_sdk_limits(&logic.out, args.sdk.as_deref())?;
+        // The plan has checked the features on the device itself
+        if let Some(sdk) = resolved_sdk(&logic.out, args.sdk.as_deref())? {
+            check_sdk_capacity(&logic.out, &sdk)?;
+        }
         (logic.bytes.clone(), "MTLG")
     };
 
@@ -849,7 +881,15 @@ fn flash(target: &Target, sign: &SignArgs, args: FlashArgs, source: SdkSource) -
     };
     if args.logic_only {
         let LogicArtifacts { out, lbc, .. } = build_logic(target, sign, source)?;
-        check_resolved_sdk_limits(&out, args.sdk.as_deref())?;
+        if let Some(sdk) = resolved_sdk(&out, args.sdk.as_deref())? {
+            check_sdk_limits(&out, &sdk)?;
+        }
+        if let Some(features) = needed_features(&out) {
+            println!(
+                "note        the device must already run firmware from an SDK with {features}; if it does not, flash \
+                 without --logic-only"
+            );
+        }
         let chip = chip_for_board(&out.ir().board)?;
         let mut manifest: mf_linker::SdkManifest =
             serde_json::from_str("{}").expect("SdkManifest defaults");

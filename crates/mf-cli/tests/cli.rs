@@ -578,9 +578,9 @@ fn build_rejects_a_bundle_over_the_sdk_limits_before_linking() {
     assert!(!dir.join(".matterforge/build/firmware.elf").exists());
 }
 
-#[test]
-fn a_dimmer_needs_an_sdk_with_the_firmware_features() {
-    let dir = init_project("sdk-features");
+/// A project whose light needs the firmware features `light_link` and `ac_dimmer`, and an SDK from before them.
+fn dimmer_project(name: &str) -> (PathBuf, PathBuf) {
+    let dir = init_project(name);
     std::fs::write(
         dir.join("device.ts"),
         r#"import { boards, defineDevice } from "@matterforge/sdk";
@@ -598,6 +598,21 @@ export default defineDevice({ name: "dimmer", board: boards.esp32c6_devkit, radi
         r#"{ "sdk": "esp32c6-wifi", "chip": "esp32c6", "radio": "wifi" }"#,
     )
     .unwrap();
+    (dir, sdk)
+}
+
+/// Ignores the SDKs installed on this machine.
+fn bin_without_sdk(dir: &Path) -> Command {
+    let mut c = bin();
+    c.current_dir(dir)
+        .env("MATTERFORGE_HOME", dir.parent().unwrap().join("mf-home"))
+        .env_remove("MATTERFORGE_SDK");
+    c
+}
+
+#[test]
+fn a_dimmer_needs_an_sdk_with_the_firmware_features() {
+    let (dir, sdk) = dimmer_project("sdk-features");
     // Both the full build and the logic-only path, which replaces only the bundle on a device with the SDK's firmware
     for args in [&["build"][..], &["flash", "--logic-only"]] {
         let out = bin()
@@ -625,6 +640,164 @@ export default defineDevice({ name: "dimmer", board: boards.esp32c6_devkit, radi
         out.contains("#1 ac_dimmer gate=18 zero_cross=19") && out.contains("linked to endpoint 1"),
         "{out}"
     );
+}
+
+#[test]
+fn push_sends_a_dimmer_only_to_firmware_with_its_features() {
+    let (dir, old_sdk) = dimmer_project("push-features");
+    let status = |features: &str| -> &'static str {
+        let base = status_json(0b11000).strip_suffix('}').unwrap();
+        Box::leak(format!("{base}{features}}}").into_boxed_str())
+    };
+
+    // Old firmware: every cluster is there, but logic alone would leave the lamp dead.
+    let (addr, server) = serve(vec![status("")]);
+    let out = bin_without_sdk(&dir)
+        .arg("push")
+        .arg(&addr)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("plan        MFOT: device firmware lacks feature(s) light_link, ac_dimmer"),
+        "{stdout}"
+    );
+    assert_eq!(server.join().unwrap().len(), 1, "nothing was POSTed");
+
+    // The device answers for itself: an old SDK on this machine does not matter.
+    let (addr, server) = serve(vec![
+        status(r#","features":["light_link","ac_dimmer"]"#),
+        r#"{"ok":true}"#,
+    ]);
+    let out = ok(bin_without_sdk(&dir)
+        .arg("push")
+        .arg(&addr)
+        .arg("--sdk")
+        .arg(&old_sdk)
+        .output()
+        .unwrap());
+    assert!(out.contains("pushed      MTLG"), "{out}");
+    assert_eq!(&server.join().unwrap()[1].1[..4], b"MTLG");
+
+    // No answer to the status request: stop, even though the POST would go through.
+    let (addr, server) = serve(vec!["not json"]);
+    let out = bin_without_sdk(&dir)
+        .arg("push")
+        .arg(&addr)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("error: the logic needs firmware with light_link and ac_dimmer")
+            && err.contains("--force-firmware"),
+        "{err}"
+    );
+    assert_eq!(server.join().unwrap().len(), 1, "nothing was POSTed");
+}
+
+#[test]
+fn logic_only_artifacts_name_the_firmware_features_they_need() {
+    let notes = |out: &str| -> Vec<String> {
+        out.lines()
+            .filter(|l| l.starts_with("note "))
+            .map(String::from)
+            .collect()
+    };
+    let build = |dir: &Path| {
+        notes(&ok(bin_without_sdk(dir)
+            .args(["build", "--no-link"])
+            .output()
+            .unwrap()))
+    };
+    let flash = |dir: &Path| {
+        notes(&ok(bin_without_sdk(dir)
+            .env("MATTERFORGE_ESPFLASH", "/usr/bin/true")
+            .args(["flash", "--logic-only", "--port", "/dev/ttyACM0"])
+            .output()
+            .unwrap()))
+    };
+
+    let (dimmer, _) = dimmer_project("logic-only-notes");
+    let [note] = &build(&dimmer)[..] else {
+        panic!("one note")
+    };
+    assert!(
+        note.contains("logic.ota needs") && note.contains("light_link and ac_dimmer"),
+        "{note}"
+    );
+    let [note] = &flash(&dimmer)[..] else {
+        panic!("one note")
+    };
+    assert!(
+        note.contains("light_link and ac_dimmer") && note.contains("without --logic-only"),
+        "{note}"
+    );
+
+    let relay = init_project("logic-only-no-notes");
+    assert!(build(&relay).is_empty());
+    assert!(flash(&relay).is_empty());
+}
+
+#[test]
+fn every_command_that_evaluates_device_ts_prints_its_warnings_once() {
+    let dir = init_project("warnings");
+    // An on-disk SDK that has the warnings API: the embedded one plus a warning for each device
+    let sdk = dir.join("packages/sdk");
+    std::fs::create_dir_all(sdk.join("src")).unwrap();
+    std::fs::write(
+        sdk.join("package.json"),
+        r#"{ "name": "@matterforge/sdk", "type": "module",
+             "exports": { ".": "./src/index.ts", "./runtime": "./src/runtime.ts" } }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        sdk.join("src/index.ts"),
+        r#"import { defineDevice as define } from "mf-virtual:@matterforge/sdk";
+export { boards } from "mf-virtual:@matterforge/sdk";
+const warnings = new WeakMap<object, string[]>();
+export function defineDevice(...args: unknown[]) {
+  const ir = define(...args);
+  warnings.set(ir, [`pin GPIO${ir.buses[0].pin} is a strapping pin`]);
+  return ir;
+}
+export const getBuildWarnings = (ir: object) => warnings.get(ir) ?? [];
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        sdk.join("src/runtime.ts"),
+        "export * from \"mf-virtual:@matterforge/sdk/runtime\";\n",
+    )
+    .unwrap();
+
+    let (addr, server) = serve(vec![status_json(0b11000), r#"{"ok":true}"#]);
+    for args in [
+        &["check"][..],
+        &["build", "--no-link"],
+        &["push", &addr],
+        &["flash", "--logic-only", "--port", "/dev/ttyACM0"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_matterforge"))
+            .current_dir(&dir)
+            .env("MATTERFORGE_HOME", dir.parent().unwrap().join("mf-home"))
+            .env("MATTERFORGE_ESPFLASH", "/usr/bin/true")
+            .env_remove("MATTERFORGE_SDK")
+            .env_remove("MATTERFORGE_PACKAGES")
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        ok(out);
+        let warnings: Vec<_> = err.lines().filter(|l| l.contains("strapping")).collect();
+        assert_eq!(
+            warnings,
+            ["warning: pin GPIO9 is a strapping pin"],
+            "{args:?}: {err}"
+        );
+    }
+    server.join().unwrap();
 }
 
 #[test]

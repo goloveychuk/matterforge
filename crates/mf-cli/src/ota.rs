@@ -116,19 +116,47 @@ fn slugs(mask: u32) -> String {
         .join(", ")
 }
 
-/// Send `MTLG` when the running firmware links every needed cluster with a matching stdlib, else
-/// escalate to `MFOT` (relinked firmware + logic).
-pub fn plan_push(status: Option<&Value>, needed_mask: u32, force_firmware: bool) -> PushPlan {
-    let plan = |kind, reason: String| PushPlan { kind, reason };
+/// Send `MTLG` when the running firmware links every needed cluster with a matching stdlib and has every needed feature
+/// (`features` of the status; older firmware has none), else escalate to `MFOT` (relinked firmware + logic).
+///
+/// Firmware without a feature accepts the bundle all the same and leaves its lights dead, so a bundle that needs one is
+/// not sent to a device whose firmware is unknown.
+pub fn plan_push(
+    status: Option<&Value>,
+    needed_mask: u32,
+    needed_features: &[&str],
+    force_firmware: bool,
+) -> Result<PushPlan> {
+    let plan = |kind, reason: String| Ok(PushPlan { kind, reason });
     if force_firmware {
         return plan(PayloadKind::Combo, "--force-firmware".into());
     }
     let Some(status) = status else {
+        if !needed_features.is_empty() {
+            bail!(
+                "the logic needs firmware with {}, but the device did not say what its firmware has, and on older \
+                 firmware its lights would stop responding. Check the address and try again, or send firmware + logic \
+                 with --force-firmware",
+                needed_features.join(" and ")
+            );
+        }
         return plan(
             PayloadKind::Logic,
             "device status unavailable, sending logic only".into(),
         );
     };
+    let features = status.get("features").and_then(Value::as_array);
+    let missing: Vec<&str> = needed_features
+        .iter()
+        .copied()
+        .filter(|f| !features.is_some_and(|have| have.iter().any(|h| h == f)))
+        .collect();
+    if !missing.is_empty() {
+        return plan(
+            PayloadKind::Combo,
+            format!("device firmware lacks feature(s) {}", missing.join(", ")),
+        );
+    }
     let ours = hex::encode(MF_STDLIB_FINGERPRINT);
     if let Some(fp) = status.get("stdlib_fingerprint").and_then(Value::as_str) {
         if !fp.trim().eq_ignore_ascii_case(&ours) {
@@ -398,26 +426,58 @@ mod tests {
     #[test]
     fn push_escalates_only_when_needed() {
         let on_off_level = 0b11000;
-        let p = plan_push(Some(&status(on_off_level.into())), 0b01000, false);
+        let p = plan_push(Some(&status(on_off_level.into())), 0b01000, &[], false).unwrap();
         assert_eq!(p.kind, PayloadKind::Logic);
-        let p = plan_push(Some(&status("0x018".into())), 0b11000, false);
+        let p = plan_push(Some(&status("0x018".into())), 0b11000, &[], false).unwrap();
         assert_eq!(p.kind, PayloadKind::Logic);
-        let p = plan_push(Some(&status(0b01000.into())), 0b11000, false);
+        let p = plan_push(Some(&status(0b01000.into())), 0b11000, &[], false).unwrap();
         assert_eq!(p.kind, PayloadKind::Combo);
         assert!(p.reason.contains("level_control"), "{}", p.reason);
-        let p = plan_push(Some(&status(0xFFF.into())), 0b1, true);
+        let p = plan_push(Some(&status(0xFFF.into())), 0b1, &[], true).unwrap();
         assert_eq!(p.kind, PayloadKind::Combo);
-        let p = plan_push(None, 0b1, false);
+        let p = plan_push(None, 0b1, &[], false).unwrap();
         assert_eq!(p.kind, PayloadKind::Logic);
-        let p = plan_push(Some(&serde_json::json!({})), 0b1, false);
+        let p = plan_push(Some(&serde_json::json!({})), 0b1, &[], false).unwrap();
         assert_eq!(p.kind, PayloadKind::Logic);
         let p = plan_push(
             Some(
                 &serde_json::json!({ "stdlib_fingerprint": "0000000000000000", "fw_cluster_mask": 0xFFF }),
             ),
             0b1,
+            &[],
             false,
+        )
+        .unwrap();
+        assert_eq!(p.kind, PayloadKind::Combo);
+    }
+    #[test]
+    fn push_escalates_when_the_firmware_lacks_a_feature() {
+        let with = |features: Value| {
+            let mut st = status(0xFFF.into());
+            st["features"] = features;
+            st
+        };
+        let needed = ["light_link", "ac_dimmer"];
+        let plan = |status: &Value| plan_push(Some(status), 0b1, &needed, false).unwrap();
+
+        // Firmware from before the features does not report them at all
+        let p = plan(&status(0xFFF.into()));
+        assert_eq!(p.kind, PayloadKind::Combo);
+        assert!(p.reason.contains("light_link, ac_dimmer"), "{}", p.reason);
+        let p = plan(&with(serde_json::json!(["light_link"])));
+        assert_eq!(p.kind, PayloadKind::Combo);
+        assert!(p.reason.ends_with("feature(s) ac_dimmer"), "{}", p.reason);
+        let p = plan(&with(serde_json::json!(["light_link", "ac_dimmer"])));
+        assert_eq!(p.kind, PayloadKind::Logic);
+
+        let err = plan_push(None, 0b1, &needed, false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("light_link and ac_dimmer") && err.contains("--force-firmware"),
+            "{err}"
         );
+        let p = plan_push(None, 0b1, &needed, true).unwrap();
         assert_eq!(p.kind, PayloadKind::Combo);
     }
 }

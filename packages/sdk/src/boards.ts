@@ -1,6 +1,8 @@
 /**
  * Typed board pin maps. `defineDevice` narrows every `pin` option to the board's GPIO union and checks it again at
  * build time, so a wrong pin is a type error in the editor and a clear error from `matterforge build`.
+ *
+ * crates/mf-js/src/boards.rs repeats the pins of the boards that can drive AC dimmers; a test there compares the two.
  */
 
 import type { BoardId, Radio } from "./ir.ts";
@@ -15,9 +17,15 @@ export interface Board<Gpio extends number = number> {
     readonly gpio: readonly Gpio[];
     /** GPIOs that exist on the chip but are unusable on this board, with the reason. */
     readonly reserved: Readonly<Record<number, string>>;
-    /** Strapping pins: claiming one warns, since an external pull can change the boot mode. */
+    /**
+     * Strapping pins: claiming one warns, since an external pull can change the boot mode. As the gate of an AC dimmer
+     * it is an error.
+     */
     readonly strapping: Readonly<Record<number, string>>;
-    /** Usable pins with an on-board function worth a warning (USB, console UART, on-board LED). */
+    /**
+     * Usable pins with an on-board function worth a warning (USB, console UART, on-board LED). As the gate of an AC
+     * dimmer they are an error.
+     */
     readonly shared: Readonly<Record<number, string>>;
     /** ADC1 capable pins. */
     readonly adc: readonly Gpio[];

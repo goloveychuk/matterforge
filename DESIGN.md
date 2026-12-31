@@ -106,7 +106,9 @@ CurrentLevel attributes, without going through the JS VM: brightness = OnOff ? C
 without LevelControl is 0 or full). An endpoint without OnOff has nothing to follow, so its bus gets `link_ep` 0. One bus
 is the output of at most one endpoint. `gpio_out` and `rmt_led` outputs keep using a generated JS handler. An SDK whose
 firmware has the link lists `light_link` in `features` of `sdk-manifest.json`, and `ac_dimmer` when the chip has MCPWM;
-a build that needs a feature the SDK lacks fails with an error. A manifest without `features` has none of them.
+a build that needs a feature the SDK lacks fails with an error. A manifest without `features` has none of them. The
+firmware reports the same list as `features` in `GET /api/status`, and `matterforge push` sends firmware and logic together
+to a device that lacks one: older firmware would accept the logic and leave the lights dead.
 
 Bus structs only grow at the end, and the firmware reads the missing tail of a shorter one as zeros: bundles from before
 `link_ep` carry a 9-byte `pwm` struct (now 11 bytes) and stay valid.
@@ -189,7 +191,9 @@ When `rquickjs` evaluates `device.ts`, `defineDevice()` produces this JSON objec
 An `ac_dimmer` bus is `{ "id", "kind": "ac_dimmer", "gatePin", "zeroCrossPin", "zeroCrossPull": "none"|"up"|"down",
 "inverted", "min", "max", "rampMs", "zeroOffsetUs", "startBoostMs", "startBoostPower" }`; `min`, `max` and
 `startBoostPower` are power fractions 0..1, lowered to Q16 as `round(x * 65535)`. At most 3 per device, all with the same
-`zeroCrossPin`, `zeroCrossPull` and `zeroOffsetUs`. The SDK and `DeviceBuildIR::validate` both check this.
+`zeroCrossPin`, `zeroCrossPull` and `zeroOffsetUs`. `gatePin` cannot be a reserved, strapping, USB, console UART or on-board
+LED pin, because these can be high during reset and would switch the mains. The SDK and `DeviceBuildIR::validate` both check
+this.
 
 `displayName` is the `defineDevice` name (Matter BasicInformation ProductName, 1–32 bytes, written to fctry
 `mf/product_name`); `name` is the slug derived from it (output paths, ProductID hash, OTA version strings).

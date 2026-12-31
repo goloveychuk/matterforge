@@ -158,7 +158,7 @@ export class DeviceBuilder {
     if (typeof pin === "object") return this.pwm(pin.pin, pin);
     return this.bus("pwm", { pin: pinOf(pin, "pwm"), freqHz, resolutionBits, inverted });
   }
-  /** Leading-edge (TRIAC) AC dimmer. The limits across dimmers and the value ranges are checked by `DeviceBuildIR::validate`. */
+  /** Leading-edge (TRIAC) AC dimmer. `DeviceBuildIR::validate` checks the pins, the value ranges and the limits across dimmers. */
   acDimmer({
     gatePin,
     zeroCrossPin,

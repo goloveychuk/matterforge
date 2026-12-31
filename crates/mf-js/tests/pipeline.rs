@@ -577,6 +577,126 @@ fn ac_dimmer_rules_are_enforced_on_the_ir() {
     }
     let err = validate_on("esp32c3-devkit", vec![first()]).unwrap_err();
     assert!(err.contains("no MCPWM"), "{err}");
+    // No pin table: the chip is not an ESP32-C6
+    assert!(validate_on("esp32c61-devkit", vec![first()]).is_err());
+
+    // Without a board the CLI builds for an ESP32-C6
+    for board in ["esp32c6-devkit", ""] {
+        validate_on(board, vec![first()]).unwrap();
+        let err = validate_on(board, vec![dimmer(1, 13)]).unwrap_err();
+        assert!(
+            err.contains(
+                "bus 1 (ac_dimmer): `gatePin` GPIO13 is also wired to the USB D+ and can be high during reset, \
+                 which would switch the mains lamp on; use another pin, e.g. GPIO20, GPIO21, GPIO22, GPIO23"
+            ),
+            "{err}"
+        );
+    }
+    let err = validate(vec![with(dimmer(1, 9), "inverted", true.into())]).unwrap_err();
+    assert!(err.contains("can be low during reset"), "{err}");
+}
+
+/// The pin tables of `DeviceBuildIR::validate` are a copy of packages/sdk/src/boards.ts.
+#[test]
+fn ac_dimmer_pins_match_the_boards_of_the_sdk() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mf-js/boards");
+    std::fs::create_dir_all(&dir).unwrap();
+    let boards_ts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/sdk/src/boards.ts");
+    std::fs::write(
+        dir.join("device.ts"),
+        format!(
+            "import {{ boards }} from {:?};\nexport default {{ schemaVersion: 1, name: \"boards\", boards }};\n",
+            boards_ts.canonicalize().unwrap()
+        ),
+    )
+    .unwrap();
+    let eval = evaluate_device(&dir.join("device.ts"), SdkSource::Embedded).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&eval.ir_json).unwrap();
+
+    let mut checked = 0;
+    for board in json["boards"].as_object().unwrap().values() {
+        let id = board["id"].as_str().unwrap();
+        let validate = |gate: u64, zero_cross: u64| {
+            let ir: mf_js::DeviceBuildIR = serde_json::from_value(serde_json::json!({
+                "schemaVersion": 1, "name": "d", "board": id,
+                "buses": [{ "id": 1, "kind": "ac_dimmer", "gatePin": gate, "zeroCrossPin": zero_cross }]
+            }))
+            .unwrap();
+            ir.validate().map_err(|e| e.to_string())
+        };
+        if board["limits"]["acDimmer"] == 0 {
+            assert!(validate(0, 1).unwrap_err().contains("no MCPWM"), "{id}");
+            continue;
+        }
+        checked += 1;
+        let gpio: Vec<u64> = serde_json::from_value(board["gpio"].clone()).unwrap();
+        let function = |table: &str, pin: u64| board[table][pin.to_string()].as_str();
+        let gate_risk = |pin| function("strapping", pin).or(function("shared", pin));
+        let safe: Vec<u64> = gpio
+            .iter()
+            .copied()
+            .filter(|p| gate_risk(*p).is_none())
+            .collect();
+        for pin in 0..=60 {
+            let other = *safe.iter().find(|p| **p != pin).unwrap();
+            let unusable = (!gpio.contains(&pin))
+                .then(|| function("reserved", pin).unwrap_or("does not exist"));
+            for (role, result, problem) in [
+                ("gatePin", validate(pin, other), unusable.or(gate_risk(pin))),
+                ("zeroCrossPin", validate(other, pin), unusable),
+            ] {
+                match (result, problem) {
+                    (Ok(()), None) => {}
+                    (Err(err), Some(why)) => assert!(
+                        err.contains(&format!("`{role}` GPIO{pin} ")) && err.contains(why),
+                        "{id}: expected `{why}` in: {err}"
+                    ),
+                    (result, problem) => {
+                        panic!("{id} {role} GPIO{pin}: {result:?}, boards.ts: {problem:?}")
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 2, "ESP32-C6 and ESP32-H2");
+}
+
+/// The real SDK, when `npm run build` has made its Matter model (the CLI tests use a stand-in).
+#[test]
+fn build_warnings_come_out_of_the_sdk() {
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/sdk");
+    if !sdk.join("dist/matter-model.bundle.js").is_file() {
+        eprintln!("packages/sdk/dist not built; skipping");
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mf-js/warnings");
+    std::fs::create_dir_all(&dir).unwrap();
+    let device = dir.join("device.ts");
+    let source = |zero_cross: u8| {
+        format!(
+            r#"import {{ boards, defineDevice }} from "@matterforge/sdk";
+export default defineDevice({{ name: "warnings", board: boards.esp32c6_devkit }}, (dev) => {{
+  dev.matter.dimmableLight({{ id: "lamp", output: dev.acDimmer({{ gatePin: 18, zeroCrossPin: {zero_cross} }}) }});
+}});
+"#
+        )
+    };
+    std::fs::write(&device, source(9)).unwrap();
+    let eval = evaluate_device(&device, SdkSource::Auto).unwrap();
+    assert_eq!(eval.warnings.len(), 1, "{:?}", eval.warnings);
+    assert!(
+        eval.warnings[0].contains("zeroCrossPin GPIO9 is a strapping pin"),
+        "{:?}",
+        eval.warnings
+    );
+    assert!(!eval.ir_json.contains("strapping"), "{}", eval.ir_json);
+    // The embedded SDK has no `getBuildWarnings`
+    let embedded = evaluate_device(&device, SdkSource::Embedded).unwrap();
+    assert!(embedded.warnings.is_empty(), "{:?}", embedded.warnings);
+
+    std::fs::write(&device, source(19)).unwrap();
+    let eval = evaluate_device(&device, SdkSource::Auto).unwrap();
+    assert!(eval.warnings.is_empty(), "{:?}", eval.warnings);
 }
 
 #[test]

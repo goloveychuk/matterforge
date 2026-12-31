@@ -126,7 +126,8 @@ export interface PwmOptions<P extends number = number> extends BusOptions {
 export interface AcDimmerOptions<P extends number = number> extends BusOptions {
     /**
      * Drives the gate of the TRIAC. Fit a 10 kOhm resistor from this pin to GND: GPIOs can be pulled up during reset,
-     * and the resistor keeps the lamp off until the firmware runs.
+     * and the resistor keeps the lamp off until the firmware runs. Strapping, USB, console UART and on-board LED pins
+     * are rejected: the resistor may not hold them low during reset.
      */
     gatePin: P;
     /** Zero-cross output of the module. Every AC dimmer of a device uses the same pin. */
@@ -513,6 +514,30 @@ class Build {
         }
     }
 
+    /** A gate that is active during reset switches the mains, so pins that only warn elsewhere are errors here. */
+    checkGatePin({ gatePin, zeroCrossPin, inverted }: AcDimmerBusIR, claim: Claim) {
+        const { board } = this;
+        const strapping = board.strapping[gatePin];
+        const shared = board.shared[gatePin];
+        let problem: string;
+        if (board.reserved[gatePin]) {
+            problem = `is reserved on ${board.title} (${board.reserved[gatePin]})`;
+        } else if (strapping || shared) {
+            problem =
+                (strapping ? `is a strapping pin (${strapping})` : `is also wired to the ${shared}`) +
+                ` on ${board.title} and can be ${inverted ? "low" : "high"} during reset, which would switch the mains lamp on`;
+        } else {
+            return;
+        }
+        const usable = board.gpio.filter(
+            pin => !board.strapping[pin] && !board.shared[pin] && !this.pins.has(pin) && pin !== zeroCrossPin,
+        );
+        const examples = usable.slice(-4).map(pin => `GPIO${pin}`);
+        throw new MatterForgeError(
+            `${claim.owner}: gatePin GPIO${gatePin} ${problem}; use another pin${examples.length ? `, e.g. ${examples.join(", ")}` : ""}`,
+        );
+    }
+
     countBuses(...kinds: BusKind[]) {
         return this.buses.filter(bus => kinds.includes(bus.kind)).length;
     }
@@ -800,6 +825,7 @@ class Builder implements DeviceBuilder {
         if (bus.gatePin === bus.zeroCrossPin) {
             throw new MatterForgeError(`${where}: gatePin and zeroCrossPin must be different pins`);
         }
+        this.#build.checkGatePin(bus, claim);
         const first = this.#build.buses.find(b => b.kind === "ac_dimmer");
         if (first) {
             // One mains phase and one MCPWM timer: the zero-cross input belongs to all dimmers, the first one claims it

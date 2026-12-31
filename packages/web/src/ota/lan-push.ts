@@ -7,6 +7,7 @@
  */
 
 import type { BrowserSupport } from "../serial/compat.ts";
+import type { SdkFeature } from "../toolchain/limits.ts";
 
 type LocalRequestInit = RequestInit & { targetAddressSpace?: "local" | "private" | "public" };
 
@@ -47,6 +48,30 @@ export async function deviceStatus(host: string, support: BrowserSupport): Promi
         throw new Error(`GET /api/status: HTTP ${res.status}`);
     }
     return parse(res);
+}
+
+/**
+ * Throws unless the running firmware reports every feature the logic needs (`features` of `GET /api/status`; older
+ * firmware has none). Without them it accepts the logic all the same and leaves its lights dead.
+ */
+export async function requireFirmwareFeatures(host: string, needed: readonly SdkFeature[], support: BrowserSupport): Promise<void> {
+    if (!needed.length) {
+        return;
+    }
+    let status: unknown;
+    try {
+        status = await deviceStatus(host, support);
+    } catch (err) {
+        throw new Error(
+            `cannot tell whether the device's firmware has ${needed.join(" and ")}, which this logic needs ` +
+                `(${err instanceof Error ? err.message : String(err)}): try again, or use "Push firmware + logic"`,
+        );
+    }
+    const features = (status as { features?: unknown } | null)?.features;
+    const missing = needed.filter(feature => !(Array.isArray(features) && features.includes(feature)));
+    if (missing.length) {
+        throw new Error(`the device's firmware lacks ${missing.join(" and ")}, which this logic needs: use "Push firmware + logic"`);
+    }
 }
 
 /** `POST /api/ota` with a signed MTLG (logic.lbc), MFFW or MFOT payload. */

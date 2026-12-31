@@ -6,6 +6,7 @@
 //! also build for `wasm32-unknown-unknown`, see `mf-wasm`). The `host` feature (default) adds the
 //! rquickjs `device.ts` evaluator, the oxc/disk module resolver and the C mquickjs compiler.
 
+mod boards;
 pub mod codegen;
 #[cfg(feature = "host")]
 pub mod host;

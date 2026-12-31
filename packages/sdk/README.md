@@ -21,7 +21,7 @@ export default defineDevice({ name: "Living Room", board: boards.esp32c6_devkit,
 
 | | |
 | --- | --- |
-| `defineDevice(meta, setup)` | Runs `setup(dev)`, checks pins, buses and Matter 1.6.1 conformance, returns the IR. Throws `MatterForgeError` / `MatterValidationError`. `getBuildWarnings(ir)` lists strapping-pin and similar warnings. |
+| `defineDevice(meta, setup)` | Runs `setup(dev)`, checks pins, buses and Matter 1.6.1 conformance, returns the IR. Throws `MatterForgeError` / `MatterValidationError`. `getBuildWarnings(ir)` lists strapping-pin and similar warnings, which `matterforge` prints and the web IDE shows. |
 | `defineModule((dev, options) => result)` | Reusable module factory; instantiate with `dev.use(factory(options))`. |
 | `dev.scope(slug, fn)` | Prefixes endpoint slugs and bus labels created in `fn` with `slug/`. Modules scope themselves by an `id` option. |
 | `dev.i2c / gpioIn / gpioOut / pwm / adc / uart / rmtTx / rmtLed / acDimmer` | HAL buses. `pin` options are typed per board. See [AC dimmer](#ac-dimmer) before you use `acDimmer`. |
@@ -51,6 +51,10 @@ change overrides it.
 A `pwm` or `acDimmer` output needs a Core SDK with the feature `light_link`, and an AC dimmer needs `ac_dimmer` (`features` in
 `sdk-manifest.json`). With an older SDK the build stops and tells you to update it.
 
+The firmware on the device needs the same features. `matterforge push` asks the device for them and sends firmware and
+logic when one is missing. If the device does not answer, it stops: try again, or use `--force-firmware`. Use
+`flash --logic-only` and `logic.ota` only on devices that already run firmware with these features.
+
 ## AC dimmer
 
 `dev.acDimmer` drives a leading-edge (TRIAC) dimmer module with a zero-cross output. Full example: `examples/dimmer`.
@@ -62,7 +66,8 @@ dev.matter.dimmableLight({ id: "lamp", name: "Living Room", output: out });
 
 | option | default | |
 | --- | --- | --- |
-| `gatePin`, `zeroCrossPin` | | GPIOs of the board. |
+| `gatePin` | | GPIO that drives the TRIAC gate. Strapping, USB, console UART and on-board LED pins are an error. |
+| `zeroCrossPin` | | GPIO of the zero-cross output. |
 | `min`, `max` | 0.08, 0.95 | Power at the lowest and at full brightness, as a fraction of the full power of a resistive load. |
 | `rampMs` | 400 | Time of a full 0..100 % sweep, 10..10000. |
 | `inverted` | `false` | The gate driver is active low. |
@@ -85,7 +90,9 @@ have someone who is do it.
 - Fit a **10 kOhm resistor from the gate pin to GND**. GPIOs can be pulled up during reset, and without the resistor the
   lamp can flash or stay on until the firmware runs. With `inverted: true`, fit it to 3.3 V instead.
 - Connect the module's logic GND and VCC to the ESP32. VCC must be 3.3 V: the GPIOs are not 5 V tolerant.
-- Avoid strapping pins for both signals. The build warns about them.
+- The gate cannot be a strapping, USB, console UART or on-board LED pin: these can be high during reset, which would
+  switch the lamp on, and the resistor may not hold them low. The build stops and names pins you can use.
+- Avoid the same pins for the zero-cross signal. The build warns about them.
 - Use incandescent lamps or LED bulbs marked as dimmable with a leading-edge (TRIAC) dimmer. Do not connect motors,
   transformers or bulbs that are not dimmable.
 

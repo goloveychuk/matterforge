@@ -167,12 +167,53 @@ describe("AC dimmers", () => {
         );
     });
 
-    it("warns about strapping and shared pins once per pin", () => {
-        const ir = build({ gatePin: 9, zeroCrossPin: 12 }, { gatePin: 18, zeroCrossPin: 12 });
-        assert.deepEqual(getBuildWarnings(ir), [
-            `acDimmer "d1": zeroCrossPin GPIO12 is also wired to the USB D- on ESP32-C6-DevKitC-1`,
-            `acDimmer "d1": gatePin GPIO9 is a strapping pin (BOOT button); an external pull-up/down can change the boot mode`,
+    it("warns about a strapping or shared zero-cross pin once, and refuses a reserved one", () => {
+        const warnings = (zeroCrossPin: number) => getBuildWarnings(build({ gatePin: 18, zeroCrossPin }, { gatePin: 20, zeroCrossPin }));
+        assert.deepEqual(warnings(12), [`acDimmer "d1": zeroCrossPin GPIO12 is also wired to the USB D- on ESP32-C6-DevKitC-1`]);
+        assert.deepEqual(warnings(9), [
+            `acDimmer "d1": zeroCrossPin GPIO9 is a strapping pin (BOOT button); an external pull-up/down can change the boot mode`,
         ]);
+        assert.deepEqual(warnings(19), []);
+        assert.throws(() => warnings(24), /zeroCrossPin GPIO24 is reserved on ESP32-C6-DevKitC-1 \(SPI flash \(SPICS0\)\)/);
+    });
+
+    it("refuses a gate pin that can be active during reset, with the reason and pins to use instead", () => {
+        const message = (options: Partial<AcDimmerOptions>) => {
+            try {
+                build({ ...PINS, ...options });
+            } catch (error) {
+                assert.ok(error instanceof MatterForgeError);
+                return error.message;
+            }
+            return undefined;
+        };
+        const risk = "on ESP32-C6-DevKitC-1 and can be high during reset, which would switch the mains lamp on";
+        const instead = "use another pin, e.g. GPIO20, GPIO21, GPIO22, GPIO23";
+        assert.equal(message({ gatePin: 13, zeroCrossPin: 9 }), `acDimmer "d1": gatePin GPIO13 is also wired to the USB D+ ${risk}; ${instead}`);
+        assert.equal(message({ gatePin: 16 }), `acDimmer "d1": gatePin GPIO16 is also wired to the UART0 TX (console) ${risk}; ${instead}`);
+        assert.equal(message({ gatePin: 15 }), `acDimmer "d1": gatePin GPIO15 is a strapping pin (JTAG source) ${risk}; ${instead}`);
+        assert.equal(message({ gatePin: 24 }), `acDimmer "d1": gatePin GPIO24 is reserved on ESP32-C6-DevKitC-1 (SPI flash (SPICS0)); ${instead}`);
+        assert.match(message({ gatePin: 9, inverted: true })!, /can be low during reset/);
+        assert.match(message({ gatePin: 13, zeroCrossPin: 22 })!, /e\.g\. GPIO19, GPIO20, GPIO21, GPIO23$/, "the zero-cross pin is taken");
+    });
+
+    it("accepts exactly the gate pins without another function, without warnings", () => {
+        for (const board of [boards.esp32c6_devkit, boards.esp32h2_devkit]) {
+            const accepted = Array.from({ length: 41 }, (_, pin) => pin).filter(gatePin => {
+                try {
+                    const ir = defineDevice({ name: "gate", board }, dev => {
+                        lamp(dev);
+                        (dev as DeviceBuilder).acDimmer({ gatePin, zeroCrossPin: gatePin === 11 ? 10 : 11 });
+                    });
+                    assert.deepEqual(getBuildWarnings(ir), []);
+                    return true;
+                } catch (error) {
+                    assert.ok(error instanceof MatterForgeError, String(error));
+                    return false;
+                }
+            });
+            assert.deepEqual(accepted, board.gpio.filter(pin => !(pin in board.strapping) && !(pin in board.shared)));
+        }
     });
 
     it("drives onOffLight and dimmableLight, not extendedColorLight", () => {

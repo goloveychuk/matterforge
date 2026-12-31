@@ -2,6 +2,7 @@
 
 import type { DeviceBuildIR } from "@matterforge/sdk";
 import type { TargetId } from "../targets.ts";
+import type { SdkFeature } from "../toolchain/limits.ts";
 
 export interface BuildRequest {
     type: "build";
@@ -67,6 +68,8 @@ export interface BuildReport {
     linkMs?: number;
     elfBytes?: number;
     clustersLinked: string[];
+    /** Firmware features logic.lbc cannot run without. */
+    requiredFeatures: SdkFeature[];
     wrappersKept?: string[];
     productId?: number;
     flashCode?: number;
