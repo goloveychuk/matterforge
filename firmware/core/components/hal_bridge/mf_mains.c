@@ -108,6 +108,7 @@ mf_gate_t mf_phasecut_step(mf_phasecut_t *p, uint32_t half, bool fire_ok)
 #define ALIGN_US       50  /* a timer cycle that starts this close to the zero may fire */
 #define MISALIGN_US    400 /* and keeps firing up to here, half of MF_GATE_END_GUARD_US */
 #define FAR_US         250 /* measured errors beyond this stop the gates: the mains are moving away */
+#define GATE_NOISE_US  200 /* edges this soon after a gate-on are doubtful. Less than FAR_US: see track_edge() */
 #define SLEW_US        3   /* largest correction of one timer cycle while the lamp is on */
 #define LOST_HALVES    50
 #define GAP_MAX_S      3   /* without a single call for this long: start over */
@@ -327,8 +328,21 @@ static void track_edge(mf_mains_t *m, uint32_t t, bool rising)
     }
     mf_zc_slot_t *s = &m->slot[idx % 4];
     if (s->idx != idx) *s = (mf_zc_slot_t){.idx = idx};
-    if ((s->have & 1u << which) && iabs(s->err[which]) <= iabs(err)) return; /* chatter: the nearest edge counts */
-    s->have |= (uint8_t)(1u << which);
+    /* Chatter: the nearest edge counts. But the spike of a gate that opens is always where the tracker expects it, because
+     * it is timed by the tracker: following it would mean to follow itself. Any other edge is better, and of several right
+     * after a gate-on the last one. While the true edge is lost among them, the error stays below what `far_off` allows. */
+    uint8_t bit = (uint8_t)(1u << which);
+    bool by_gate = false;
+    for (int i = 0; i < MF_MAINS_GATES; i++) {
+        by_gate |= t - m->opens[i][0] < GATE_NOISE_US * m->us || t - m->opens[i][1] < GATE_NOISE_US * m->us;
+    }
+    if (s->have & bit) {
+        bool had_by_gate = s->by_gate & bit;
+        if (by_gate && !had_by_gate) return;
+        if (!by_gate && !had_by_gate && iabs(s->err[which]) <= iabs(err)) return;
+    }
+    s->have |= bit;
+    s->by_gate = by_gate ? s->by_gate | bit : s->by_gate & (uint8_t)~bit;
     s->t[which] = t;
     s->err[which] = err;
 }
@@ -468,13 +482,19 @@ static uint32_t steer(mf_mains_t *m, uint32_t next)
     return (uint32_t)((len + q / 2) / q * q);
 }
 
-/* ---- the two entry points ---- */
+/* ---- entry points ---- */
 
 void mf_mains_edge(mf_mains_t *m, uint32_t t, bool rising)
 {
     m->stats.edges++;
     if (m->tracking) track_edge(m, t, rising);
     else acq_add(m, t, rising);
+}
+
+void mf_mains_gate(mf_mains_t *m, int gate, bool on, uint32_t fire)
+{
+    m->opens[gate][0] = m->opens[gate][1];
+    m->opens[gate][1] = on ? m->start + m->len + fire : m->start - m->tick_hz; /* off: long ago */
 }
 
 mf_mains_cycle_t mf_mains_cycle(mf_mains_t *m, uint32_t start, uint32_t cur_len)

@@ -42,7 +42,7 @@ typedef struct {
     double shift_at, shift_us; /* from then on every second crossing is off by this */
     double stray_at;          /* a single pulse, also while there is no signal */
     double odd_us;            /* once a second one mains cycle of the detector is off by this */
-    int fire_burst;           /* extra pulses right after each gate-on */
+    int fire_burst;           /* spikes right after each gate-on, or dips where the signal is high */
     double burst_us;          /* and their width; default 5 */
     span_t loss, garbage;     /* no signal at all; only random edges */
     /* CPU */
@@ -266,6 +266,7 @@ static void sim_run(const sim_cfg_t *c, sim_out_t *o)
                         uint32_t measured = (uint32_t)(start + (now - start) % q);
                         mf_mains_cycle_t r = mf_mains_cycle(&m, measured, (uint32_t)len);
                         shadow_gate = mf_phasecut_step(&pc, r.next_len, r.fire_ok);
+                        mf_mains_gate(&m, 0, shadow_gate.on, shadow_gate.fire);
                         if (r.next_len % q || r.next_len / q > 65535 || r.next_len < 2000 * tpu) o->bad_len++;
                         shadow_len = r.next_len;
                         double s = (double)(now - c->t0) / rate;
@@ -307,8 +308,10 @@ static void sim_run(const sim_cfg_t *c, sim_out_t *o)
             o->on_time += next - z;
             for (int k = 0; k < c->fire_burst; k++) {
                 double w = c->burst_us ? c->burst_us : 5;
-                add_edge(&eq, on + (int64_t)((2 + (w + 7) * k) * us), !c->active_low);
-                add_edge(&eq, on + (int64_t)((2 + (w + 7) * k + w) * us), c->active_low);
+                int64_t t = on + (int64_t)((2 + (w + 7) * k) * us);
+                bool high = level_at(&eq, t);
+                add_edge(&eq, t, !high);
+                add_edge(&eq, t + (int64_t)(w * us), high);
             }
         }
         if (o->n < SIM_MAX_HALVES) o->h[o->n++] = h;

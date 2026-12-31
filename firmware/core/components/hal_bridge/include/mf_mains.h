@@ -53,6 +53,7 @@ typedef struct {
     uint32_t t[2]; /* leading / trailing edge of the pulse, or rising / falling edge of a square signal */
     int32_t err[2];
     uint8_t have;  /* bit per t[] */
+    uint8_t by_gate; /* bits of `have` that can be noise of a gate that had just opened */
 } mf_zc_slot_t;
 
 /* Edges the driver passes on per timer cycle, against interrupt storms. A clean detector gives 1 or 2. Contact bounce on
@@ -62,6 +63,7 @@ typedef struct {
 #endif
 
 #define MF_ACQ_EDGES 32
+#define MF_MAINS_GATES 3
 
 typedef struct {
     uint32_t tick_hz;
@@ -100,6 +102,7 @@ typedef struct {
     bool foreign_open; /* the latest rejected edge, at foreign_t, can be the start of one */
     uint32_t foreign_t;
     mf_zc_slot_t slot[4];
+    uint32_t opens[MF_MAINS_GATES][2]; /* gate-on in the running and in the next cycle */
 
     /* the timer */
     bool aligned;
@@ -121,6 +124,9 @@ void mf_mains_edge(mf_mains_t *m, uint32_t t, bool rising);
  * of the running cycle. The result applies to the cycle that begins at start + cur_len. Calls can be missing for up to
  * seconds while interrupts are masked; the timer then repeats cur_len, and `start` is always freshly measured. */
 mf_mains_cycle_t mf_mains_cycle(mf_mains_t *m, uint32_t start, uint32_t cur_len);
+
+/* [ISR] After mf_mains_cycle(), for every gate in use: whether it opens in the next cycle, and how long after its start */
+void mf_mains_gate(mf_mains_t *m, int gate, bool on, uint32_t fire);
 
 /* ---- Phase cut: brightness -> gate pulse ---- */
 

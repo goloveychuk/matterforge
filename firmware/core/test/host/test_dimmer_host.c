@@ -142,14 +142,39 @@ static void test_asymmetry(int chip)
     }
 }
 
+/* An edge of a square signal drifts through the moment the gate opens, and the gate disturbs the input: the tracker must
+ * not take the spike for the edge, because then it follows itself */
+static void test_edge_meets_gate(int chip)
+{
+    for (int i = 0; i < 12; i++) {
+        double drift = (double[]){5, 10, 20, 40, 80, 160}[i / 2], sign = i & 1 ? -1 : 1;
+        sim_cfg_t c = base(chip);
+        c.pc.min_power = 1311; /* 2 %: the gate opens 1450 us before the zero */
+        c.noise_us = 10;
+        c.square = true;
+        c.asym_us = sign * 1250;
+        c.drift_us_s = sign * drift;
+        c.seconds = 5 + 400 / drift;
+        c.fire_burst = 1;
+        c.burst_us = 20;
+        seen_t s = run("square edge meets the gate", &c, c.seconds - 2);
+        CHECK(s.dark == 0 && fabs(s.power - 0.02) < 0.0005, "%.0f us/s: dark %d, power %.4f", c.drift_us_s, s.dark, s.power);
+        CHECK(s_out.stats.lock_losses == 0, "%.0f us/s: lost %u", c.drift_us_s, s_out.stats.lock_losses);
+        s = seen(&s_out, 3, c.seconds - 0.1); /* also while they meet */
+        CHECK(s.dark == 0 && s.delay_max < 30, "%.0f us/s: dark %d, moved %.1f us", c.drift_us_s, s.dark, s.delay_max);
+        if (!i) report("square edge meets the gate", &c, s);
+    }
+}
+
 /* Input faults that must leave the lamp as steady as a clean signal does */
 static void test_faults(int chip)
 {
-    for (int i = 0; i < 11; i++) {
+    for (int i = 0; i < 12; i++) {
         static const char *const k_names[] = {"60 Hz, edge noise, active low", "square, edges 700 us apart",
                                               "pulse at every second zero", "10 % missing pulses", "200 spurious pulses/s",
                                               "chatter on every edge", "noise at the gate edge", "pulse width drift",
-                                              "40 ms flash writes, 2 per s", "square, edges drift", "10 % ragged pulses"};
+                                              "40 ms flash writes, 2 per s", "square, edges drift", "10 % ragged pulses",
+                                              "every second zero, 10 % ragged"};
         sim_cfg_t c = base(chip);
         c.noise_us = 10;
         switch (i) {
@@ -164,6 +189,7 @@ static void test_faults(int chip)
         case 8: c.mask_every_s = 0.5, c.mask_for_s = 0.04, c.asym_us = 100; break;
         case 9: c.square = true, c.asym_us = -800, c.drift_us_s = 80; break;
         case 10: c.p_ragged = 0.1; break;
+        case 11: c.p_ragged = 0.1, c.second_only = true; break;
         }
         seen_t s = run(k_names[i], &c, 4);
         CHECK(s_out.first_on >= 0 && s_out.first_on < 2, "on after %.2f s", s_out.first_on);
@@ -555,6 +581,7 @@ int main(void)
         test_lock(chip);
         test_steady(chip);
         test_asymmetry(chip);
+        test_edge_meets_gate(chip);
         test_faults(chip);
         test_masked(chip);
         test_mains_moves(chip);

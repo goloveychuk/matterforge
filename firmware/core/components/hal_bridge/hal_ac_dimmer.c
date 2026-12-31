@@ -47,6 +47,7 @@ static const char *TAG = "mf_dimmer";
 #define START_COUNTS (COUNT_HZ / 100) /* cycle length until the tracker steers it: a 50 Hz half cycle */
 
 #define MAX_DIMMERS SOC_MCPWM_OPERATORS_PER_GROUP
+_Static_assert(MAX_DIMMERS <= MF_MAINS_GATES, "the tracker has to know every gate");
 
 /* Hardware indices. The IDF driver hands out the first free one and nothing else in this firmware uses MCPWM */
 enum { TIMER = 0 };
@@ -236,6 +237,7 @@ static bool on_count_zero(mcpwm_timer_handle_t timer, const mcpwm_timer_event_da
                 d->held = false;
             }
             write_gate(e, i, d, &gate[i], period);
+            mf_mains_gate(&e->mains, i, d->armed, d->gate.fire);
         }
     }
     portEXIT_CRITICAL_ISR(&s_mux);

@@ -43,6 +43,8 @@ endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `../be
 (booleans as 0/1), uart_frame → bytes buffered, timer_interval/driver_poll → `nowMs()`. `matter_attr` routes
 match `param` = attribute id (`0xFFFF` = any) in the endpoint's cluster number `cluster` (1 = the first; 0 = any, see DESIGN.md).
 When the VM queue is full, attribute events are not lost but merged: the handler gets the latest value once there is space.
+A chain of handlers that write attributes ends after `MF_EVENT_MAX_HOPS` events: the last handlers still run, but their
+attribute writes are refused (`matterSet` returns `false`).
 `timer_interval` routes fire every `param` × 100 ms, `driver_poll` routes every `param` seconds.
 
 **Budgets** — `__mf_dispatch` runs under a 50 ms interrupt watchdog; the bundle top level + `__mf_init()` get
