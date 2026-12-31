@@ -257,7 +257,7 @@ static void sim_run(const sim_cfg_t *c, sim_out_t *o)
                     int p = first ^ i;
                     if (!pend_edge[p]) continue;
                     pend_edge[p] = false;
-                    if (++edges_in_cycle <= 16) mf_mains_edge(&m, (uint32_t)latch[p], p);
+                    if (++edges_in_cycle <= MF_EDGES_PER_CYCLE_MAX) mf_mains_edge(&m, (uint32_t)latch[p], p);
                 }
                 if (pend_zero) {
                     pend_zero = false;

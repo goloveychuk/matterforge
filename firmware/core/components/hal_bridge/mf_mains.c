@@ -98,6 +98,7 @@ mf_gate_t mf_phasecut_step(mf_phasecut_t *p, uint32_t half, bool fire_ok)
 #define ACQ_PAIRS     6   /* mains cycles that have to agree before locking */
 #define GLITCH_US     60  /* searching: shorter levels are chatter on a slow slope */
 #define PERIOD_TOL_US 300 /* searching: spread of the measured periods */
+#define SQUARE_MIN_DUTY 25 /* %: a weak half-wave optocoupler conducts for much less than half of the time */
 #define ASYM_MAX_US   800 /* searching: the two pulses of a mains cycle are half a cycle apart within this */
 
 #define N_START 6  /* loop memory right after locking, in mains cycles */
@@ -199,7 +200,7 @@ static bool try_lock(mf_mains_t *m)
     if (in_range(sum, full_min / 2 - tol, full_max / 2 + tol)) per = 4;
     else if (in_range(sum, full_min, full_max)) per = 2;
     else return false;
-    bool square = per == 2 && pulse > sum / 100 * 35;
+    bool square = per == 2 && pulse > sum / 100 * SQUARE_MIN_DUTY;
     if (per == 4 && pulse > sum / 100 * 47) return false; /* no telling which level is the pulse */
 
     /* Pairs start with the leading edge of a pulse, or the rising edge of a square signal */
@@ -309,7 +310,7 @@ static void track_edge(mf_mains_t *m, uint32_t t, bool rising)
     if (!expected || iabs(err) > FAR_US * (int32_t)m->us) {
         /* Noise makes short pulses; one of the right width in the wrong place is the detector itself. That includes places
          * inside the window: a source that takes over can put one edge of every pulse inside and the other outside. */
-        int32_t width = (int32_t)(t - m->foreign_t) - (square ? half : 0);
+        int32_t width = (int32_t)(t - m->foreign_t) - (square ? half + m->asym : 0);
         if (which && m->foreign_open && right_width(m, width) && (square || width >= m->width_q6 / 128) &&
             m->foreign < UINT8_MAX) {
             m->foreign++;
@@ -431,7 +432,6 @@ static void track(mf_mains_t *m, uint32_t start)
         if (m->suspect == 1) return; /* noise, or the mains jumped: the next pair tells */
         note_jitter(m, e0 + m->asym / 2);
         if (alternate) note_jitter(m, e1 - m->asym / 2);
-        if (m->stats.shape == MF_ZC_SQUARE) m->width_q6 += e1 - e0;
         correct(m, err);
     } else if (seen) {
         if (split && m->suspect < UINT8_MAX) m->suspect++; /* the mains can also jump between the two */

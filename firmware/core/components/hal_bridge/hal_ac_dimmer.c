@@ -58,7 +58,6 @@ enum { GEN = 0 };
 #define ZERO_EVENT  MCPWM_LL_EVENT_TIMER_EMPTY(TIMER)
 #define NOW_EVENT   MCPWM_LL_EVENT_CAPTURE(CAP_NOW)
 
-#define EDGES_PER_CYCLE_MAX 16  /* a clean detector gives 1 or 2 */
 #define LATE_US             300 /* closer than this to the next count 0: too late to steer the next cycle */
 #define WRITE_GUARD_US      100 /* the same limit re-checked right before the writes */
 #define RELEASE_GUARD_US    20  /* distance from a gate pulse at which its force level may be released */
@@ -155,7 +154,7 @@ static bool capture_now(uint32_t *now, uint32_t *count)
 static bool on_edge(mcpwm_cap_channel_handle_t ch, const mcpwm_capture_event_data_t *ev, void *arg)
 {
     engine_t *e = arg;
-    if (e->edges >= EDGES_PER_CYCLE_MAX) {
+    if (e->edges >= MF_EDGES_PER_CYCLE_MAX) {
         capture_edges_enable(false);
         e->edges_masked = true;
         return false;

@@ -55,6 +55,12 @@ typedef struct {
     uint8_t have;  /* bit per t[] */
 } mf_zc_slot_t;
 
+/* Edges the driver passes on per timer cycle, against interrupt storms. A clean detector gives 1 or 2. Contact bounce on
+ * both pulses of a mains cycle that share a timer cycle, plus noise from the gates, came to more than 16. */
+#ifndef MF_EDGES_PER_CYCLE_MAX
+#define MF_EDGES_PER_CYCLE_MAX 32
+#endif
+
 #define MF_ACQ_EDGES 32
 
 typedef struct {
@@ -79,7 +85,7 @@ typedef struct {
     uint64_t z;       /* Q16 ticks, integer part modulo 2^32 */
     int64_t half;     /* Q16 ticks */
     int64_t pend;     /* second half of the last phase correction, due at the next crossing */
-    int32_t width_q6; /* pulse width, or by how much the high half of a square signal is too long; may be negative */
+    int32_t width_q6; /* pulse width, or by how much the high half of a square signal was too long when it locked (`asym` follows from there) */
     int32_t err_avg;  /* signed average of the phase error: large only when the loop is too slow for the mains */
     uint32_t noise_q8; /* average deviation from err_avg */
     uint32_t pair;    /* first crossing of the last evaluated pair */

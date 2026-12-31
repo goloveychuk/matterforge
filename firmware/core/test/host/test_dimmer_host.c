@@ -114,6 +114,23 @@ static void test_asymmetry(int chip)
         s = run("asymmetric pulses that chatter", &c, 3);
         CHECK(s.dark == 0 && s_out.stats.lock_losses == 0, "%.0f us: dark %d, lost %u", c.asym_us, s.dark, s_out.stats.lock_losses);
 
+        /* both pulses of a mains cycle in one timer cycle, with everything that makes extra edges */
+        c.asym_us = i & 1 ? -350 : 350;
+        c.width_us = 440 + 10 * i;
+        c.chatter = 1;
+        c.fire_burst = 4;
+        c.burst_us = 20;
+        c.latency_us = 15;
+        s = run("asymmetric, bounce and gate noise", &c, 3);
+        CHECK(s.dark == 0 && s_out.stats.lock_losses == 0, "%.0f us: dark %d, lost %u", c.asym_us, s.dark, s_out.stats.lock_losses);
+
+        c = base(chip); /* an optocoupler that conducts for 30 % of the time, or for 70 % */
+        c.noise_us = 10;
+        c.square = true;
+        c.asym_us = (i & 1 ? -1 : 1) * (1600 + 100 * i);
+        s = run("square, uneven duty", &c, 3);
+        CHECK(s.dark == 0 && fabs(s.power - 0.05) < 0.002, "%.0f us: dark %d, power %.3f", c.asym_us, s.dark, s.power);
+
         c = base(chip);
         c.noise_us = 10;
         c.shift_at = 5;
@@ -262,6 +279,25 @@ static void test_takeover_after_drift(int chip)
         s_case = "source takeover after a drift";
         sim_run(&c, &s_out);
         CHECK(s_out.overlaps <= 9, "phase %.1f: %d pulses touch a zero", c.step_phase, s_out.overlaps);
+    }
+}
+
+/* One edge of a square signal has just moved, then another source takes over: its pulses are as wide as the last ones */
+static void test_takeover_after_shift(int chip)
+{
+    for (int i = 0; i < 16; i++) {
+        sim_cfg_t c = base(chip);
+        c.noise_us = 10;
+        c.square = true;
+        c.asym_us = 300;
+        c.shift_at = 4;
+        c.shift_us = i & 1 ? 600 : -600;
+        c.step_at = 4.3 + 0.1 * (i / 8);
+        c.step_phase = 0.2 + 0.08 * (i % 8);
+        c.seconds = 7;
+        s_case = "source takeover after a shift";
+        sim_run(&c, &s_out);
+        CHECK(s_out.overlaps <= 9, "phase %.2f, %.0f us: %d pulses touch a zero", c.step_phase, c.shift_us, s_out.overlaps);
     }
 }
 
@@ -525,6 +561,7 @@ int main(void)
         test_takeover(chip);
         test_takeover_at_window(chip);
         test_takeover_after_drift(chip);
+        test_takeover_after_shift(chip);
         test_late_takeover(chip);
         test_combined_faults(chip);
         test_edge_order(chip);
