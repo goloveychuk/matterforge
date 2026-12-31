@@ -55,12 +55,14 @@ enum { CMP_FIRE = 0, CMP_END = 1 };
 enum { GEN = 0 };
 
 #define EDGE_EVENTS (MCPWM_LL_EVENT_CAPTURE(CAP_RISE) | MCPWM_LL_EVENT_CAPTURE(CAP_FALL))
+#define ZERO_EVENT  MCPWM_LL_EVENT_TIMER_EMPTY(TIMER)
 #define NOW_EVENT   MCPWM_LL_EVENT_CAPTURE(CAP_NOW)
 
 #define EDGES_PER_CYCLE_MAX 16  /* a clean detector gives 1 or 2 */
 #define LATE_US             300 /* closer than this to the next count 0: too late to steer the next cycle */
 #define WRITE_GUARD_US      100 /* the same limit re-checked right before the writes */
 #define RELEASE_GUARD_US    20  /* distance from a gate pulse at which its force level may be released */
+#define HELD_FIRE_US        500 /* earliest pulse of a forced gate: leaves the handler time to release it before */
 #define ZC_FILTER_NS        780 /* at most 63 IO MUX clocks: 787 ns on ESP32-C6 (80 MHz) */
 
 #define NO_LOCK_US     (3 * 1000000LL)
@@ -118,6 +120,18 @@ static void capture_edges_enable(bool enable)
     mcpwm_ll_intr_enable(HW, EDGE_EVENTS, enable);
 }
 
+/* All handlers share one interrupt line. IDF enables an event before its handler, and disables a handler before its
+ * event; an event in between would raise the line with nobody to clear it, and the CPU would never leave the dispatcher.
+ * So the events are off whenever a handler is. */
+static void events_enable(bool enable)
+{
+    portENTER_CRITICAL(&s_mux);
+    if (!enable) mcpwm_ll_intr_enable(HW, EDGE_EVENTS | ZERO_EVENT, false);
+    mcpwm_ll_intr_clear_status(HW, EDGE_EVENTS | ZERO_EVENT);
+    if (enable) mcpwm_ll_intr_enable(HW, EDGE_EVENTS | ZERO_EVENT, true);
+    portEXIT_CRITICAL(&s_mux);
+}
+
 /* Latches the capture timer and reads the PWM timer count right behind it. Call with interrupts masked. The raw
  * interrupt bit (its interrupt stays disabled) tells when the hardware has latched the value, so it is never stale.
  * The count register holds the count that comes next (see mcpwm_ll_timer_get_count_value(), which cannot be used here:
@@ -161,14 +175,15 @@ static void hold_gate(int op, dimmer_t *d)
 /* Writes one gate pulse for the next cycle, or forces the gate off. period: timer counts of the next cycle. */
 static void write_gate(const engine_t *e, int op, dimmer_t *d, const mf_gate_t *g, uint32_t period)
 {
-    uint32_t fire = g->fire / e->ratio, end = g->end / e->ratio;
+    uint32_t fire = g->fire / e->ratio, end = g->end / e->ratio, held_fire = HELD_FIRE_US * (COUNT_HZ / 1000000);
+    if (d->held && fire < held_fire) fire = held_fire;
     if (!g->on || fire == 0 || fire >= end || end >= period) {
         hold_gate(op, d);
         return;
     }
     mcpwm_ll_operator_set_compare_value(HW, op, CMP_FIRE, fire);
     mcpwm_ll_operator_set_compare_value(HW, op, CMP_END, end);
-    d->gate = *g;
+    d->gate = (mf_gate_t){.on = true, .fire = fire * e->ratio, .end = end * e->ratio};
     d->armed = true;
 }
 
@@ -276,6 +291,7 @@ static esp_err_t zc_pin_open(engine_t *e)
 static void engine_close(engine_t *e)
 {
     if (e->enabled) {
+        events_enable(false);
         mcpwm_timer_start_stop(e->timer, MCPWM_TIMER_STOP_EMPTY);
         mcpwm_timer_disable(e->timer);
         for (int i = 0; i < CAP_COUNT; i++) mcpwm_capture_channel_disable(e->cap[i]);
@@ -363,6 +379,7 @@ static esp_err_t engine_start(engine_t *e)
     ESP_RETURN_ON_ERROR(mcpwm_timer_register_event_callbacks(e->timer, &tcb, e), TAG, "timer isr");
 
     e->enabled = true;
+    events_enable(false);
     ESP_RETURN_ON_ERROR(mcpwm_capture_timer_enable(e->cap_timer), TAG, "enable");
     ESP_RETURN_ON_ERROR(mcpwm_capture_timer_start(e->cap_timer), TAG, "enable");
     for (int i = 0; i < CAP_COUNT; i++) {
@@ -370,6 +387,7 @@ static esp_err_t engine_start(engine_t *e)
     }
     ESP_RETURN_ON_ERROR(check_capture(e), TAG, "capture");
     ESP_RETURN_ON_ERROR(mcpwm_timer_enable(e->timer), TAG, "enable");
+    events_enable(true);
     return mcpwm_timer_start_stop(e->timer, MCPWM_TIMER_START_NO_STOP);
 }
 

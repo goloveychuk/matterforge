@@ -105,7 +105,7 @@ mf_gate_t mf_phasecut_step(mf_phasecut_t *p, uint32_t half, bool fire_ok)
 
 #define ALIGN_US       50  /* a timer cycle that starts this close to the zero may fire */
 #define MISALIGN_US    400 /* and keeps firing up to here, half of MF_GATE_END_GUARD_US */
-#define FAR_US         250 /* a measured error beyond this stops the gates: the mains are moving away */
+#define FAR_US         250 /* measured errors beyond this stop the gates: the mains are moving away */
 #define SLEW_US        3   /* largest correction of one timer cycle while the lamp is on */
 #define LOST_HALVES    50
 #define GAP_MAX_S      3   /* without a single call for this long: start over */
@@ -159,10 +159,22 @@ static void acq_add(mf_mains_t *m, uint32_t t, bool rising)
         m->acq[n - 1] = first | level;
         return;
     }
-    if (n > 1 && EDGE_RISING(n - 1) == EDGE_RISING(n - 2)) n--;
+    /* A late interrupt can deliver the end of a pulse before its start: put the start where it belongs */
+    bool earlier = n && (int32_t)(t - EDGE_T(n - 1)) < 0;
+    if (earlier) {
+        bool fits = EDGE_RISING(n - 1) != rising &&
+                    (n < 2 || (EDGE_RISING(n - 2) != rising && (int32_t)(t - EDGE_T(n - 2)) > 0));
+        if (!fits) return;
+    } else {
+        if (n > 1 && EDGE_RISING(n - 1) == EDGE_RISING(n - 2)) n--;
+        m->acq_last = t;
+    }
     if (n == MF_ACQ_EDGES) memmove(m->acq, m->acq + 1, --n * sizeof(m->acq[0]));
     m->acq[n] = v;
-    m->acq_last = t;
+    if (earlier) {
+        m->acq[n] = m->acq[n - 1];
+        m->acq[n - 1] = v;
+    }
     m->acq_n = (uint8_t)(n + 1);
 }
 
@@ -237,7 +249,9 @@ static bool try_lock(mf_mains_t *m)
     m->noise_q8 = 0;
     m->n = N_START;
     m->idle = 0;
-    m->far_off = false;
+    m->far_off = m->asym_known = false;
+    m->suspect = m->unusable = 0;
+    m->asym = 0;
     m->foreign = 0;
     m->foreign_open = false;
     m->foreign_t = base;
@@ -289,7 +303,8 @@ static void track_edge(mf_mains_t *m, uint32_t t, bool rising)
     if (!expected || iabs(err) > edge_window(m)) {
         m->stats.rejected++;
         /* Noise makes short pulses; one of the right width in the wrong place is the detector itself */
-        if (which && m->foreign_open && right_width(m, (int32_t)(t - m->foreign_t) - (square ? half : 0)) &&
+        int32_t width = (int32_t)(t - m->foreign_t) - (square ? half : 0);
+        if (which && m->foreign_open && right_width(m, width) && (square || width >= m->width_q6 / 128) &&
             m->foreign < UINT8_MAX) {
             m->foreign++;
         }
@@ -327,15 +342,18 @@ static bool measure(mf_mains_t *m, uint32_t idx, int32_t *err)
         m->width_q6 += width - m->width_q6 / 64; /* follows with a memory of 64 crossings: the width depends on the mains voltage */
         *err = (int32_t)(s->t[0] - zero) + width / 2;
     }
-    m->jitter_q8 += ((uint32_t)iabs(*err) << 8) / 64 - m->jitter_q8 / 64;
     return true;
+}
+
+static void note_jitter(mf_mains_t *m, int32_t err)
+{
+    m->jitter_q8 += ((uint32_t)iabs(err) << 8) / 64 - m->jitter_q8 / 64;
 }
 
 static void correct(mf_mains_t *m, int32_t err)
 {
     m->noise_q8 += ((uint32_t)iabs(err - m->err_avg) << 8) / 64 - m->noise_q8 / 64;
     m->err_avg += (err - m->err_avg) / 2;
-    m->far_off = iabs(err) > FAR_US * (int32_t)m->us;
     /* A frequency that keeps changing leaves a constant error that grows with n: settle where it is acceptable */
     int32_t moved = 30 * (int32_t)m->us + 2 * (int32_t)(m->noise_q8 >> 8), avg = iabs(m->err_avg);
     if (avg > 3 * moved) m->n = m->n < N_FAST ? m->n : N_FAST;
@@ -372,6 +390,10 @@ static void track(mf_mains_t *m, uint32_t start)
         m->k += (uint32_t)passed;
     }
 
+    /* A clean detector never refreshes foreign_t: keep it from looking like the future after half a counter turn */
+    uint32_t age = start - m->foreign_t;
+    if (age > m->tick_hz && age < 1u << 31) m->foreign_t = start - m->tick_hz;
+
     uint32_t pair = (m->k & ~1u) - 2;
     if ((int32_t)(pair - m->pair) <= 0) return;
     m->pair = pair;
@@ -380,13 +402,34 @@ static void track(mf_mains_t *m, uint32_t start)
     bool ok0 = measure(m, pair, &e0), ok1 = alternate && measure(m, pair + 1, &e1);
     bool seen = m->run >= RUN_MIN; /* else the edges may have been lost while interrupts were masked */
     if (seen) m->stats.missed += !ok0 + (alternate && !ok1);
-    if (ok0 && (ok1 || !alternate)) {
+    bool ok = ok0 && (ok1 || !alternate), split = false;
+    int32_t far = FAR_US * (int32_t)m->us;
+    if (ok && alternate) {
+        /* A jump of the mains moves both crossings. When only one is off, its edge was lost and noise took its place */
+        int32_t odd = e1 - e0 - m->asym;
+        m->asym += m->asym_known ? odd / 8 : odd;
+        m->asym_known = true;
+        split = iabs(odd) > far;
+    }
+    if (ok && !split) {
         m->idle -= m->idle > 4 ? 4 : m->idle;
-        m->foreign = 0;
+        m->foreign = m->unusable = 0;
+        int32_t err = alternate ? (e0 + e1) / 2 : e0;
+        if (iabs(err) <= far) m->suspect = 0;
+        else if (m->suspect < UINT8_MAX) m->suspect++;
+        m->far_off = m->suspect >= 2;
+        if (m->suspect == 1) return; /* noise, or the mains jumped: the next pair tells */
+        note_jitter(m, e0 + m->asym / 2);
+        if (alternate) note_jitter(m, e1 - m->asym / 2);
         if (m->stats.shape == MF_ZC_SQUARE) m->width_q6 += e1 - e0;
-        correct(m, alternate ? (e0 + e1) / 2 : e0);
-    } else if (m->foreign >= 2 || (seen && (m->idle += 2) >= LOST_HALVES)) {
-        lose_lock(m);
+        correct(m, err);
+    } else if (seen) {
+        if (split && m->suspect < UINT8_MAX) m->suspect++; /* the mains can also jump between the two */
+        m->idle += 2;
+        if (m->unusable < UINT8_MAX) m->unusable++;
+        /* more than the pulses of one odd mains cycle, which can lie in two pairs */
+        bool jumped = m->unusable >= 2 && m->foreign >= (alternate ? 3 : 2);
+        if (m->idle >= LOST_HALVES || jumped) lose_lock(m);
     }
 }
 

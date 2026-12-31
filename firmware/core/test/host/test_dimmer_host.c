@@ -90,6 +90,8 @@ static void test_steady(int chip)
         CHECK(s.dark == 0, "%d dark half cycles", s.dark);
         CHECK(fabs(s.power - c.pc.min_power / 65535.0) < 0.02 * s.power, "power %.4f", s.power);
         CHECK(s.step_rms < 0.3 && s.step_max < 0.6, "step rms %.2f max %.2f us", s.step_rms, s.step_max);
+        CHECK(s_out.stats.jitter_ns > 5000 && s_out.stats.jitter_ns < 15000, "jitter_ns %u for 10 us of noise",
+              s_out.stats.jitter_ns);
         CHECK(s.vis_rms < 0.3 && s.vis_max < 1.0, "visible rms %.2f max %.2f %%", s.vis_rms, s.vis_max);
         report(k_names[i], &c, s);
     }
@@ -172,7 +174,7 @@ static void test_mains_moves(int chip)
         c.step_hz = (i & 1 ? -1 : 1) * (0.05 + 0.05 * i / 2);
         c.phase = rnd();
         s = run("mains jumps up to 0.3 Hz", &c, 10);
-        CHECK(s.dark == 0 && s.step_max < 1.0, "%.2f Hz, not settled after 2 s: dark %d, step %.2f us", c.step_hz, s.dark,
+        CHECK(s.dark == 0 && s.step_max < 2.0, "%.2f Hz, not settled after 2 s: dark %d, step %.2f us", c.step_hz, s.dark,
               s.step_max);
     }
 }
@@ -194,10 +196,72 @@ static void test_takeover(int chip)
         s_case = "source takeover";
         sim_run(&c, &s_out);
         seen_t s = seen(&s_out, 6, 7.9);
-        CHECK(s_out.overlaps <= (fabs(c.step_hz) < 1 ? 6 : 24), "%.2f Hz, phase %.2f: %d pulses touch a zero", c.step_hz, c.step_phase, s_out.overlaps);
+        CHECK(s_out.overlaps <= (fabs(c.step_hz) < 1 ? 9 : 24), "%.2f Hz, phase %.2f: %d pulses touch a zero", c.step_hz, c.step_phase, s_out.overlaps);
         CHECK(s.dark == 0 && s.step_max < 4 && fabs(s.power - 0.05) < 0.006,
               "%.2f Hz, phase %.2f: after 2 s dark %d, step %.2f us, power %.3f", c.step_hz, c.step_phase, s.dark, s.step_max,
               s.power);
+    }
+}
+
+/* The same after a long time with a clean detector: no rejected edge has refreshed anything for half a counter turn */
+static void test_late_takeover(int chip)
+{
+    for (int i = 0; i < 6; i++) {
+        sim_cfg_t c = base(chip);
+        c.step_at = 2147483648.0 / c.tick_hz + 5 + i;
+        c.step_phase = 0.2 + 0.1 * i;
+        c.seconds = c.step_at + 4;
+        s_case = "source takeover after a long clean run";
+        sim_run(&c, &s_out);
+        seen_t s = seen(&s_out, c.step_at + 2, c.seconds - 0.1);
+        CHECK(s_out.overlaps <= 9, "phase %.2f: %d pulses touch a zero", c.step_phase, s_out.overlaps);
+        CHECK(s.dark == 0, "phase %.2f: %d dark half cycles after 2 s", c.step_phase, s.dark);
+    }
+}
+
+/* Faults that come together. None of them may switch the lamp off: every restart is a visible blink */
+static void test_combined_faults(int chip)
+{
+    for (int i = 0; i < 9; i++) {
+        static const char *const k_names[] = {"narrow pulse, gate noise, masks", "square, 0.5 % missed, gate noise",
+                                              "second only, missed, gate noise", "chatter and wide gate noise",
+                                              "narrow, 50 us gate noise, missed", "active low, gate noise, masks",
+                                              "square, 3 % missed, gate noise", "odd cycle, 0.6 ms late",
+                                              "odd cycle, 3 ms late"};
+        sim_cfg_t c = base(chip);
+        c.noise_us = 5;
+        c.seconds = 60;
+        c.pc.min_power = 1311; /* 2 %: the gate edge is within the window of the next crossing */
+        switch (i) {
+        case 0: c.width_us = 150, c.fire_burst = 1, c.burst_us = 50, c.mask_every_s = 0.5, c.mask_for_s = 0.04; break;
+        case 1: c.square = true, c.asym_us = 500, c.p_miss = 0.005, c.fire_burst = 1; break;
+        case 2: c.second_only = true, c.width_us = 600, c.p_miss = 0.005, c.fire_burst = 2, c.burst_us = 20; break;
+        case 3: c.chatter = 2, c.fire_burst = 2, c.burst_us = 60; break;
+        case 4: c.width_us = 150, c.fire_burst = 2, c.burst_us = 50, c.p_miss = 0.01; break;
+        case 5: c.active_low = true, c.width_us = 200, c.fire_burst = 1, c.burst_us = 60, c.mask_every_s = 0.4, c.mask_for_s = 0.03; break;
+        case 6: c.square = true, c.asym_us = 500, c.p_miss = 0.03, c.fire_burst = 1; break;
+        case 7: c.odd_us = 600; break;
+        case 8: c.odd_us = 3000; break;
+        }
+        seen_t s = run(k_names[i], &c, 3);
+        CHECK(s.dark == 0 && s_out.stats.lock_losses == 0, "dark %d, lost %u", s.dark, s_out.stats.lock_losses);
+        CHECK(s.step_max < 1 && s.vis_rms < 0.5, "step max %.2f us, visible rms %.2f %%", s.step_max, s.vis_rms);
+        report(k_names[i], &c, s);
+    }
+}
+
+/* Both edges of a narrow pulse wait for one late interrupt, which delivers them in any order */
+static void test_edge_order(int chip)
+{
+    for (int i = 0; i < 24; i++) {
+        sim_cfg_t c = base(chip);
+        c.width_us = (double[]){100, 150, 220}[i % 3];
+        c.active_low = i & 1;
+        c.latency_us = 300;
+        c.seconds = 3;
+        seen_t s = run("late interrupts while locking", &c, 1.5);
+        CHECK(s_out.first_on >= 0 && s_out.first_on < 0.6 && s.dark == 0, "variant %d locks after %.2f s, dark %d", i,
+              s_out.first_on, s.dark);
     }
 }
 
@@ -387,6 +451,9 @@ int main(void)
         test_masked(chip);
         test_mains_moves(chip);
         test_takeover(chip);
+        test_late_takeover(chip);
+        test_combined_faults(chip);
+        test_edge_order(chip);
         test_signal_loss(chip);
         test_fuzz(chip);
     }

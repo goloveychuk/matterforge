@@ -33,7 +33,8 @@ typedef struct {
     uint8_t shape;            /* mf_zc_shape_t */
     uint32_t mains_mhz;       /* mains frequency in mHz (50000 = 50 Hz), 0 before the first lock */
     uint32_t pulse_us;        /* width of the zero-cross pulse, 0 for MF_ZC_SQUARE */
-    uint32_t jitter_ns;       /* average |measured - predicted| zero crossing: detector noise, before filtering */
+    uint32_t jitter_ns;       /* average |measured - predicted| zero crossing: detector noise, before filtering and
+                                 without a constant difference between positive and negative half cycles */
     uint32_t step_ns;         /* average cycle-to-cycle change of the gate time base: what a lamp can see */
     uint32_t edges;           /* totals since init */
     uint32_t rejected;        /* edges outside the expected window, or pulses of the wrong width */
@@ -84,7 +85,11 @@ typedef struct {
     uint32_t pair;    /* first crossing of the last evaluated pair */
     uint16_t n;       /* loop memory in mains cycles: sets both gains */
     uint16_t idle;    /* half cycles without a usable pair of crossings, paid back by usable ones */
-    bool far_off;     /* the last measured error was too large to keep firing */
+    int32_t asym;     /* average of how much later the second crossing of a pair is measured than the first */
+    bool asym_known;
+    bool far_off;     /* the error is too large to keep firing */
+    uint8_t suspect;  /* consecutive pairs that may show a jump of the mains */
+    uint8_t unusable; /* consecutive pairs without a measurement */
     uint8_t foreign;  /* good pulses in the wrong place since the last usable pair: the mains jumped */
     bool foreign_open; /* the latest rejected edge, at foreign_t, can be the start of one */
     uint32_t foreign_t;

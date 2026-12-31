@@ -39,7 +39,9 @@ typedef struct {
     double p_miss;            /* probability that a crossing gives no pulse */
     double p_ragged;          /* probability that a pulse ends 700 us early */
     double spurious_hz;       /* extra 5 us pulses at random times */
-    int fire_burst;           /* extra 5 us pulses right after each gate-on */
+    double odd_us;            /* once a second one mains cycle of the detector is off by this */
+    int fire_burst;           /* extra pulses right after each gate-on */
+    double burst_us;          /* and their width; default 5 */
     span_t loss, garbage;     /* no signal at all; only random edges */
     /* CPU */
     double latency_us;        /* interrupts are up to this late; default 30 */
@@ -191,6 +193,7 @@ static void sim_run(const sim_cfg_t *c, sim_out_t *o)
             if (within(c->loss, z) || within(c->garbage, z)) continue;
             if (c->p_miss && rnd() < c->p_miss) continue;
             double e[2], n = c->noise_us * gauss();
+            if (c->odd_us && (zn & 127) < 2 + (zn >> 7 & 1) && (zn & 127) >= (zn >> 7 & 1)) n += c->odd_us;
             bool pol[2];
             int count = 2;
             if (c->square) {
@@ -288,8 +291,9 @@ static void sim_run(const sim_cfg_t *c, sim_out_t *o)
             if (o->first_on < 0) o->first_on = z;
             o->on_time += next - z;
             for (int k = 0; k < c->fire_burst; k++) {
-                add_edge(&eq, on + (int64_t)((2 + 12 * k) * us), true);
-                add_edge(&eq, on + (int64_t)((7 + 12 * k) * us), false);
+                double w = c->burst_us ? c->burst_us : 5;
+                add_edge(&eq, on + (int64_t)((2 + (w + 7) * k) * us), !c->active_low);
+                add_edge(&eq, on + (int64_t)((2 + (w + 7) * k + w) * us), c->active_low);
             }
         }
         if (o->n < SIM_MAX_HALVES) o->h[o->n++] = h;
