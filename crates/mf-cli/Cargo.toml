@@ -19,6 +19,10 @@ ureq.workspace = true
 mf-bundle.workspace = true
 mf-linker = { workspace = true, features = ["native"] }
 mf-js = { workspace = true, features = ["host"] }
+mf-matter.workspace = true
+env_logger = { version = "0.11", default-features = false }
+tiny_http = { version = "0.12", default-features = false }
+getrandom = "0.4"
 
 [dev-dependencies]
 serde_json.workspace = true

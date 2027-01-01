@@ -4,6 +4,7 @@ members = [
     "crates/mf-bundle",
     "crates/mf-linker",
     "crates/mf-js",
+    "crates/mf-matter",
     "crates/mf-cli",
     "crates/mf-wasm",
 ]
@@ -13,12 +14,13 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/matterforge/matterforge"
-rust-version = "1.85"
+rust-version = "1.92"
 
 [workspace.dependencies]
 mf-bundle = { path = "crates/mf-bundle" }
 mf-linker = { path = "crates/mf-linker", default-features = false }
 mf-js = { path = "crates/mf-js", default-features = false }
+mf-matter = { path = "crates/mf-matter" }
 
 anyhow = "1"
 thiserror = "2"

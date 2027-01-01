@@ -51,6 +51,68 @@ hit across build directories (all build dirs sit at the same depth, so relative 
 preprocessor-mode fallback keeps hits high even when `sdkconfig.h` changes. All `fragment` variants of a
 profile share one build dir, so toggling `+mqjs` is incremental.
 
+## Updates over Matter (`matterforge fabric`)
+
+`matterforge push` needs Wi-Fi. `matterforge fabric` also reaches Thread devices: it has a Matter fabric of its own, which a
+device joins next to Home Assistant or Apple Home, and which sends it updates and opens pairing windows for other apps.
+
+```sh
+matterforge fabric pair 3497-011-2332      # the code of "Share device" in Home Assistant, or of pairing mode in Apple Home
+matterforge fabric list
+matterforge fabric push "Living Room"      # builds ./device.ts, sends firmware + logic
+matterforge fabric push 2 --logic-only     # quicker, if the firmware on the device has all the logic needs
+matterforge fabric open-pairing 2          # QR code for another app, valid for 15 minutes
+```
+
+- **Pair with Home Assistant or Apple Home first.** They put the device on Wi-Fi or Thread; this only works over the network.
+- **Thread devices need IPv6** on this computer (macOS: Wi-Fi details > TCP/IP > Configure IPv6: Automatically), in the same
+  network as the border router.
+- **Back up `~/.matterforge/fabric`** (`--fabric-dir`, `$MATTERFORGE_HOME/fabric`). It has the keys of the fabric: who has them
+  controls the devices, and without them every device has to be paired again. One process can use it at a time.
+- **Firmware built before 31 December 2026** has two bugs, which go with the next firmware update: after an update that it
+  refused, a device ignores further ones until it restarts, and after `--logic-only` it reports the new version even if it
+  went back to its previous logic.
+- For more detail: `RUST_LOG=mf_matter=info,rs_matter=warn`.
+
+### In the browser (`matterforge serve`)
+
+```sh
+(cd packages/web && npm run build)   # once, and after changes to the web IDE
+matterforge serve                    # prints a link: open it
+```
+
+The **Devices** tab of the web IDE pairs devices, sends them the last build, and opens pairing for other apps with a QR code.
+The browser builds and signs; the server only passes updates on. With `npm run dev` the tab works too, while
+`matterforge serve` runs on its default port.
+
+- **The link controls the devices.** The server only listens on this computer and needs the token in the link, which is kept in
+  the fabric directory.
+- **Signing keys belong to the address of the page.** To update devices that were flashed from another one (the public site,
+  `npm run dev`), export the key there and import it in the Signing key tab.
+- While the server runs, `matterforge fabric` cannot use the same fabric.
+
+### Devices flashed here join by themselves
+
+A board that is fully flashed from the web IDE while `matterforge serve` runs, on the page that it serves, needs no second
+code. Pair it with Home Assistant or Apple Home as usual: right after that, it joins the MatterForge fabric too. The server
+does not have to run at that moment.
+
+- While it writes the board, the server makes a key and a certificate for it, by its MAC address. They only go into the
+  `fctry` partition of the board: the server does not keep the key, and the `fctry.bin` of a build does not have it.
+- A board that is flashed again stays the same device. One that was paired with a code before gets a new entry; remove the old
+  one.
+- **Remove** in the Devices tab erases the key on the board as well. A factory reset does not: the board joins again after it is
+  paired again.
+- **Before you give a board away, remove it here.** Like the keys of every other app, this one is not encrypted in flash.
+- Needs firmware built after 1 January 2027, 19:00. `matterforge flash` does not do this: use a code.
+
+`matterforge flash` makes one pairing code per project (`.matterforge/pairing/code`) instead of using the public
+3497-011-2332. Two boards from one project have the same code.
+
+The code is in [`crates/mf-matter`](crates/mf-matter), on [rs-matter](https://github.com/project-chip/rs-matter). Its tests
+run against a virtual device over the real mDNS of the computer. To try the commands without hardware:
+`cargo run -p mf-matter --example virtual_device`.
+
 ## CI / GitHub Pages
 
 The Core firmware is published as link-only SDKs named `<mcu>-<radio>[-debug]`, one per valid MCU × radio × debug

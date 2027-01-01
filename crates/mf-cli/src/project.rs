@@ -8,6 +8,7 @@ use mf_bundle::SigningKey;
 pub const STATE_DIR: &str = ".matterforge";
 pub const KEY_FILE: &str = "signing.key";
 pub const SEQ_FILE: &str = "bundle_seq";
+const PAIRING_DIR: &str = "pairing";
 
 pub struct Project {
     root: PathBuf,
@@ -53,6 +54,43 @@ impl Project {
         std::fs::create_dir_all(self.state_dir())?;
         std::fs::write(&path, format!("{seq}\n")).with_context(|| path.display().to_string())?;
         Ok(seq)
+    }
+
+    /// The Matter passcode and discriminator of this project's device: random, and the same for every build. With the
+    /// public default passcode, anyone in the network could join whenever the device is in pairing mode.
+    pub fn pairing_credentials(&self) -> Result<(u32, u16)> {
+        let dir = self.state_dir().join(PAIRING_DIR);
+        let path = dir.join("code");
+        if path.exists() {
+            let text = std::fs::read_to_string(&path)?;
+            let parse = || {
+                let (passcode, discriminator) = text.trim().split_once(' ')?;
+                let (p, d) = (passcode.parse().ok()?, discriminator.parse().ok()?);
+                (mf_bundle::is_valid_matter_passcode(p) && d <= 0x0FFF).then_some((p, d))
+            };
+            return parse().with_context(|| {
+                format!("{} is damaged: delete it to get a new code", path.display())
+            });
+        }
+        let (passcode, discriminator) = loop {
+            let mut r = [0u8; 6];
+            getrandom::fill(&mut r).map_err(|e| anyhow::anyhow!("no random numbers: {e}"))?;
+            let passcode = u32::from_le_bytes([r[0], r[1], r[2], r[3]]) % 100_000_000;
+            if mf_bundle::is_valid_matter_passcode(passcode) {
+                break (passcode, u16::from_le_bytes([r[4], r[5]]) & 0x0FFF);
+            }
+        };
+        std::fs::create_dir_all(&dir)?;
+        // Projects from before this file do not ignore it
+        std::fs::write(dir.join(".gitignore"), "*\n")?;
+        std::fs::write(&path, format!("{passcode} {discriminator}\n"))
+            .with_context(|| path.display().to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        Ok((passcode, discriminator))
     }
 
     /// For `info`: look for `.matterforge/signing.key` next to a `logic.lbc` (build dir) or in cwd.

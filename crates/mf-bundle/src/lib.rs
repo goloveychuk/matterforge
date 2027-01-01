@@ -24,6 +24,7 @@ pub use matter_ota::{
 pub use nvs::{
     generate_fctry_nvs, generate_fctry_nvs_with_commissioning, is_valid_matter_passcode, parse_nvs,
     NvsEntry, NvsImage, NvsValue, DEFAULT_MATTER_DISCRIMINATOR, DEFAULT_MATTER_PASSCODE,
+    DEFAULT_MATTER_PRODUCT_ID,
 };
 pub use ota_envelope::{
     chip_id_for_name, chip_name_for_id, decode_envelope, detect_payload, product_id_for_name,

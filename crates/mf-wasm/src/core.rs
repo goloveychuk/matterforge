@@ -205,6 +205,7 @@ pub fn generate_fctry_nvs(
     passcode: Option<u32>,
     discriminator: Option<u16>,
     product_name: Option<&str>,
+    fabric: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
     mf_bundle::generate_fctry_nvs_with_commissioning(
         pubkey,
@@ -212,6 +213,7 @@ pub fn generate_fctry_nvs(
         product_name,
         passcode,
         discriminator,
+        fabric,
     )
     .map_err(err)
 }
@@ -336,10 +338,11 @@ mod tests {
         let (_, pk) = keys();
         let pubkey = parse_pubkey_hex(&pk).unwrap();
         assert_eq!(public_key_from_seed(&SEED).unwrap(), pubkey);
-        let fctry = generate_fctry_nvs(&pubkey, 0x8123, None, None, None).unwrap();
+        let fctry = generate_fctry_nvs(&pubkey, 0x8123, None, None, None, None).unwrap();
         assert_eq!(fctry.len(), 0x6000);
         assert_eq!(mf_bundle::parse_nvs(&fctry).unwrap().len(), 2);
-        let named = generate_fctry_nvs(&pubkey, 0x8123, None, None, Some("Smart Plug")).unwrap();
+        let named =
+            generate_fctry_nvs(&pubkey, 0x8123, None, None, Some("Smart Plug"), None).unwrap();
         assert_eq!(mf_bundle::parse_nvs(&named).unwrap().len(), 3);
         assert!(parse_pubkey_hex("abcd").is_err());
         assert!(

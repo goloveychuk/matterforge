@@ -49,12 +49,16 @@ pub const FCTRY_KEY_LOGIC_PUBKEY: &str = "logic_pubkey";
 pub const FCTRY_KEY_PRODUCT_ID: &str = "product_id";
 pub const FCTRY_KEY_PASSCODE: &str = "passcode";
 pub const FCTRY_KEY_DISCRIMINATOR: &str = "discrim";
+/// Membership of MatterForge's own fabric (`mf_matter::Provisioned::identity`), with a private key.
+pub const FCTRY_KEY_FABRIC: &str = "fabric";
 /// Matter BasicInformation ProductName (string, at most [`MAX_PRODUCT_NAME_LEN`] bytes).
 pub const FCTRY_KEY_PRODUCT_NAME: &str = "product_name";
 pub const MAX_PRODUCT_NAME_LEN: usize = 32;
 
 pub const DEFAULT_MATTER_PASSCODE: u32 = 20_202_021;
 pub const DEFAULT_MATTER_DISCRIMINATOR: u16 = 3840;
+/// What every device reports: the one its attestation certificate is for.
+pub const DEFAULT_MATTER_PRODUCT_ID: u16 = 0x8000;
 
 /// Matter Core Spec §5.1.1.6 invalid passcode filter.
 pub fn is_valid_matter_passcode(p: u32) -> bool {
@@ -362,13 +366,15 @@ impl NvsImage {
 
 /// `fctry.bin` (24 KiB, NVS v2): namespace `mf` with blob `logic_pubkey` (32-byte Ed25519
 /// verify key), `u16 product_id`, optional string `product_name` (Matter ProductName), and
-/// optional per-device Matter commissioning credentials (`u32 passcode`, `u16 discrim`).
+/// optional per-device Matter commissioning credentials (`u32 passcode`, `u16 discrim`). `fabric`: membership
+/// of MatterForge's own fabric, which the device takes up once it is paired with another app.
 pub fn generate_fctry_nvs_with_commissioning(
     logic_pubkey: &[u8; 32],
     product_id: u16,
     product_name: Option<&str>,
     passcode: Option<u32>,
     discriminator: Option<u16>,
+    fabric: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
     let mut img = NvsImage::new(FCTRY_PARTITION_SIZE)?;
     img.namespace(FCTRY_NAMESPACE)?
@@ -397,6 +403,9 @@ pub fn generate_fctry_nvs_with_commissioning(
         }
         img.set(FCTRY_KEY_DISCRIMINATOR, NvsValue::U16(d))?;
     }
+    if let Some(fabric) = fabric {
+        img.set(FCTRY_KEY_FABRIC, NvsValue::Blob(fabric.to_vec()))?;
+    }
     Ok(img.finish())
 }
 
@@ -407,7 +416,7 @@ pub fn generate_fctry_nvs(
     product_id: u16,
     product_name: Option<&str>,
 ) -> Result<Vec<u8>> {
-    generate_fctry_nvs_with_commissioning(logic_pubkey, product_id, product_name, None, None)
+    generate_fctry_nvs_with_commissioning(logic_pubkey, product_id, product_name, None, None, None)
 }
 
 fn entry_state(page: &[u8], i: usize) -> u8 {
@@ -696,6 +705,21 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_fabric_membership_fits_next_to_everything_else() {
+        let name = "x".repeat(MAX_PRODUCT_NAME_LEN);
+        // Certificates have at most 400 bytes
+        let fabric = vec![7; 1000];
+        let (pin, disc) = (Some(12_345_679), Some(7));
+        let image =
+            generate_fctry_nvs_with_commissioning(&PUBKEY, 1, Some(&name), pin, disc, Some(&fabric))
+                .unwrap();
+        assert_eq!(image.len(), FCTRY_PARTITION_SIZE);
+        let entries = parse_nvs(&image).unwrap();
+        let found = entries.iter().find(|e| e.key == FCTRY_KEY_FABRIC).unwrap();
+        assert_eq!(found.value, NvsValue::Blob(fabric));
     }
 
     #[test]

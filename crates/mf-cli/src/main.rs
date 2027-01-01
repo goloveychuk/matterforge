@@ -1,8 +1,10 @@
 //! `matterforge` — single host binary: TypeScript device DSL → signed `logic.lbc` + custom
 //! ESP32 Matter firmware (compiler-free link), hot-reload push and flashing.
 
+mod fabric;
 mod ota;
 mod project;
+mod serve;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -142,6 +144,11 @@ enum Command {
         #[arg(long)]
         monitor: bool,
     },
+    /// Update devices over Matter, on Wi-Fi and Thread, and let other apps pair with them. For devices that are in Home
+    /// Assistant or Apple Home already.
+    Fabric(fabric::FabricArgs),
+    /// Run the web IDE on this computer, with a Devices tab that updates and shares devices over Matter.
+    Serve(serve::ServeArgs),
 }
 
 #[derive(Args, Clone)]
@@ -233,6 +240,8 @@ fn run(cmd: Command, source: SdkSource) -> Result<()> {
         Command::OtaInfo { file, pubkey, key } => {
             ota::ota_info(&file, pubkey.as_deref(), key.as_deref())
         }
+        Command::Fabric(args) => fabric::run(args, source),
+        Command::Serve(args) => serve::run(args),
         Command::Flash {
             target,
             sign,
@@ -424,6 +433,7 @@ struct FirmwareImages {
 
 struct BuildResult {
     logic: LogicArtifacts,
+    code: mf_matter::SetupCode,
     firmware: Option<FirmwareArtifacts>,
 }
 
@@ -496,12 +506,21 @@ fn write_matter_ota(path: &Path, payload: &[u8], logic: &LogicArtifacts, kind: &
     Ok(())
 }
 
-/// `fctry.bin` (NVS v2): the logic verify key + the project's Matter ProductID and ProductName.
-fn write_fctry(logic: &LogicArtifacts) -> Result<PathBuf> {
+/// `fctry.bin` (NVS v2): the logic verify key + the project's Matter ProductID, ProductName and pairing code. Returns the
+/// code.
+fn write_fctry(logic: &LogicArtifacts) -> Result<mf_matter::SetupCode> {
     let pubkey = logic.key.verifying_key().to_bytes();
     let pid = logic.product_id();
     let product_name = logic.out.ir().product_name();
-    let bytes = mf_bundle::generate_fctry_nvs(&pubkey, pid, Some(product_name))?;
+    let (passcode, discriminator) = Project::new(&logic.out.project_dir).pairing_credentials()?;
+    let bytes = mf_bundle::generate_fctry_nvs_with_commissioning(
+        &pubkey,
+        pid,
+        Some(product_name),
+        Some(passcode),
+        Some(discriminator),
+        None,
+    )?;
     let path = logic.out.out_dir.join("fctry.bin");
     std::fs::write(&path, &bytes).with_context(|| path.display().to_string())?;
     println!(
@@ -509,7 +528,14 @@ fn write_fctry(logic: &LogicArtifacts) -> Result<PathBuf> {
         path.display(),
         bytes.len()
     );
-    Ok(path)
+    let code = mf_matter::setup_code(
+        TEST_VENDOR_ID,
+        mf_bundle::DEFAULT_MATTER_PRODUCT_ID,
+        passcode,
+        discriminator,
+    )?;
+    println!("pairing     {} ({})", code.manual_code, code.qr);
+    Ok(code)
 }
 
 fn write_manifest_obj(out: &CheckOutput) -> Result<PathBuf> {
@@ -680,14 +706,18 @@ fn build(
              (firmware + logic) to others"
         );
     }
-    write_fctry(&logic)?;
+    let code = write_fctry(&logic)?;
     let obj = write_manifest_obj(&logic.out)?;
     let firmware = if no_link {
         None
     } else {
         link_and_package(&logic, &obj, sdk, logic.product_id())?
     };
-    Ok(BuildResult { logic, firmware })
+    Ok(BuildResult {
+        logic,
+        code,
+        firmware,
+    })
 }
 
 fn device_base_url(host: &str) -> String {
@@ -774,6 +804,34 @@ fn push(
         body.trim()
     );
     Ok(())
+}
+
+/// The signed payload of an update over Matter: `MFOT`, or `MTLG` if only the logic is wanted. A device does not tell which
+/// firmware it runs over Matter, so whether the logic alone will do is up to the user.
+fn matter_payload(
+    target: &Target,
+    sign: &SignArgs,
+    sdk: Option<&Path>,
+    logic_only: bool,
+    source: SdkSource,
+) -> Result<Vec<u8>> {
+    let logic = build_logic(target, sign, source)?;
+    if logic_only {
+        if let Some(sdk) = resolved_sdk(&logic.out, sdk)? {
+            check_sdk_capacity(&logic.out, &sdk)?;
+        }
+        if let Some(features) = needed_features(&logic.out) {
+            println!("note        the firmware on the device must have {features}, or its lights stop responding");
+        }
+        return Ok(logic.bytes);
+    }
+    let obj = write_manifest_obj(&logic.out)?;
+    let firmware = link_and_package(&logic, &obj, sdk, logic.product_id())?;
+    let images = firmware.and_then(|f| f.images).context(
+        "no firmware image could be built: pass --sdk <dir> (or install the SDK into ~/.matterforge/sdk), or send only \
+         the logic with --logic-only",
+    )?;
+    Ok(images.combo_bytes)
 }
 
 fn info(path: &Path, pubkey: Option<&str>, key: Option<&Path>) -> Result<()> {
@@ -914,6 +972,10 @@ fn flash(target: &Target, sign: &SignArgs, args: FlashArgs, source: SdkSource) -
         fctry.display(),
         res.logic.lbc.display(),
         res.logic.out.ir().name
+    );
+    println!(
+        "pair it with Home Assistant or Apple Home, code {}",
+        res.code.manual_code
     );
     Ok(())
 }

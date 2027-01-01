@@ -120,14 +120,14 @@ fn build_sign_and_info() {
     let obj = std::fs::read(build.join("device_manifest.o")).unwrap();
     assert_eq!(&obj[..4], b"\x7fELF");
 
-    // fctry.bin: NVS v2 with the verify key, the per-project Matter ProductID and the ProductName.
+    // fctry.bin: NVS v2 with the verify key, the per-project Matter ProductID, the ProductName and a pairing code.
     let fctry = std::fs::read(build.join("fctry.bin")).unwrap();
     assert_eq!(fctry.len(), 0x6000);
     let entries = mf_bundle::parse_nvs(&fctry).unwrap();
     let pubkey = std::fs::read_to_string(dir.join(".matterforge/signing.pub")).unwrap();
     let pid = mf_bundle::product_id_for_name("demo");
     assert_eq!(
-        entries
+        entries[..3]
             .iter()
             .map(|e| (e.namespace.as_str(), e.key.as_str(), e.value.clone()))
             .collect::<Vec<_>>(),
@@ -145,6 +145,20 @@ fn build_sign_and_info() {
             ),
         ]
     );
+
+    let keys: Vec<_> = entries[3..].iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(keys, ["passcode", "discrim"]);
+    let public = mf_bundle::NvsValue::U32(mf_bundle::DEFAULT_MATTER_PASSCODE);
+    assert_ne!(entries[3].value, public);
+
+    // The next build has the same code
+    ok(bin()
+        .current_dir(&dir)
+        .args(["build", "--no-link", "--seq", "42", "--out", "again"])
+        .output()
+        .unwrap());
+    let again = std::fs::read(dir.join("again/fctry.bin")).unwrap();
+    assert_eq!(mf_bundle::parse_nvs(&again).unwrap(), entries);
 
     // logic.ota: CSA Matter OTA image wrapping the signed MTLG bundle.
     let ota = std::fs::read(build.join("logic.ota")).unwrap();
@@ -820,4 +834,29 @@ export default defineDevice({ name: "h2", board: boards.esp32h2_devkit }, (dev) 
     let summary: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
     assert_eq!(summary["board"], "esp32h2-devkit");
     assert_eq!(summary["radio"], "thread");
+}
+
+/// A typo in the directory must not leave a second fabric behind, which would have none of the devices.
+#[test]
+fn only_pairing_creates_a_fabric() {
+    let dir = scratch("fabric").join("keys");
+    let fabric = |args: &[&str]| {
+        let out = bin()
+            .arg("fabric")
+            .args(args)
+            .arg("--fabric-dir")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    for args in [&["list"][..], &["open-pairing", "1"], &["push", "1"]] {
+        let err = fabric(args);
+        assert!(err.contains("there is no fabric in"), "{err}");
+    }
+    assert!(!dir.exists());
+
+    let err = fabric(&["pair", "34970112333"]);
+    assert!(err.contains("not a valid pairing code"), "{err}");
 }

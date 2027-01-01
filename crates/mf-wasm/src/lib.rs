@@ -186,7 +186,7 @@ pub fn elf_to_esp32_bin_with(
 
 /// 24 KiB NVS v2 `fctry.bin` with `mf/logic_pubkey`, `mf/product_id`, optional per-device
 /// Matter commissioning credentials (`mf/passcode`, `mf/discrim`) and optional Matter
-/// ProductName (`mf/product_name`).
+/// ProductName (`mf/product_name`). `fabric`: membership of MatterForge's own fabric.
 #[wasm_bindgen]
 pub fn generate_fctry_nvs(
     pubkey_hex: JsValue,
@@ -194,6 +194,7 @@ pub fn generate_fctry_nvs(
     passcode: Option<u32>,
     discriminator: Option<u16>,
     product_name: Option<String>,
+    fabric: Option<Vec<u8>>,
 ) -> Result<Vec<u8>, JsValue> {
     let pubkey = match pubkey_hex.as_string() {
         Some(hex) => core::parse_pubkey_hex(&hex).map_err(js_err)?,
@@ -208,6 +209,7 @@ pub fn generate_fctry_nvs(
         passcode,
         discriminator,
         product_name.as_deref(),
+        fabric.as_deref(),
     )
     .map_err(js_err)
 }
