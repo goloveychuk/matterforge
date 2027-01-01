@@ -90,7 +90,9 @@ static void boot_load(void)
         int slot;
         mf_logic_view_t view;
         const char *err = NULL;
-        if (mf_logic_select_boot(&slot, &view, &err) != ESP_OK) {
+        esp_err_t selected = mf_logic_select_boot(&slot, &view, &err);
+        mf_ota_resolve_logic_rollback(); /* it gives up on slots that crashed */
+        if (selected != ESP_OK) {
             ESP_LOGW(TAG, "no runnable logic bundle (%s): Core idles until a Matter OTA / POST /api/ota",
                      err ? err : "?");
             break;
@@ -99,6 +101,7 @@ static void boot_load(void)
         ESP_LOGE(TAG, "slot %d failed to start: %s", slot, msg);
         ota_rollback_on_logic_failure(slot, msg); /* firmware on trial: both layers roll back (no return) */
         mf_logic_set_state(slot, MF_SLOT_INVALID);
+        mf_ota_resolve_logic_rollback();
         mf_logic_unmap(slot);
     }
     mf_hal_reset(false);
@@ -142,6 +145,7 @@ static void watchdog_rollback(void)
     stop_bundle();
     s_slot = MF_LOGIC_SLOT_NONE;
     mf_logic_set_state(bad, MF_SLOT_INVALID);
+    mf_ota_resolve_logic_rollback();
 
     mf_logic_view_t view;
     const char *err;

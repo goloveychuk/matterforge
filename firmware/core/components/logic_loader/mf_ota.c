@@ -174,6 +174,29 @@ esp_err_t mf_ota_init(const mf_ota_hooks_t *hooks)
     return ESP_OK;
 }
 
+void mf_ota_resolve_logic_rollback(void)
+{
+    ensure_loaded();
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    uint32_t seq = 0, prev = 1;
+    nvs_get_u32(h, "logic_sw", &seq);
+    nvs_get_u32(h, "logic_prev", &prev);
+    for (int i = 0; seq && seq == s_sw_ver && i < MF_LOGIC_SLOT_COUNT; i++) {
+        mf_slot_meta_t m = mf_logic_slot_meta(i);
+        if (m.bundle_seq != seq || m.state != MF_SLOT_INVALID) continue;
+        ESP_LOGW(TAG, "logic update was rolled back: SoftwareVersion %" PRIu32 " -> %" PRIu32, s_sw_ver, prev);
+        s_sw_ver = prev;
+        nvs_set_u32(h, "sw_ver", s_sw_ver);
+        nvs_erase_key(h, "logic_sw");
+        nvs_commit(h);
+        break;
+    }
+    xSemaphoreGive(s_mutex);
+    nvs_close(h);
+}
+
 void mf_ota_firmware_confirmed(void)
 {
     nvs_handle_t h;
@@ -490,10 +513,15 @@ out:
 
 static void save_versions(uint32_t ota_seq)
 {
+    uint32_t prev = s_sw_ver;
     s_sw_ver = ota_seq ? ota_seq : 1;
     if (ota_seq > s_max_seq) s_max_seq = ota_seq;
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
+    if (s.kind == MF_OTA_KIND_LOGIC) { /* for mf_ota_resolve_logic_rollback() */
+        nvs_set_u32(h, "logic_prev", prev);
+        nvs_set_u32(h, "logic_sw", s_sw_ver);
+    }
     nvs_set_u32(h, "sw_ver", s_sw_ver);
     nvs_set_u32(h, "max_seq", s_max_seq);
     nvs_commit(h);

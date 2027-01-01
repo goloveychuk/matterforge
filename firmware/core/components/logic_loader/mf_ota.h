@@ -95,7 +95,11 @@ void mf_ota_abort_src(mf_ota_src_t src);
 /* ota_seq of the open session once its header was validated (MTLG: bundle_seq), else 0. */
 uint32_t mf_ota_session_seq(void);
 
-/* Unified monotonic version (Matter BasicInformation SoftwareVersion), never 0. */
+/* Call when a logic slot may have become Invalid. If it held the last update (MTLG), the SoftwareVersion from before
+ * that update is reported again, as after a firmware rollback. */
+void mf_ota_resolve_logic_rollback(void);
+
+/* Version of the last applied update that was not rolled back (Matter BasicInformation SoftwareVersion), never 0. */
 uint32_t mf_ota_get_sw_ver(void);
 /* fctry mf/product_id, else CONFIG_DEVICE_PRODUCT_ID. */
 uint16_t mf_ota_get_product_id(void);

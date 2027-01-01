@@ -141,7 +141,7 @@ public:
     {
         OTARequestorInterface *requestor = GetRequestorInstance();
         if (!requestor) return CHIP_ERROR_INTERNAL;
-        /* sw_ver is the signed ota_seq of the applied update, restored by mf_ota_init() after a rollback */
+        /* sw_ver is the signed ota_seq of the applied update, restored by mf_ota after a rollback */
         return mf_ota_get_sw_ver() == requestor->GetTargetVersion() ? CHIP_NO_ERROR : CHIP_ERROR_INCORRECT_STATE;
     }
 
@@ -183,12 +183,21 @@ private:
         mParams = OTAImageProgress();
     }
 
+    /* Every rejection ends here. DefaultOTARequestor counts a download that we end, or an Apply() that fails later, as
+     * no error and stays in Downloading / Applying, where it ignores announcements until its 6 h watchdog. */
+    void Fail(OtaState state)
+    {
+        Reset();
+        OTARequestorInterface *requestor = GetRequestorInstance();
+        if (requestor) requestor->CancelImageUpdate();
+        post_ota_state(state);
+    }
+
     void Fail(CHIP_ERROR reason, const char *why)
     {
         ESP_LOGE(TAG, "Matter OTA download rejected: %s", why);
-        Reset();
         if (mDownloader) (void)mDownloader->EndDownload(reason);
-        post_ota_state(kOtaDownloadFailed);
+        Fail(kOtaDownloadFailed);
     }
 
     static void HandlePrepareDownload(intptr_t ctx)
@@ -269,20 +278,17 @@ private:
         if (!self->mSessionOpen || self->mPayloadDone != self->mPayloadSize) {
             ESP_LOGE(TAG, "Matter OTA finalize: payload incomplete (%" PRIu64 "/%" PRIu64 " B)", self->mPayloadDone,
                      self->mPayloadSize);
-            self->Reset();
-            return post_ota_state(kOtaDownloadFailed);
+            return self->Fail(kOtaDownloadFailed);
         }
         mbedtls_sha256_finish(&self->mSha, digest);
         if (memcmp(digest, self->mDigest, sizeof(digest)) != 0) {
             ESP_LOGE(TAG, "Matter OTA finalize: ImageDigest (SHA-256) mismatch");
-            self->Reset();
-            return post_ota_state(kOtaDownloadFailed);
+            return self->Fail(kOtaDownloadFailed);
         }
         if (mf_ota_finalize(&self->mResult, &err) != ESP_OK) {
             ESP_LOGE(TAG, "Matter OTA finalize: %s", err);
             self->mSessionOpen = false;
-            self->Reset();
-            return post_ota_state(kOtaDownloadFailed);
+            return self->Fail(kOtaDownloadFailed);
         }
         self->mFinalized = true;
         self->ReleaseBlock();
@@ -298,17 +304,16 @@ private:
         post_ota_state(kOtaApplyInProgress);
         if (!self->mFinalized) {
             ESP_LOGE(TAG, "Matter OTA apply: no verified image");
-            self->Reset();
-            return post_ota_state(kOtaApplyFailed);
+            return self->Fail(kOtaApplyFailed);
         }
         /* Engine commits logic/firmware, saves sw_ver = ota_seq and schedules the reboot */
         esp_err_t err = mf_ota_apply(&self->mResult, msg, sizeof(msg));
         self->mSessionOpen = false;
-        self->Reset();
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Matter OTA apply failed: %s", msg);
-            return post_ota_state(kOtaApplyFailed);
+            return self->Fail(kOtaApplyFailed);
         }
+        self->Reset();
         post_ota_state(kOtaApplyComplete);
     }
 

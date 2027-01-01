@@ -4,6 +4,8 @@
  *   - streaming verification of synthetic, freshly signed MFFW / MFOT envelopes fed in random chunk sizes
  *   - mf_ota_check_header / mf_ota_check_fw_image policy checks
  *   - MTLG header, Section 1 cluster and signature checks (mf_logic_check_image[_ex])
+ *   - the reported SoftwareVersion through logic updates, crashes and rollbacks: the real mf_ota.c and logic_slots.c on
+ *     simulated flash (stub/idf.c), where every boot is a process of its own
  *
  *   firmware/core/test/host/run.sh
  */
@@ -14,6 +16,7 @@
 /* Pull in the verifier's static field/group arithmetic to build a test-only signer (TweetNaCl crypto_sign) */
 #include "mf_ed25519.c"
 
+#include "idf.h"
 #include "mf_cluster_wrappers.h"
 #include "mf_logic.h"
 #include "mf_ota.h"
@@ -388,11 +391,127 @@ static void test_envelopes(void)
     free(fw);
 }
 
+/* ---- 4. SoftwareVersion after a logic update that fails ---- */
+
+static int g_slot;
+static uint32_t g_expect_seq, g_expect_ver, g_update_seq;
+
+/* Like vm_task: picks the logic and resolves a rollback before anything reads the version */
+static void start_device(void)
+{
+    mf_logic_view_t view;
+    const char *err;
+    CHECK(mf_logic_init() == ESP_OK);
+    CHECK(mf_ota_init(NULL) == ESP_OK);
+    esp_err_t selected = mf_logic_select_boot(&g_slot, &view, &err);
+    mf_ota_resolve_logic_rollback();
+    CHECK((selected == ESP_OK ? view.bundle_seq : 0) == g_expect_seq);
+    CHECK(mf_ota_get_sw_ver() == g_expect_ver);
+}
+
+static int app_idle(void)
+{
+    start_device();
+    return g_failures;
+}
+
+static int app_healthy(void)
+{
+    start_device();
+    mf_logic_mark_healthy(g_slot);
+    return g_failures;
+}
+
+static int app_update(void)
+{
+    static const uint32_t on_off[] = {0x0006};
+    uint8_t mtlg[512];
+    const char *err = NULL;
+    char msg[64];
+    mf_ota_result_t res;
+    start_device();
+    if (g_expect_seq) mf_logic_mark_healthy(g_slot);
+    size_t len = build_mtlg(mtlg, g_update_seq, on_off, 1);
+    CHECK(mf_ota_begin(MF_OTA_SRC_MATTER, len, &err) == ESP_OK);
+    CHECK(mf_ota_write(mtlg, len, &err) == ESP_OK);
+    CHECK(mf_ota_finalize(&res, &err) == ESP_OK);
+    CHECK(mf_ota_apply(&res, msg, sizeof(msg)) == ESP_OK && res.reboot);
+    CHECK(mf_ota_get_sw_ver() == g_update_seq);
+    return g_failures;
+}
+
+/* The third watchdog trip, without a restart */
+static int app_watchdog(void)
+{
+    start_device();
+    mf_logic_set_state(g_slot, MF_SLOT_INVALID);
+    mf_ota_resolve_logic_rollback();
+    CHECK(mf_ota_get_sw_ver() == g_update_seq);
+    return g_failures;
+}
+
+/* `seq` is the logic that must run after this boot (0 = none), `ver` the version that must be reported */
+static void boot(esp_reset_reason_t why, int (*app)(void), uint32_t seq, uint32_t ver)
+{
+    g_expect_seq = seq;
+    g_expect_ver = ver;
+    CHECK(idf_boot(why, app) == 0);
+}
+
+static void blank_device(void)
+{
+    uint8_t pk[32], dummy[64];
+    test_sign(dummy, pk, k_seed, NULL, 0);
+    idf_erase_all();
+    nvs_set("mf", "logic_pubkey", pk, sizeof(pk));
+    g_linked_mask = 1u << mf_cluster_canonical_bit(0x0006);
+}
+
+static void test_versions(void)
+{
+    /* A crash on trial: back to the previous logic and its version, also after further boots */
+    blank_device();
+    g_update_seq = 10;
+    boot(ESP_RST_SW, app_update, 0, 1);
+    g_update_seq = 20;
+    boot(ESP_RST_SW, app_update, 10, 10);
+    boot(ESP_RST_SW, app_idle, 20, 20);
+    boot(ESP_RST_PANIC, app_idle, 10, 10);
+    boot(ESP_RST_SW, app_idle, 10, 10);
+    /* The next update works, and a crash after its trial is no reason to go back */
+    g_update_seq = 30;
+    boot(ESP_RST_SW, app_update, 10, 10);
+    boot(ESP_RST_SW, app_healthy, 30, 30);
+    boot(ESP_RST_PANIC, app_idle, 30, 30);
+
+    /* Too many boots without passing the trial */
+    g_update_seq = 40;
+    boot(ESP_RST_SW, app_update, 30, 30);
+    for (int i = 0; i < CONFIG_MF_LOGIC_MAX_BOOT_ATTEMPTS; i++) boot(ESP_RST_SW, app_idle, 40, 40);
+    boot(ESP_RST_SW, app_idle, 30, 30);
+
+    /* The watchdog, which goes back without a restart */
+    g_update_seq = 50;
+    boot(ESP_RST_SW, app_update, 30, 30);
+    g_update_seq = 30;
+    boot(ESP_RST_SW, app_watchdog, 50, 50);
+    boot(ESP_RST_SW, app_idle, 30, 30);
+
+    /* The first logic of a device fails: there is none to go back to */
+    blank_device();
+    g_update_seq = 10;
+    boot(ESP_RST_SW, app_update, 0, 1);
+    boot(ESP_RST_SW, app_idle, 10, 10);
+    boot(ESP_RST_PANIC, app_idle, 0, 1);
+    printf("SoftwareVersion follows logic rollbacks (crash, boot attempts, watchdog) OK\n");
+}
+
 int main(void)
 {
     test_rfc8032();
     test_large_stream();
     test_envelopes();
+    test_versions();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }
