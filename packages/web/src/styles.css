@@ -804,3 +804,19 @@ dl.kv dd {
         grid-column: 1;
     }
 }
+
+.device {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel-2);
+}
+.device-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}

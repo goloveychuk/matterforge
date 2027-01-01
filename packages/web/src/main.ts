@@ -2,6 +2,7 @@ import "./styles.css";
 import type { DeviceBuildIR } from "@matterforge/sdk";
 import { DslEvaluator } from "./dsl/client.ts";
 import type { Diagnostic } from "./dsl/evaluate.ts";
+import { tokenFromHash } from "./ota/fabric.ts";
 import { deviceStatus, LAN_PUSH_HINT, lanPushAvailable, pushOta, requireFirmwareFeatures } from "./ota/lan-push.ts";
 import { detectSupport, webSerialHint } from "./serial/compat.ts";
 import { flashImages, FULL_FLASH_LAYOUT, nvsEraseImage, type FlashImage } from "./serial/flasher.ts";
@@ -31,7 +32,9 @@ import { chipLabel, FLASH, TARGETS, targetById, type TargetId } from "./targets.
 import { TEMPLATES } from "./templates/index.ts";
 import { renderReport, renderSteps, type StepState } from "./ui/build-panel.ts";
 import { SerialConsole } from "./ui/console.ts";
+import { DevicesTab } from "./ui/devices.ts";
 import { $, clear, h } from "./ui/dom.ts";
+import { MfWasm } from "./wasm/mf-wasm.ts";
 import { createEditor } from "./ui/editor.ts";
 import { renderTopology } from "./ui/topology.ts";
 import { download, errorMessage, formatBytes, toHex } from "./util/format.ts";
@@ -64,6 +67,8 @@ const state = {
     report: undefined as BuildReport | undefined,
     artifacts: undefined as BuildArtifacts | undefined,
     builtFor: undefined as string | undefined,
+    /** What the built fctry.bin was made from. */
+    fctry: undefined as { publicKey: Uint8Array; passcode: number; discriminator: number; name: string } | undefined,
     /** Target of the in-flight build / of the artifacts in `artifacts` (the flash chip check uses it). */
     buildTarget: undefined as TargetId | undefined,
     builtTarget: undefined as TargetId | undefined,
@@ -220,6 +225,7 @@ async function startBuild() {
     try {
         const key = await ensureKey();
         const bundleSeq = await nextBundleSeq(key);
+        state.fctry = { publicKey: key.publicKey, passcode: key.passcode, discriminator: key.discriminator, name: state.ir.displayName };
         const productId = state.productId ? parseInt(state.productId, 16) : undefined;
         send({
             type: "build",
@@ -362,6 +368,23 @@ async function flash(kind: "full" | "logic" | "reset") {
         }
         images.push({ name: "logic.lbc", address: FLASH.logicA, data: logic });
     }
+    let joins = false;
+    /** Only the board gets the private key: it is not in the fctry.bin of the build. */
+    const withMembership = async (mac: string): Promise<FlashImage[]> => {
+        const { fctry } = state;
+        const productId = state.report?.productId;
+        if (kind !== "full" || !fctry || productId === undefined || !images.some(image => image.name === "fctry.bin")) {
+            return images;
+        }
+        const membership = await devices.provision(mac, fctry.name);
+        const { mf } = membership ? await MfWasm.load() : {};
+        if (!membership || !mf) {
+            return images;
+        }
+        const data = mf.generateFctry(fctry.publicKey, productId, fctry.passcode, fctry.discriminator, fctry.name, membership);
+        joins = true;
+        return images.map(image => (image.name === "fctry.bin" ? { ...image, data } : image));
+    };
     try {
         if (!link.port) {
             await link.choose();
@@ -371,7 +394,7 @@ async function flash(kind: "full" | "logic" | "reset") {
         const result = await link.exclusive(port =>
             flashImages(
                 port,
-                images,
+                withMembership,
                 {
                     log: line => sconsole.note(`esptool: ${line}`),
                     progress: p => {
@@ -385,12 +408,30 @@ async function flash(kind: "full" | "logic" | "reset") {
         );
         state.flash = { busy: false, progress: 1, status: `flashed ${formatBytes(result.bytes)} to ${result.chip} in ${(result.ms / 1000).toFixed(1)} s` };
         sconsole.note(state.flash.status);
+        if (joins) {
+            sconsole.note(`pair "${state.fctry?.name}" with Home Assistant or Apple Home: it then also joins the MatterForge fabric by itself`);
+        }
     } catch (err) {
         state.flash = { busy: false, progress: 0, status: `flash failed: ${errorMessage(err)}` };
         sconsole.note(state.flash.status, "error");
     }
     renderFlashTab();
 }
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* devices on Matter                                                                                                 */
+
+const linkToken = tokenFromHash(location.hash);
+if (linkToken) {
+    store.set("serverToken", linkToken);
+    history.replaceState(null, "", location.pathname + location.search); // not into bookmarks and screenshots
+}
+const devices = new DevicesTab($("#tab-devices"), {
+    token: store.get("serverToken") ?? "",
+    payload: kind => (kind === "logic" ? artifact("logic.lbc") : (artifact("update.mfot") ?? artifact("update.mffw"))),
+    built: () => ({ name: state.builtFor, features: state.report?.requiredFeatures ?? [] }),
+    note: (text, level) => sconsole.note(text, level),
+});
 
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* rendering                                                                                                         */
@@ -402,6 +443,7 @@ function selectTab(tab: string) {
     for (const body of document.querySelectorAll<HTMLElement>(".tab-body")) {
         body.hidden = body.id !== `tab-${tab}`;
     }
+    devices.setVisible(tab === "devices");
 }
 
 function renderHeader() {
@@ -825,6 +867,9 @@ setTarget(state.target);
 renderBuildTab();
 renderFlashTab();
 renderKeysTab();
+if (linkToken) {
+    selectTab("devices");
+}
 void ed25519Supported().then(ok => {
     if (!ok) {
         sconsole.note("This browser's WebCrypto has no Ed25519: signing keys cannot be generated here (Chrome 137+, Firefox 129+, Safari 17+).", "error");

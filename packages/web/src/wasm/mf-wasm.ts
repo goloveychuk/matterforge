@@ -14,7 +14,7 @@
  *   build_logic_bundle(ir_json, bytecode: Uint8Array, bundle_seq: bigint, signing_seed: Uint8Array) -> Uint8Array
  *   emit_device_manifest(cluster_ids: Uint32Array) -> Uint8Array
  *   elf_to_esp32_bin(elf: Uint8Array, sdk_manifest_json: string) -> Uint8Array
- *   generate_fctry_nvs(public_key: Uint8Array, product_id: number, passcode?, discriminator?, product_name?: string) -> Uint8Array
+ *   generate_fctry_nvs(public_key: Uint8Array, product_id: number, passcode?, discriminator?, product_name?: string, fabric?: Uint8Array) -> Uint8Array
  *   pack_ota_envelope(firmware: Uint8Array, logic: Uint8Array | undefined, signing_seed: Uint8Array) -> Uint8Array
  *   pack_matter_ota(payload: Uint8Array, vendor_id, product_id, software_version, version_string) -> Uint8Array
  *   product_id_for_name(name: string) -> number
@@ -162,8 +162,8 @@ export class MfWasm {
      * `fctry` NVS partition image holding `mf/logic_pubkey`, `mf/product_id`, optional commissioning credentials and the
      * optional Matter ProductName `mf/product_name`.
      */
-    generateFctry(publicKey: Uint8Array, productId: number, passcode?: number, discriminator?: number, productName?: string): Uint8Array {
-        return bytes(this.#call("generateFctry", publicKey, productId, passcode, discriminator, productName));
+    generateFctry(publicKey: Uint8Array, productId: number, passcode?: number, discriminator?: number, productName?: string, fabric?: Uint8Array): Uint8Array {
+        return bytes(this.#call("generateFctry", publicKey, productId, passcode, discriminator, productName, fabric));
     }
 
     /** Signed `MFOT` (firmware + logic) or `MFFW` (firmware only) envelope. */

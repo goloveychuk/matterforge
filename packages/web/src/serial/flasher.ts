@@ -8,6 +8,8 @@
  *   dataset and the endpoint map. A device that still holds a fabric keeps BLE commissioning off, so a re-flash
  *   without it cannot be paired again.
  *
+ * The images can depend on the MAC address of the board (`flashImages` with a function).
+ *
  * Resets go through `hardResetPort` (esptool-js#279 workaround); USB-Serial/JTAG uses esptool-js's own
  * UsbJtagSerialReset sequence to enter the ROM bootloader.
  */
@@ -91,7 +93,8 @@ function terminal(log: (line: string) => void): IEspLoaderTerminal {
 
 export async function flashImages(
     port: SerialPort,
-    images: FlashImage[],
+    /** A function gets the MAC address of the board. */
+    source: FlashImage[] | ((mac: string) => Promise<FlashImage[]>),
     callbacks: FlashCallbacks,
     options: { baudrate?: number; usbSerialJtag: boolean; chip: Mcu },
 ): Promise<FlashResult> {
@@ -104,8 +107,6 @@ export async function flashImages(
         terminal: terminal(callbacks.log),
         resetConstructors: { hardReset: (t: Transport) => new FixedHardReset(t, options.usbSerialJtag) },
     });
-    const total = images.reduce((n, img) => n + img.data.length, 0);
-    const before = images.map((_, i) => images.slice(0, i).reduce((n, img) => n + img.data.length, 0));
     try {
         const chip = await loader.main();
         // esptool-js reports e.g. "ESP32-C6 (QFN40) (revision v0.1)"; the digit guard keeps ESP32-C61 from passing for C6
@@ -113,6 +114,9 @@ export async function flashImages(
         if (!new RegExp(`^${expected}(?![0-9])`, "i").test(chip)) {
             throw new Error(`connected chip is ${chip}; this build targets ${expected}`);
         }
+        const images = typeof source === "function" ? await source(await loader.chip.readMac(loader)) : source;
+        const total = images.reduce((n, img) => n + img.data.length, 0);
+        const before = images.map((_, i) => images.slice(0, i).reduce((n, img) => n + img.data.length, 0));
         await loader.writeFlash({
             fileArray: images.map(img => ({ data: img.data, address: img.address })),
             // keep: the SDK's bootloader.bin already carries the mode / frequency / 4MB header

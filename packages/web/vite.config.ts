@@ -49,6 +49,8 @@ export default defineConfig({
     },
     server: {
         fs: { allow: [here("../.."), here(".")] },
+        // `matterforge serve`. It compares Origin with Host, so Host has to stay that of this page
+        proxy: { "/api": { target: "http://127.0.0.1:4180", changeOrigin: false } },
     },
     worker: {
         format: "es",
