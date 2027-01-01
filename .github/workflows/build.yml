@@ -7,7 +7,7 @@
 #   wasm-tools ───────────────────────┼──► site (assemble + attest) ──► deploy (main) / release (v* tags)
 #   mf-wasm ──────────────────────────┤
 #   test ─────────────────────────────┘
-#   ha-server (per architecture) + wasm-tools + mf-wasm + test ──► ha (Home Assistant integration) ──► release
+#   ha-server (per architecture) + site ──► ha (Home Assistant integration, pinned to these SDKs) ──► release
 #
 # An SDK leg (and wasm-tools) whose inputs hash to an already cached output skips Docker and the build entirely.
 # Tags never use those output caches, so every released byte is built in the run that attests it.
@@ -271,23 +271,19 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # Dependencies only change with the lock file
+      - uses: actions/cache@v6
         with:
-          targets: ${{ matrix.arch }}-unknown-linux-musl
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ha-server-${{ matrix.arch }}
-          cache-on-failure: true
-      # Static, so it runs in every Home Assistant container
+          path: ${{ env.MF_CACHE_DIR }}/ha
+          key: ha-server-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'scripts/build-ha-server.sh') }}
+          restore-keys: ha-server-${{ matrix.arch }}-
       - name: Build matterforge
         env:
-          TARGET: ${{ matrix.arch }}-unknown-linux-musl
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          sudo apt-get update -q && sudo apt-get install -qy musl-tools
-          cargo build --release --locked -p mf-cli --target "$TARGET"
-          install -Dm 755 "target/$TARGET/release/matterforge" "ha-bin/matterforge-$ARCH"
+          scripts/build-ha-server.sh ha-bin "$ARCH"
+          sudo chown -R "$(id -u):$(id -g)" "$MF_CACHE_DIR" ha-bin
           docker run --rm -v "$PWD/ha-bin":/b:ro alpine:3 "/b/matterforge-$ARCH" --version
       - uses: actions/upload-artifact@v7
         with:
@@ -297,7 +293,7 @@ jobs:
           if-no-files-found: error
 
   ha:
-    needs: [ha-server, wasm-tools, mf-wasm, test]
+    needs: [ha-server, site]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -312,6 +308,11 @@ jobs:
           pattern: ha-bin-*
           merge-multiple: true
           path: ha-bin
+      # The very archives and index that the site has
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-sdks
+          path: packages/web/public/sdks
       - uses: actions/download-artifact@v8
         with:
           name: wasm-tools
@@ -331,7 +332,11 @@ jobs:
       - name: Package the Home Assistant integration
         run: |
           set -euo pipefail
-          if [ "$IS_TAG" = true ]; then export MF_VERSION="${GITHUB_REF_NAME#v}"; fi
+          # Only the files of a release stay where they are, so other builds have the SDKs in the zip
+          if [ "$IS_TAG" = true ]; then
+            export MF_VERSION="${GITHUB_REF_NAME#v}"
+            export MF_SDK_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          fi
           MF_HA_BIN=ha-bin scripts/package-ha.sh
       - uses: actions/attest@v4
         with:
@@ -480,13 +485,21 @@ jobs:
         with:
           name: ha-integration
           path: release
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-sdks
+          path: web-sdks
       - name: Attach the SDKs and the Home Assistant integration to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # matterforge.zip has these URLs and their SHA-256 (scripts/package-ha.sh)
+          for archive in web-sdks/*.tar.gz; do
+            mv "$archive" "release/$(basename "$archive" .tar.gz)-web-sdk.tar.gz"
+          done
           ls -l release
-          files=(release/*-sdk.tar.gz release/SHA256SUMS release/matterforge.zip)
+          files=(release/*.tar.gz release/SHA256SUMS release/matterforge.zip)
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           else

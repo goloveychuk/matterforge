@@ -21,7 +21,7 @@ import { emitDeviceManifest, manifestClusters } from "../toolchain/manifest.ts";
 import { MqjsCompiler, type MqjsModule } from "../toolchain/mqjs.ts";
 import { MfWasm } from "../wasm/mf-wasm.ts";
 import type { BuildArtifacts, BuildReport, BuildRequest, StepId, StepStatus, WorkerMessage, WorkerRequest } from "./protocol.ts";
-import { fetchSdkIndex, loadSdk, readCachedArchive, type LoadedSdk } from "./sdk-cache.ts";
+import { loadSdk, readCachedArchive, sdkPin, type LoadedSdk } from "./sdk-cache.ts";
 
 const scope = self as unknown as {
     onmessage: ((ev: MessageEvent<WorkerRequest>) => void) | null;
@@ -31,7 +31,7 @@ const scope = self as unknown as {
 const post = (message: WorkerMessage, transfer?: Transferable[]) => scope.postMessage(message, transfer);
 
 const BUILD_TOOLS_HINT = "run `scripts/build-wasm-tools.sh` (Docker emscripten/emsdk) to produce public/wasm/";
-const SDK_HINT = "run `npm run sdks` (packs dist/sdks/<target> from scripts/package-sdk.sh into public/sdks/)";
+const SDK_HINT = "run `npm run sdks` (packs dist/sdks/<target> from scripts/package-sdk.sh into public/sdks/) and build the page again";
 
 function wasmUrl(file: string): string {
     return new URL(`wasm/${file}`, BASE).href;
@@ -68,10 +68,9 @@ const linker = () =>
 const mfWasm = () => (mfPromise ??= MfWasm.load());
 
 async function sdkFor(target: TargetId, onProgress: (done: number, total: number) => void): Promise<LoadedSdk> {
-    const index = await fetchSdkIndex();
-    const entry = index?.sdks.find(s => s.target === target);
+    const entry = sdkPin(target);
     if (!entry) {
-        throw new Error(`no prebuilt SDK for ${target} at /sdks/${target}.tar.gz: ${SDK_HINT}`);
+        throw new Error(`this page was built without the SDK for ${target}: ${SDK_HINT}`);
     }
     return loadSdk(entry, onProgress);
 }
@@ -300,8 +299,7 @@ async function warmup(target: TargetId) {
     void linker().catch(() => undefined);
     void mfWasm();
     try {
-        const index = await fetchSdkIndex();
-        const entry = index?.sdks.find(s => s.target === target);
+        const entry = sdkPin(target);
         if (!entry) {
             post({ type: "sdk", target, state: "missing", detail: SDK_HINT });
             return;

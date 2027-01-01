@@ -21,6 +21,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, STATIC_URL, WWW
+from .sdks import Sdk, SdkView, load_sdks
 from .server import Server
 
 _LOGGER = logging.getLogger(__name__)
@@ -33,18 +34,20 @@ type MatterForgeConfigEntry = ConfigEntry[Server]
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register what cannot be removed again."""
 
-    def look() -> tuple[str, str]:
+    def look() -> tuple[str, str, dict[str, Sdk]]:
         app = next((path.name for path in WWW.glob("app-*")), None)
         if app is None:
             raise FileNotFoundError(WWW / "app-*")
         panel = hashlib.sha256((WWW / "panel.js").read_bytes()).hexdigest()
-        return app, f"{app}-{panel[:8]}"
+        return app, f"{app}-{panel[:8]}", load_sdks()
 
     try:
-        app, version = await hass.async_add_executor_job(look)
+        app, version, sdks = await hass.async_add_executor_job(look)
     except OSError as err:
-        _LOGGER.error("The web page is missing, install the release: %s", err)
+        _LOGGER.error("Files are missing, install the release: %s", err)
         return False
+    # Before the static path, which it is below
+    hass.http.register_view(SdkView(hass, sdks))
     await hass.http.async_register_static_paths(
         [
             # Its name changes with its content

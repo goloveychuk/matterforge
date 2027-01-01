@@ -151,19 +151,23 @@ click. Only administrators see it. It needs Home Assistant 2026.11 or newer, on 
   with **Import** in the Signing key tab.
 - **USB flashing needs `https://`**: browsers only give pages on `https://` and `localhost` access to USB. Everything else works
   over `http://homeassistant.local:8123`.
-- **The browser downloads the firmware SDK** of a target (about 20 MB) from the public site at the first build, and keeps it.
+- **Each version is pinned to its firmware SDKs**, by URL and SHA-256. At the first build for a target, Home Assistant downloads
+  the SDK (about 20 MB) from the GitHub release of that version, and keeps it in `/config/.cache`, which backups leave out. New
+  firmware only comes with an update of the integration.
 - Thread devices need IPv6 in the network of Home Assistant, and a container needs `--network host`.
 
 The integration ([`custom_components/matterforge`](custom_components/matterforge)) runs `matterforge serve` as a child process and
-passes the requests of administrators on to it. [`scripts/package-ha.sh`](scripts/package-ha.sh) makes the zip of a release, with
-the servers and the web IDE in it.
+passes the requests of administrators on to it. [`scripts/package-ha.sh`](scripts/package-ha.sh) makes the zip, with the servers and
+the web IDE in it. Between releases, the SDKs are in the zip too; `MF_SDKS="esp32c6-thread" scripts/package-ha.sh` takes only
+those that you need.
 
 ## The web IDE without `npm install`
 
 `node packages/web/build.ts` (Node 24) is the whole build: it strips the types and links the modules. Libraries are copies of
 their [esm.sh](https://esm.sh) builds, downloaded once and checked against the SHA-256 in
 [`vendor.lock.json`](packages/web/vendor.lock.json), so the built page loads nothing from a CDN. To change a version, edit
-`LIBRARIES` in [`build.ts`](packages/web/build.ts) and run it with `--lock`. Only type checking needs `npm ci`
+`LIBRARIES` in [`build.ts`](packages/web/build.ts) and run it with `--lock`. The firmware SDKs in `packages/web/public/sdks/` are
+pinned as well: the page has their SHA-256 from the build and refuses all others, so build it again after packaging an SDK. Only type checking needs `npm ci`
 (`npm run typecheck`).
 
 ## CI / GitHub Pages
@@ -207,7 +211,8 @@ its `dependencies.lock.<mcu>`); bump
   and flashes entirely in the browser (WebSerial). The `-debug` SDKs are selectable targets.
 - **Artifacts** (each run) / **Release assets** (`v*` tags): `<mcu>-<radio>[-debug]-sdk.tar.gz`, the linkable SDK
   including `bin/riscv32-esp-elf-ld` (linux-x86_64) for `matterforge build --sdk <dir>`, plus `SHA256SUMS`. The
-  `web-sdks` artifact holds the browser archives + `index.json`.
+  `web-sdks` artifact holds the browser archives + `index.json`; a release has them as `<sdk>-web-sdk.tar.gz`, for the Home
+  Assistant integration of that version (`matterforge.zip`, artifact `ha-integration`).
 - **Provenance:** every SDK archive, `SHA256SUMS` and every file of the Pages site (web SDKs, `ld.wasm`,
   `mquickjs.wasm`, the IDE bundle) gets a Sigstore-signed [SLSA build provenance](https://slsa.dev/spec/v1.0/provenance)
   attestation from `actions/attest`, binding its sha256 to this repo, the exact commit, the workflow file and the run.

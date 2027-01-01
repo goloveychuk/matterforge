@@ -1,57 +1,14 @@
 /**
- * Prebuilt SDK archives (`/sdks/<target>.tar.gz`, produced by `npm run sdks` from dist/sdks/<target>) cached in the
- * Origin Private File System, falling back to IndexedDB where OPFS is unavailable. Entries are keyed by the
- * archive's SHA-256 from `/sdks/index.json`, so a re-packaged SDK invalidates the cache.
+ * Prebuilt SDK archives, cached in the Origin Private File System, or in IndexedDB where that is unavailable. Which ones, is
+ * decided when the page is built: it has their SHA-256 and takes nothing else, whatever the server sends.
  */
 
-import { BASE } from "../base.ts";
+import pins from "../../public/sdks/index.json?pins";
 import type { SdkLimits, SdkVmLimits } from "../toolchain/limits.ts";
 import { gunzip, untar } from "../toolchain/tar.ts";
-import { toHex } from "../util/format.ts";
-import { sha256 } from "../util/sha256.ts";
+import { downloadArchive } from "./sdk-download.ts";
 
-export interface SdkIndexEntry {
-    target: string;
-    file: string;
-    bytes: number;
-    sha256: string;
-    unpackedBytes: number;
-    files: number;
-    archiveRoot?: string;
-    idfVersion?: string;
-    espMatterVersion?: string;
-    binBytes?: number;
-}
-
-export interface SdkIndex {
-    schema: 1;
-    sdks: SdkIndexEntry[];
-}
-
-function normalizeEntry(raw: Record<string, unknown>): SdkIndexEntry {
-    const target = String(raw.target ?? raw.sdk ?? "");
-    const file = String(raw.file ?? raw.archive ?? `${target}.tar.gz`);
-    const bytes = Number(raw.bytes ?? raw.tar_gz_bytes ?? 0);
-    const sha256 = String(raw.sha256 ?? raw.tar_gz_sha256 ?? "");
-    const unpackedBytes = Number(raw.unpackedBytes ?? raw.unpacked_bytes ?? 0);
-    const files = Number(raw.files ?? raw.file_count ?? 0);
-    const archiveRoot = typeof raw.archive_root === "string" ? raw.archive_root : undefined;
-    return {
-        target,
-        file,
-        bytes,
-        sha256,
-        unpackedBytes,
-        files,
-        archiveRoot,
-        idfVersion: typeof (raw.idfVersion ?? raw.idf_version) === "string" ? String(raw.idfVersion ?? raw.idf_version) : undefined,
-        espMatterVersion:
-            typeof (raw.espMatterVersion ?? raw.esp_matter_version) === "string"
-                ? String(raw.espMatterVersion ?? raw.esp_matter_version)
-                : undefined,
-        binBytes: typeof (raw.binBytes ?? raw.core_bin_bytes) === "number" ? Number(raw.binBytes ?? raw.core_bin_bytes) : undefined,
-    };
-}
+export const sdkPin = (target: string): SdkPin | undefined => pins.find(pin => pin.target === target);
 
 export function stripArchiveRoot(raw: Map<string, Uint8Array>, archiveRoot?: string): Map<string, Uint8Array> {
     if (raw.has("sdk-manifest.json") && raw.has("link.rsp")) {
@@ -78,33 +35,6 @@ export function stripArchiveRoot(raw: Map<string, Uint8Array>, archiveRoot?: str
 
 const DB_NAME = "matterforge-sdk-cache";
 const STORE = "archives";
-
-/** For pages that come without SDKs: 150 MB are too much for the Home Assistant integration. */
-const PUBLIC_SITE = "https://goloveychuk.github.io/matterforge/";
-let base = BASE;
-
-export async function fetchSdkIndex(): Promise<SdkIndex | undefined> {
-    let res: Response | undefined;
-    for (const site of new Set([base, PUBLIC_SITE])) {
-        res = await fetch(new URL("sdks/index.json", site), { cache: "no-cache" }).catch(() => undefined);
-        if (res?.ok) {
-            base = site;
-            break;
-        }
-    }
-    if (!res?.ok) {
-        return undefined;
-    }
-    try {
-        const parsed = (await res.json()) as { schema?: number; sdks?: Record<string, unknown>[] };
-        return {
-            schema: 1,
-            sdks: Array.isArray(parsed.sdks) ? parsed.sdks.map(normalizeEntry) : [],
-        };
-    } catch {
-        return undefined;
-    }
-}
 
 async function opfsDir(): Promise<FileSystemDirectoryHandle | undefined> {
     try {
@@ -152,11 +82,11 @@ async function idbPut(key: string, data: Uint8Array, replacePrefix: string): Pro
     });
 }
 
-const cacheName = (entry: SdkIndexEntry) => `${entry.target}-${entry.sha256.slice(0, 16)}.tar.gz`;
+const cacheName = (entry: SdkPin) => `${entry.target}-${entry.sha256.slice(0, 16)}.tar.gz`;
 
 export type CacheBackend = "opfs" | "indexeddb" | "none";
 
-export async function readCachedArchive(entry: SdkIndexEntry): Promise<{ data: Uint8Array; backend: CacheBackend } | undefined> {
+export async function readCachedArchive(entry: SdkPin): Promise<{ data: Uint8Array; backend: CacheBackend } | undefined> {
     const dir = await opfsDir();
     if (dir) {
         try {
@@ -180,7 +110,7 @@ export async function readCachedArchive(entry: SdkIndexEntry): Promise<{ data: U
     return undefined;
 }
 
-async function writeCachedArchive(entry: SdkIndexEntry, data: Uint8Array): Promise<CacheBackend> {
+async function writeCachedArchive(entry: SdkPin, data: Uint8Array): Promise<CacheBackend> {
     const dir = await opfsDir();
     if (dir) {
         try {
@@ -207,57 +137,8 @@ async function writeCachedArchive(entry: SdkIndexEntry, data: Uint8Array): Promi
     }
 }
 
-const isGzip = (b: Uint8Array) => b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b;
-
-async function download(entry: SdkIndexEntry, onProgress: (done: number, total: number) => void): Promise<{ data: Uint8Array; gzipped: boolean }> {
-    const res = await fetch(new URL(`sdks/${entry.file}`, base));
-    if (!res.ok || !res.body) {
-        throw new Error(`downloading sdks/${entry.file}: HTTP ${res.status}`);
-    }
-    const contentEncoding = (res.headers.get("content-encoding") ?? "").toLowerCase();
-    const autoDecompressed = contentEncoding.includes("gzip");
-    const expectedTotal = autoDecompressed && entry.unpackedBytes > 0 ? entry.unpackedBytes : entry.bytes;
-    const hardCap = Math.max(entry.bytes, entry.unpackedBytes || entry.bytes * 6) + 8 * 1024 * 1024;
-
-    const chunks: Uint8Array[] = [];
-    let done = 0;
-    const reader = res.body.getReader();
-    for (;;) {
-        const { value, done: end } = await reader.read();
-        if (end) {
-            break;
-        }
-        if (done + value.length > hardCap) {
-            throw new Error(`sdks/${entry.file} exceeded safety limit (${hardCap} B)`);
-        }
-        chunks.push(value);
-        done += value.length;
-        onProgress(Math.min(done, expectedTotal), expectedTotal);
-    }
-    const out = new Uint8Array(done);
-    let offset = 0;
-    for (const c of chunks) {
-        out.set(c, offset);
-        offset += c.length;
-    }
-
-    if (isGzip(out)) {
-        if (done !== entry.bytes) {
-            throw new Error(`sdks/${entry.file}: got ${done} of ${entry.bytes} bytes`);
-        }
-        const digest = toHex(await sha256(out));
-        if (digest !== entry.sha256) {
-            throw new Error(`sdks/${entry.file}: SHA-256 mismatch (${digest.slice(0, 16)} != ${entry.sha256.slice(0, 16)})`);
-        }
-        return { data: out, gzipped: true };
-    }
-
-    // Some static hosts/proxies set Content-Encoding: gzip on .tar.gz so fetch() hands us raw tar bytes.
-    return { data: out, gzipped: false };
-}
-
 export interface LoadedSdk {
-    entry: SdkIndexEntry;
+    entry: SdkPin;
     files: Map<string, Uint8Array>;
     source: "memory" | CacheBackend | "network";
     manifest: SdkManifest;
@@ -282,30 +163,23 @@ export interface SdkManifest {
 
 const memory = new Map<string, LoadedSdk>();
 
-export async function loadSdk(entry: SdkIndexEntry, onProgress: (done: number, total: number) => void): Promise<LoadedSdk> {
+export async function loadSdk(entry: SdkPin, onProgress: (done: number, total: number) => void): Promise<LoadedSdk> {
     const hit = memory.get(entry.target);
     if (hit && hit.entry.sha256 === entry.sha256) {
         return { ...hit, source: "memory" };
     }
     let source: LoadedSdk["source"];
     let archive: Uint8Array;
-    let gzipped = true;
     const cached = await readCachedArchive(entry);
     if (cached) {
         archive = cached.data;
-        gzipped = isGzip(archive);
         source = cached.backend;
     } else {
-        const fetched = await download(entry, onProgress);
-        archive = fetched.data;
-        gzipped = fetched.gzipped;
+        archive = await downloadArchive(entry, onProgress);
         source = "network";
-        if (gzipped) {
-            await writeCachedArchive(entry, archive);
-        }
+        await writeCachedArchive(entry, archive);
     }
-    const tarBytes = gzipped ? await gunzip(archive) : archive;
-    const files = stripArchiveRoot(untar(tarBytes), entry.archiveRoot);
+    const files = stripArchiveRoot(untar(await gunzip(archive)), entry.archiveRoot);
     const manifestBytes = files.get("sdk-manifest.json");
     if (!files.has("link.rsp") || !manifestBytes) {
         throw new Error(`sdks/${entry.file} is not a MatterForge SDK (no link.rsp / sdk-manifest.json)`);

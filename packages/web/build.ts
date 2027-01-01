@@ -7,6 +7,8 @@
  *   node build.ts --serve [port]  development: sources are read again on every reload, /api goes to `matterforge serve`
  *   node build.ts --lock          after changing LIBRARIES: resolves them again and writes vendor.lock.json
  *
+ * The SDK archives in public/sdks/ are pinned: the page has their SHA-256 and takes no others.
+ *
  * Modules keep their paths in the repository, below app-<hash>/, so their URLs change with their content.
  */
 
@@ -185,8 +187,8 @@ function target(specifier: string, from: string): string {
     return `vendor/${vendorFile(library)}`;
 }
 
-/** `x.ts` → `x.js`, `x.ts?raw` → `x.ts.raw.js`. */
-const outputName = (path: string) => (path.endsWith("?raw") ? path.replace("?raw", ".raw.js") : path.replace(/\.ts$/, ".js"));
+/** `x.ts` → `x.js`, `x.ts?raw` → `x.ts.raw.js`, `x.json?pins` → `x.json.pins.js`. */
+const outputName = (path: string) => path.replace(/\?(raw|pins)$/, ".$1.js").replace(/\.ts$/, ".js");
 
 function compile(path: string): { code: string; imports: string[] } {
     const imports: string[] = [];
@@ -206,6 +208,25 @@ function compile(path: string): { code: string; imports: string[] } {
 
 const rawModule = (path: string) => `export default ${JSON.stringify(readFileSync(join(REPO, path), "utf8"))};\n`;
 
+/** What the page needs to know of each SDK (src/raw.d.ts) in the index of scripts/package-web-sdk.sh. */
+function pinsModule(path: string): string {
+    const file = join(REPO, path);
+    const index = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { sdks: Record<string, unknown>[] }) : { sdks: [] };
+    const pins = index.sdks.map(sdk => ({
+        target: sdk.sdk,
+        file: sdk.archive,
+        bytes: sdk.tar_gz_bytes,
+        sha256: sdk.tar_gz_sha256,
+        archiveRoot: sdk.archive_root,
+    }));
+    for (const { file: archive, sha256: pinned } of pins) {
+        if (sha256(readFileSync(join(dirname(file), String(archive)))) !== pinned) {
+            throw new Error(`${archive} is not the one in ${path}: run scripts/package-web-sdk.sh again`);
+        }
+    }
+    return `export default ${JSON.stringify(pins)};\n`;
+}
+
 function indexHtml(app: string): string {
     return readFileSync(join(WEB, "index.html"), "utf8").replaceAll("%APP%", app);
 }
@@ -218,6 +239,9 @@ async function appFile(name: string): Promise<string | Uint8Array | undefined> {
     }
     if (name.endsWith(".raw.js")) {
         return rawModule(name.slice(0, -".raw.js".length));
+    }
+    if (name.endsWith(".pins.js")) {
+        return pinsModule(name.slice(0, -".pins.js".length));
     }
     if (MF_WASM.includes(name) || name === STYLES) {
         return existsSync(join(REPO, name)) ? readFileSync(join(REPO, name)) : undefined;
@@ -234,7 +258,7 @@ async function build(out: string): Promise<void> {
         if (files.has(name)) {
             continue;
         }
-        if (path.startsWith("vendor/") || path.endsWith("?raw")) {
+        if (path.startsWith("vendor/") || /\?(raw|pins)$/.test(path)) {
             files.set(name, (await appFile(name))!);
         } else if (MF_WASM.includes(path)) {
             continue;
