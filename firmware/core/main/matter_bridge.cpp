@@ -351,6 +351,7 @@ static void app_event_cb(const ChipDeviceEvent *event, intptr_t arg)
     if (event->Type == chip::DeviceLayer::DeviceEventType::kCommissioningComplete) {
         ESP_LOGI(TAG, "commissioning complete");
     }
+    own_fabric_event(event->Type);
 }
 
 /* ---- endpoint lifecycle (matter_task, chip stack locked) ---- */
@@ -709,6 +710,7 @@ esp_err_t matter_bridge_start(void)
     esp_err_t err = esp_matter::start(app_event_cb);
     if (err != ESP_OK) return err;
     mf_commissioning_print_codes();
+    own_fabric_start();
     return xTaskCreate(matter_task, "matter_task", 4096, nullptr, 5, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 

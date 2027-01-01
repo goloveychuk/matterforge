@@ -127,14 +127,21 @@ with fewer than 3 watchdog trips (or both logic slots are blank). If its logic f
 `esp_matter_ota_requestor_set_config()` before `esp_matter::start()`) strips the CSA `0x1BEEF11E` header, checks
 `PayloadSize` + SHA-256 `ImageDigest` and the CSA `SoftwareVersion == ota_seq`, and streams the payload into
 `mf_ota`. `MfConfigurationManager` reports `SoftwareVersion` = NVS `mf_ota/sw_ver` (last applied `ota_seq`, default
-1, restored if the bootloader rolled a firmware back). `ProductID` for the envelope check = fctry `mf/product_id`
-(u16), else `CONFIG_DEVICE_PRODUCT_ID`. Basic Information keeps reporting `CONFIG_DEVICE_VENDOR_ID` /
+1; the previous one again after a rollback of the firmware or of an `MTLG`, so controllers see it). A rejected update calls
+`CancelImageUpdate()`, or the requestor would ignore further ones until its 6 h watchdog. `ProductID` for the envelope
+check = fctry `mf/product_id` (u16), else `CONFIG_DEVICE_PRODUCT_ID`. Basic Information keeps reporting `CONFIG_DEVICE_VENDOR_ID` /
 `CONFIG_DEVICE_PRODUCT_ID`, the IDs the example DAC / Certification Declaration cover.
 
 **Basic Information names** — `MfDeviceInstanceInfoProvider` (`CONFIG_CUSTOM_DEVICE_INSTANCE_INFO_PROVIDER`) reports
 VendorName `"MatterForge"` and ProductName = fctry `mf/product_name` (the `defineDevice` name, at most 32 bytes; default
 `"MatterForge Device"`). NodeLabel stays empty for controllers to set, so Home Assistant names the device after the
 ProductName.
+
+**Joining MatterForge's fabric** (`main/own_fabric.h`, `own_fabric.cpp`) — fctry blob `mf/fabric` has a key pair and
+certificates for the fabric of `matterforge serve` (format: `crates/mf-matter/src/provision.rs`). The device adds that fabric
+itself as soon as another one is on it, at `CommissioningComplete` or at boot: no pairing window, no commissioner. NVS
+`mf_fabric/joined` has the node id it was added with. If the fabric is gone although that is set, somebody has removed it, and
+the blob is erased from fctry. A fabric that was there under another node id is replaced.
 
 **HTTP** (Wi-Fi SKU only, port 80, CORS `*` + `OPTIONS /api/*` preflight) — `GET /api/status` → JSON (chip, radio,
 firmware, `sw_ver`, `max_ota_seq`, `product_id`, running partition + state, stdlib_fingerprint, slots incl.
@@ -144,7 +151,8 @@ firmware, `sw_ver`, `max_ota_seq`, `product_id`, running partition + state, stdl
 bad-signature cooldown. Thread SKUs build without it and update through Matter BDX only.
 
 **Host test** — `test/host/run.sh` (any C11 compiler with sanitizers): RFC 8032 vectors through the one-shot and streaming
-verifier, synthetic signed MFFW/MFOT envelopes in random chunk sizes, header policy and cluster checks. Also the turn-on
+verifier, synthetic signed MFFW/MFOT envelopes in random chunk sizes, header policy and cluster checks, and the reported version
+through logic updates and rollbacks (`mf_ota.c` + `logic_slots.c` on simulated flash, `stub/idf.c`). Also the turn-on
 sequence of linked lights, and the AC dimmer timing: `dimmer_sim.h` models the mains, a faulty zero-cross detector, the
 MCPWM timer and late interrupts, and measures each gate pulse against the true zero crossings.
 
