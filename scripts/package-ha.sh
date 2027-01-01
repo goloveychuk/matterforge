@@ -18,23 +18,30 @@ mkdir -p "$stage/bin"
 arches=("$@")
 [ ${#arches[@]} -gt 0 ] || arches=(aarch64 x86_64)
 for arch in "${arches[@]}"; do
-    if [ -n "${MF_HA_BIN:-}" ]; then
-        cp "$MF_HA_BIN/matterforge-$arch" "$stage/bin/"
-        continue
-    fi
     case "$arch" in
-        aarch64) platform=linux/arm64 ;;
-        x86_64) platform=linux/amd64 ;;
+        aarch64 | x86_64) ;;
         *) echo "unknown architecture $arch" >&2; exit 1 ;;
     esac
-    docker run --rm --platform "$platform" \
-        -v "$PWD":/src:ro -v "$PWD/$stage/bin":/out \
-        -v "matterforge-ha-target-$arch":/target -v matterforge-ha-cargo:/usr/local/cargo/registry \
-        -w /src "$RUST_IMAGE" sh -ec '
-            apk add --no-cache musl-dev gcc g++ make clang-dev linux-headers perl >/dev/null
-            cargo build --release --locked -p mf-cli --target-dir /target
-            install -m 755 /target/release/matterforge "/out/matterforge-'"$arch"'"'
+    if [ -n "${MF_HA_BIN:-}" ]; then
+        cp "$MF_HA_BIN/matterforge-$arch" "$stage/bin/"
+    fi
 done
+if [ -z "${MF_HA_BIN:-}" ]; then
+    # Zig compiles and links for the other architecture: under emulation, the linker crashes
+    docker run --rm \
+        -v "$PWD":/src:ro -v "$PWD/$stage/bin":/out \
+        -v matterforge-ha-target:/target -v matterforge-ha-cargo:/usr/local/cargo/registry \
+        -w /src "$RUST_IMAGE" sh -ec '
+            apk add --no-cache musl-dev gcc g++ make clang-dev linux-headers perl zig >/dev/null
+            export PATH=/target/tools/bin:$PATH
+            command -v cargo-zigbuild >/dev/null || cargo install -q --locked --root /target/tools cargo-zigbuild
+            for arch in "$@"; do
+                target=$arch-unknown-linux-musl
+                rustup -q target add "$target"
+                cargo zigbuild --release --locked -p mf-cli --target "$target" --target-dir /target
+                install -m 755 "/target/$target/release/matterforge" "/out/matterforge-$arch"
+            done' sh "${arches[@]}"
+fi
 
 cp -R custom_components/matterforge/. "$stage/"
 if [ -n "${MF_VERSION:-}" ]; then
