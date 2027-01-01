@@ -64,12 +64,13 @@ esp_err_t esp_partition_mmap(const esp_partition_t *p, size_t off, size_t len, i
                              esp_partition_mmap_handle_t *h);
 static inline void esp_partition_munmap(esp_partition_mmap_handle_t h) { (void)h; }
 
-/* Firmware images: always ota_0 here */
+/* Firmware images */
 typedef int esp_ota_handle_t;
 typedef enum {
     ESP_OTA_IMG_NEW,
     ESP_OTA_IMG_PENDING_VERIFY,
     ESP_OTA_IMG_VALID,
+    ESP_OTA_IMG_ABORTED,
     ESP_OTA_IMG_UNDEFINED
 } esp_ota_img_states_t;
 #define OTA_WITH_SEQUENTIAL_WRITES 0
@@ -81,6 +82,7 @@ esp_err_t esp_ota_write(esp_ota_handle_t h, const void *data, size_t len);
 esp_err_t esp_ota_end(esp_ota_handle_t h);
 esp_err_t esp_ota_abort(esp_ota_handle_t h);
 esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p);
+esp_err_t esp_ota_mark_app_valid_cancel_rollback(void);
 
 /* System */
 typedef enum { ESP_RST_SW, ESP_RST_PANIC, ESP_RST_INT_WDT, ESP_RST_TASK_WDT, ESP_RST_WDT } esp_reset_reason_t;
@@ -101,6 +103,9 @@ static inline SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; 
 #define xSemaphoreTake(m, wait) ((void)(m))
 #define xSemaphoreGive(m)       ((void)(m))
 
-/* The test's side: a boot is a child process, so everything but flash and NVS starts anew. Returns its exit status. */
+/* The test's side: a boot is a child process, so everything but flash and NVS starts anew. Returns its exit status. Like
+ * the bootloader, it goes back to the other image if a new one was not confirmed in its first boot. */
+#define IDF_OTA_SIZE 0x40000
 void idf_erase_all(void);
+uint8_t *idf_ota(int i); /* the flash of ota_0 / ota_1 */
 int idf_boot(esp_reset_reason_t why, int (*app)(void));

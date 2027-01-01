@@ -1,11 +1,12 @@
-//! Unified OTA helpers: `push` planning from `GET /api/status`, and `ota-info`.
+//! What `push` reads from `GET /api/status`, and `ota-info`.
 
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use mf_bundle::{
     check_compat, decode_bundle, decode_envelope, detect_payload, is_matter_ota, parse_matter_ota,
-    verify_bundle, verify_envelope, PayloadKind, VerifyingKey, MF_STDLIB_FINGERPRINT,
+    verify_bundle, verify_envelope, FirmwareStore, PayloadKind, VerifyingKey,
+    MF_STDLIB_FINGERPRINT,
 };
 use serde_json::Value;
 
@@ -34,12 +35,6 @@ pub fn fetch_status(agent: &ureq::Agent, url: &str) -> Option<Value> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PushPlan {
-    pub kind: PayloadKind,
-    pub reason: String,
-}
-
 fn json_u32(v: &Value) -> Option<u32> {
     if let Some(n) = v.as_u64() {
         return u32::try_from(n).ok();
@@ -49,23 +44,6 @@ fn json_u32(v: &Value) -> Option<u32> {
         Some(hex) => u32::from_str_radix(hex, 16).ok(),
         None => s.parse().ok(),
     }
-}
-
-/// Starter clusters linked into the running firmware: `linked_cluster_mask` (Core firmware),
-/// `fw_cluster_mask`, or the ids in `linked_clusters: [{ "id": … }]`.
-fn status_mask(status: &Value) -> Option<u32> {
-    for key in ["linked_cluster_mask", "fw_cluster_mask"] {
-        if let Some(mask) = status.get(key).and_then(json_u32) {
-            return Some(mask);
-        }
-    }
-    let ids = status
-        .get("linked_clusters")?
-        .as_array()?
-        .iter()
-        .map(|c| c.get("id").and_then(Value::as_u64).map(|id| id as u32))
-        .collect::<Option<Vec<u32>>>()?;
-    mf_linker::cluster_mask(ids).ok()
 }
 
 /// Highest sequence the device has accepted (`max_ota_seq`, active and per-slot `bundle_seq`).
@@ -116,73 +94,17 @@ fn slugs(mask: u32) -> String {
         .join(", ")
 }
 
-/// Send `MTLG` when the running firmware links every needed cluster with a matching stdlib and has every needed feature
-/// (`features` of the status; older firmware has none), else escalate to `MFOT` (relinked firmware + logic).
-///
-/// Firmware without a feature accepts the bundle all the same and leaves its lights dead, so a bundle that needs one is
-/// not sent to a device whose firmware is unknown.
-pub fn plan_push(
-    status: Option<&Value>,
-    needed_mask: u32,
-    needed_features: &[&str],
-    force_firmware: bool,
-) -> Result<PushPlan> {
-    let plan = |kind, reason: String| Ok(PushPlan { kind, reason });
-    if force_firmware {
-        return plan(PayloadKind::Combo, "--force-firmware".into());
-    }
-    let Some(status) = status else {
-        if !needed_features.is_empty() {
-            bail!(
-                "the logic needs firmware with {}, but the device did not say what its firmware has, and on older \
-                 firmware its lights would stop responding. Check the address and try again, or send firmware + logic \
-                 with --force-firmware",
-                needed_features.join(" and ")
-            );
-        }
-        return plan(
-            PayloadKind::Logic,
-            "device status unavailable, sending logic only".into(),
-        );
-    };
-    let features = status.get("features").and_then(Value::as_array);
-    let missing: Vec<&str> = needed_features
-        .iter()
-        .copied()
-        .filter(|f| !features.is_some_and(|have| have.iter().any(|h| h == f)))
-        .collect();
-    if !missing.is_empty() {
-        return plan(
-            PayloadKind::Combo,
-            format!("device firmware lacks feature(s) {}", missing.join(", ")),
-        );
-    }
-    let ours = hex::encode(MF_STDLIB_FINGERPRINT);
-    if let Some(fp) = status.get("stdlib_fingerprint").and_then(Value::as_str) {
-        if !fp.trim().eq_ignore_ascii_case(&ours) {
-            return plan(
-                PayloadKind::Combo,
-                format!("device firmware stdlib {fp} differs from this toolchain ({ours})"),
-            );
-        }
-    }
-    match status_mask(status) {
-        Some(have) if needed_mask & !have != 0 => plan(
-            PayloadKind::Combo,
-            format!(
-                "device firmware lacks cluster(s) {} (has {have:#05x}, needs {needed_mask:#05x})",
-                slugs(needed_mask & !have)
-            ),
-        ),
-        Some(have) => plan(
-            PayloadKind::Logic,
-            format!("device firmware links every needed cluster (has {have:#05x}, needs {needed_mask:#05x})"),
-        ),
-        None => plan(
-            PayloadKind::Logic,
-            "device does not report fw_cluster_mask, assuming its clusters match".into(),
-        ),
-    }
+/// What to send: `update` as a delta if the firmware of the device is in `store` and that is smaller, else all of it.
+pub fn smallest(status: Option<&Value>, store: &FirmwareStore, update: &[u8]) -> Option<Vec<u8>> {
+    let id = status?.get("firmware_id")?.as_str()?;
+    let delta = mf_bundle::make_delta(&store.get(id)?, update).ok()?;
+    (delta.len() < update.len()).then_some(delta)
+}
+
+/// A device that has just been updated takes the next one only after its trial of 30 s.
+pub fn on_trial(status: Option<&Value>) -> bool {
+    let state = status.and_then(|s| s.get("firmware_state"));
+    state.and_then(Value::as_str) == Some("PendingVerify")
 }
 
 /// Collected verification failures; `ota-info` exits non-zero if any.
@@ -380,8 +302,12 @@ pub fn ota_info(path: &Path, pubkey: Option<&str>, key: Option<&Path>) -> Result
                 }
             }
         }
+        Some(PayloadKind::Delta) => {
+            let len = payload.len();
+            println!("{indent}format        MFD1 ({len} bytes, the difference to other firmware: no signature of its own)");
+        }
         None => bail!(
-            "{}: not a Matter .ota, MFFW, MFOT or MTLG file (magic {:02x?})",
+            "{}: not a Matter .ota, MFFW, MFOT, MFD1 or MTLG file (magic {:02x?})",
             path.display(),
             &payload[..payload.len().min(4)]
         ),
@@ -396,88 +322,22 @@ pub fn ota_info(path: &Path, pubkey: Option<&str>, key: Option<&Path>) -> Result
 mod tests {
     use super::*;
 
-    fn status(mask: Value) -> Value {
-        serde_json::json!({
-            "stdlib_fingerprint": hex::encode(MF_STDLIB_FINGERPRINT),
-            "fw_cluster_mask": mask,
-        })
-    }
-
     #[test]
     fn reads_core_firmware_status_fields() {
         let st = serde_json::json!({
-            "linked_cluster_mask": 24,
             "max_ota_seq": 50,
             "bundle_seq": 40,
             "slots": [{ "bundle_seq": 60 }, { "bundle_seq": 7 }],
             "product_id": 0x8001,
             "dev_key": true,
+            "firmware_state": "PendingVerify",
         });
-        assert_eq!(status_mask(&st), Some(24));
         assert_eq!(status_max_seq(&st), 60);
+        assert!(on_trial(Some(&st)) && !on_trial(None));
         assert_eq!(envelope_product_id(Some(&st), 0x8001).unwrap(), 0x8001);
         assert_eq!(envelope_product_id(Some(&st), 0x9000).unwrap(), 0);
         let prod = serde_json::json!({ "product_id": 0x8001, "dev_key": false });
         assert!(envelope_product_id(Some(&prod), 0x9000).is_err());
-        let listed = serde_json::json!({ "linked_clusters": [{ "id": 6, "name": "on_off" }, { "id": 0x0402 }] });
-        assert_eq!(status_mask(&listed), Some(0b1001));
-    }
-
-    #[test]
-    fn push_escalates_only_when_needed() {
-        let on_off_level = 0b11000;
-        let p = plan_push(Some(&status(on_off_level.into())), 0b01000, &[], false).unwrap();
-        assert_eq!(p.kind, PayloadKind::Logic);
-        let p = plan_push(Some(&status("0x018".into())), 0b11000, &[], false).unwrap();
-        assert_eq!(p.kind, PayloadKind::Logic);
-        let p = plan_push(Some(&status(0b01000.into())), 0b11000, &[], false).unwrap();
-        assert_eq!(p.kind, PayloadKind::Combo);
-        assert!(p.reason.contains("level_control"), "{}", p.reason);
-        let p = plan_push(Some(&status(0xFFF.into())), 0b1, &[], true).unwrap();
-        assert_eq!(p.kind, PayloadKind::Combo);
-        let p = plan_push(None, 0b1, &[], false).unwrap();
-        assert_eq!(p.kind, PayloadKind::Logic);
-        let p = plan_push(Some(&serde_json::json!({})), 0b1, &[], false).unwrap();
-        assert_eq!(p.kind, PayloadKind::Logic);
-        let p = plan_push(
-            Some(
-                &serde_json::json!({ "stdlib_fingerprint": "0000000000000000", "fw_cluster_mask": 0xFFF }),
-            ),
-            0b1,
-            &[],
-            false,
-        )
-        .unwrap();
-        assert_eq!(p.kind, PayloadKind::Combo);
-    }
-    #[test]
-    fn push_escalates_when_the_firmware_lacks_a_feature() {
-        let with = |features: Value| {
-            let mut st = status(0xFFF.into());
-            st["features"] = features;
-            st
-        };
-        let needed = ["light_link", "ac_dimmer"];
-        let plan = |status: &Value| plan_push(Some(status), 0b1, &needed, false).unwrap();
-
-        // Firmware from before the features does not report them at all
-        let p = plan(&status(0xFFF.into()));
-        assert_eq!(p.kind, PayloadKind::Combo);
-        assert!(p.reason.contains("light_link, ac_dimmer"), "{}", p.reason);
-        let p = plan(&with(serde_json::json!(["light_link"])));
-        assert_eq!(p.kind, PayloadKind::Combo);
-        assert!(p.reason.ends_with("feature(s) ac_dimmer"), "{}", p.reason);
-        let p = plan(&with(serde_json::json!(["light_link", "ac_dimmer"])));
-        assert_eq!(p.kind, PayloadKind::Logic);
-
-        let err = plan_push(None, 0b1, &needed, false)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("light_link and ac_dimmer") && err.contains("--force-firmware"),
-            "{err}"
-        );
-        let p = plan_push(None, 0b1, &needed, true).unwrap();
-        assert_eq!(p.kind, PayloadKind::Combo);
+        assert_eq!(envelope_product_id(None, 0x9000).unwrap(), 0x9000);
     }
 }

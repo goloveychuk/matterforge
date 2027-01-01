@@ -34,7 +34,7 @@ endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `../be
 | `hal_bridge` | 8 HAL primitives (gpio, i2c, pwm, adc, uart, rmt, ac dimmer, kv); IRAM GPIO ISR → 16-byte events in a static DRAM queue; light outputs linked to an endpoint |
 | `mquickjs_rt` | mquickjs built from `../bench/components/mquickjs/upstream` + `shared/mquickjs/generated/mf_stdlib_32.h`; 19 `__mf.*` host functions; static `CONFIG_MF_VM_ARENA_SIZE` arena (32 KB C6, 24 KB H2) + bytecode copy of at most `CONFIG_MF_VM_BC_MAX_SIZE` (40 KB; static buffer on C6, heap block on H2); 50 ms interrupt watchdog |
 | `logic_loader` | `logic.lbc` validation + Ed25519 (self-contained one-shot/streaming verifier), A/B slot state with firmware binding, unified `mf_ota` engine, HTTP endpoint (Wi-Fi) |
-| `main` | `hw_irq_dispatch_task`, `matter_task` (aggregator EP1, bridged endpoints, Shadow Attribute Cache), `vm_task` (EventBus routing, timers, hot reload), `ota_storage_task`, `light_link.cpp` (OnOff + CurrentLevel → linked light outputs), `mf_matter_ota.cpp` (Matter OTA requestor glue) |
+| `main` | `hw_irq_dispatch_task`, `matter_task` (aggregator EP1, bridged endpoints, Shadow Attribute Cache), `vm_task` (EventBus routing, timers), `ota_storage_task`, `light_link.cpp` (OnOff + CurrentLevel → linked light outputs), `mf_matter_ota.cpp` (Matter OTA requestor glue) |
 
 ## Runtime contracts (beyond DESIGN.md)
 
@@ -62,10 +62,10 @@ see `components/hal_bridge/include/mf_hal.h` (`mf_cfg_gpio_in_t`, `mf_cfg_gpio_o
 `mf_cfg_pwm_t`, `mf_cfg_adc_t`, `mf_cfg_uart_t`, `mf_cfg_rmt_tx_t`, `mf_cfg_rmt_led_t`, `mf_cfg_ac_dimmer_t`).
 
 **Linked light outputs** — a `pwm` or `ac_dimmer` bus with a non-zero `link_ep` follows the OnOff and CurrentLevel of
-that endpoint. The firmware sets it on the CHIP task, without the JS VM, so a lamp reacts while the VM is busy, reloading
+that endpoint. The firmware sets it on the CHIP task, without the JS VM, so a lamp reacts while the VM is busy
 or stopped. Only turning on waits, for 30 ms: Matter passes through the old level and MinLevel before the final one.
-`__mf.pwmSet` still works on such a bus until the next attribute change. A logic hot reload keeps a linked
-output running when its kind and config bytes are unchanged, so the lamp does not blink; all other outputs are closed and
+`__mf.pwmSet` still works on such a bus until the next attribute change. When another bundle takes over after a failure, a linked
+output keeps running when its kind and config bytes are unchanged, so the lamp does not blink; all other outputs are closed and
 opened again. When no bundle runs, the outputs are off.
 
 After a power cut a linked light returns to its previous state (StartUpOnOff and StartUpCurrentLevel default to null; a
@@ -87,7 +87,7 @@ and troubleshooting are in `packages/sdk/README.md`.
 
 **Endpoints** — each config endpoint becomes a bridged node under the aggregator (EP1). Its EndpointId is stable
 per slug (NVS `mf_ep`/`s<fnv1a32(slug)>`, monotonic `mf_ep`/`next_ep`). A bundle with a different
-`topology_hash` is activated by a reboot; same-topology bundles hot-reload live.
+`topology_hash` changes the endpoints at the next boot.
 
 **Verify key** — 32-byte Ed25519 public key in the `fctry` NVS partition, namespace `mf`, blob `logic_pubkey`.
 Unprovisioned devices fall back (with a loud warning) to the public development key
@@ -110,14 +110,22 @@ Accepted payloads, all Ed25519-signed with the logic verify key (a raw `0xE9` fi
 
 | magic | layout | effect |
 |---|---|---|
-| `MTLG` | 144 B logic header + sections | inactive logic slot; HTTP + same `topology_hash` → live reload < 1 s, else reboot |
 | `MFFW` | 128 B `mf_ota_header_t` + firmware.bin | next `ota_N`; active logic must fit `fw_cluster_mask` + `fw_stdlib_fp` |
 | `MFOT` | 128 B header + firmware.bin + MTLG | next `ota_N` + inactive logic slot bound to it (active logic untouched) |
+| `MFD1` | 44 B header + patch | one of the above, rebuilt from the running firmware |
 
 `magic`, `header_len`, `abi_version`, `chip_id` (`CONFIG_IDF_FIRMWARE_CHIP_ID`), `product_id`, `ota_seq > max_seq`
 and partition bounds are checked before any flash is erased; the signature over `[72 .. 128 + fw_len + logic_len)`
 is verified while streaming (`mf_ed25519_verify_init/update/final`). A bad signature arms a 5 s cooldown. Apply
 order for MFOT: commit logic (bound), then `esp_ota_set_boot_partition()`, then `sw_ver`, then reboot.
+
+**Deltas** (`mf_delta.c`, format and encoder: `crates/mf-bundle/src/delta.rs`) — the header names the running firmware by the
+SHA-256 at its end (`firmware_id` in `GET /api/status`); for any other, the update is refused before anything is written. The
+decoder reads the old image from mapped flash, needs about 21 KB of heap during the update, and its output goes through the
+same state machine as a whole `MFOT`. The patch is not signed: the decoder checks every length, and the signature covers
+what it makes. Unchanged firmware costs some 10 bytes, so one Matter block can rebuild 1.6 MB: `mf_ota_write()` returns after
+8 KB, and `MfOtaImageProcessor` comes back with a timer, so that the CHIP task can answer meanwhile. Logic alone (`MTLG`) is
+not accepted.
 
 **Firmware health gate** — a new image (`ESP_OTA_IMG_PENDING_VERIFY`) is confirmed at 30 s only when the VM runs
 with fewer than 3 watchdog trips (or both logic slots are blank). If its logic fails to start or trips the watchdog
@@ -127,7 +135,7 @@ with fewer than 3 watchdog trips (or both logic slots are blank). If its logic f
 `esp_matter_ota_requestor_set_config()` before `esp_matter::start()`) strips the CSA `0x1BEEF11E` header, checks
 `PayloadSize` + SHA-256 `ImageDigest` and the CSA `SoftwareVersion == ota_seq`, and streams the payload into
 `mf_ota`. `MfConfigurationManager` reports `SoftwareVersion` = NVS `mf_ota/sw_ver` (last applied `ota_seq`, default
-1; the previous one again after a rollback of the firmware or of an `MTLG`, so controllers see it). A rejected update calls
+1; the previous one again after a rollback, so controllers see it). A rejected update calls
 `CancelImageUpdate()`, or the requestor would ignore further ones until its 6 h watchdog. `ProductID` for the envelope
 check = fctry `mf/product_id` (u16), else `CONFIG_DEVICE_PRODUCT_ID`. Basic Information keeps reporting `CONFIG_DEVICE_VENDOR_ID` /
 `CONFIG_DEVICE_PRODUCT_ID`, the IDs the example DAC / Certification Declaration cover.
@@ -145,14 +153,15 @@ the blob is erased from fctry. A fabric that was there under another node id is 
 
 **HTTP** (Wi-Fi SKU only, port 80, CORS `*` + `OPTIONS /api/*` preflight) — `GET /api/status` → JSON (chip, radio,
 firmware, `sw_ver`, `max_ota_seq`, `product_id`, running partition + state, stdlib_fingerprint, slots incl.
-`bound_ota`, `features` (as in `sdk-manifest.json`), `linked_cluster_mask` + `linked_clusters`, heap, vm status, …). `POST /api/ota` (alias
-`POST /api/logic`) with a raw MTLG/MFFW/MFOT body → `200 {"ok":true,"kind":…,"ota_seq":…,"sw_ver":…,"slot":…,
-"live_reload":…,"reboot":…}`, `400` on rejection, `409` while another update/reboot is pending, `429` during the
+`bound_ota`, `features` (as in `sdk-manifest.json`), `linked_cluster_mask` + `linked_clusters`, heap, vm status, …). `POST /api/ota`
+with an MFFW/MFOT/MFD1 body → `200 {"ok":true,"kind":…,"ota_seq":…,"sw_ver":…,"bytes":…,"slot":…,"delta":…,"reboot":true}`,
+`400` on rejection, `409` while another update/reboot is pending, `429` during the
 bad-signature cooldown. Thread SKUs build without it and update through Matter BDX only.
 
 **Host test** — `test/host/run.sh` (any C11 compiler with sanitizers): RFC 8032 vectors through the one-shot and streaming
-verifier, synthetic signed MFFW/MFOT envelopes in random chunk sizes, header policy and cluster checks, and the reported version
-through logic updates and rollbacks (`mf_ota.c` + `logic_slots.c` on simulated flash, `stub/idf.c`). Also the turn-on
+verifier, synthetic signed MFFW/MFOT envelopes in random chunk sizes, header policy and cluster checks, and
+whole updates, deltas and rollbacks (`mf_ota.c` + `logic_slots.c` on simulated flash, `stub/idf.c`), and the delta decoder on
+damaged input. Also the turn-on
 sequence of linked lights, and the AC dimmer timing: `dimmer_sim.h` models the mains, a faulty zero-cross detector, the
 MCPWM timer and late interrupts, and measures each gate pulse against the true zero crossings.
 

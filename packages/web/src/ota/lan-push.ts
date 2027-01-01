@@ -7,7 +7,6 @@
  */
 
 import type { BrowserSupport } from "../serial/compat.ts";
-import type { SdkFeature } from "../toolchain/limits.ts";
 
 type LocalRequestInit = RequestInit & { targetAddressSpace?: "local" | "private" | "public" };
 
@@ -50,31 +49,58 @@ export async function deviceStatus(host: string, support: BrowserSupport): Promi
     return parse(res);
 }
 
-/**
- * Throws unless the running firmware reports every feature the logic needs (`features` of `GET /api/status`; older
- * firmware has none). Without them it accepts the logic all the same and leaves its lights dead.
- */
-export async function requireFirmwareFeatures(host: string, needed: readonly SdkFeature[], support: BrowserSupport): Promise<void> {
-    if (!needed.length) {
-        return;
-    }
-    let status: unknown;
-    try {
-        status = await deviceStatus(host, support);
-    } catch (err) {
-        throw new Error(
-            `cannot tell whether the device's firmware has ${needed.join(" and ")}, which this logic needs ` +
-                `(${err instanceof Error ? err.message : String(err)}): try again, or use "Push firmware + logic"`,
-        );
-    }
-    const features = (status as { features?: unknown } | null)?.features;
-    const missing = needed.filter(feature => !(Array.isArray(features) && features.includes(feature)));
-    if (missing.length) {
-        throw new Error(`the device's firmware lacks ${missing.join(" and ")}, which this logic needs: use "Push firmware + logic"`);
-    }
+/** How to reach the firmware images from here and make deltas; `undefined`: then the whole update goes out. */
+export interface DeltaSource {
+    recall(id: string): Promise<Uint8Array | undefined>;
+    make(base: Uint8Array, update: Uint8Array): Uint8Array | Promise<Uint8Array>;
 }
 
-/** `POST /api/ota` with a signed MTLG (logic.lbc), MFFW or MFOT payload. */
+const TRIAL_MS = 60_000;
+
+/**
+ * Sends a signed MFOT / MFFW: as the difference to the firmware of the device if we have that, else, or if the device does
+ * not take it, completely. Waits for the trial of the last update first, during which a device refuses the next one.
+ */
+export async function updateDevice(
+    host: string,
+    update: Uint8Array,
+    source: DeltaSource | undefined,
+    support: BrowserSupport,
+    note: (text: string) => void,
+    pauseMs = 2000,
+): Promise<unknown> {
+    const read = async () => (await deviceStatus(host, support)) as { firmware_id?: unknown; firmware_state?: unknown } | null;
+    let status = await read();
+    const since = Date.now();
+    if (status?.firmware_state === "PendingVerify") {
+        note("waiting for the device to finish the trial of its last update…");
+    }
+    while (status?.firmware_state === "PendingVerify" && Date.now() - since < TRIAL_MS) {
+        await new Promise(resolve => setTimeout(resolve, pauseMs));
+        status = await read();
+    }
+    const id = status?.firmware_id;
+    const base = source && typeof id === "string" && id ? await source.recall(id).catch(() => undefined) : undefined;
+    const delta = base && (await source?.make(base, update));
+    if (delta && delta.length < update.length) {
+        note(`sending ${delta.length} bytes instead of ${update.length}…`);
+        try {
+            return await pushOta(host, delta, support);
+        } catch (err) {
+            if (!(err instanceof RefusedError)) {
+                throw err;
+            }
+            note(`the device refused the delta (${err.message})`);
+        }
+    }
+    note(`sending all ${update.length} bytes…`);
+    return pushOta(host, update, support);
+}
+
+/** The device looked at the payload and does not want it. */
+class RefusedError extends Error {}
+
+/** `POST /api/ota` with a signed MFFW or MFOT, or one as a delta (MFD1). */
 export async function pushOta(host: string, payload: Uint8Array, support: BrowserSupport): Promise<unknown> {
     const res = await fetch(
         deviceUrl(host, "/api/ota"),
@@ -88,7 +114,8 @@ export async function pushOta(host: string, payload: Uint8Array, support: Browse
     const body = await parse(res);
     if (!res.ok) {
         const message = typeof body === "object" && body && "error" in body ? String((body as { error: unknown }).error) : String(body);
-        throw new Error(`POST /api/ota: HTTP ${res.status} ${message}`);
+        const text = `POST /api/ota: HTTP ${res.status} ${message}`;
+        throw res.status === 400 ? new RefusedError(text) : new Error(text);
     }
     return body;
 }

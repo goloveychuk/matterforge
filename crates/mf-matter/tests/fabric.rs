@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use device::{Device, Fate, PRODUCT_ID};
 use mf_bundle::{OtaEnvelope, OtaKind};
-use mf_matter::{Fabric, NodeId, PushState};
+use mf_matter::{Fabric, NodeId, PushId, PushState};
+use sha2::{Digest as _, Sha256};
 
 /// The device goes back after 0.3 s, if it does.
 const TRIAL: Duration = Duration::from_secs(2);
@@ -22,10 +23,36 @@ fn open(dir: &Path) -> Fabric {
     Fabric::open_with(dir, TRIAL).unwrap()
 }
 
-/// A signed firmware image: what is in it does not matter to anyone here.
+/// An app image that takes deltas, with `version` in every 1000th byte.
+fn firmware(version: u32, len: usize) -> Vec<u8> {
+    image(1, version, len)
+}
+
+fn image(seed: u32, version: u32, len: usize) -> Vec<u8> {
+    let mut state = seed;
+    let mut image: Vec<u8> = (0..len)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect();
+    image[24..34].copy_from_slice(b"mf-delta-1");
+    image
+        .iter_mut()
+        .skip(99)
+        .step_by(1000)
+        .for_each(|b| *b = version as u8);
+    (image[0], image[23]) = (0xE9, 1);
+    let digest = Sha256::digest(&image);
+    image.extend(digest);
+    image
+}
+
 fn update(version: u32, len: usize) -> Vec<u8> {
-    let mut firmware: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
-    firmware[0] = 0xE9;
+    signed(version, firmware(version, len))
+}
+
+fn signed(version: u32, firmware: Vec<u8>) -> Vec<u8> {
     OtaEnvelope {
         kind: OtaKind::Firmware,
         ota_seq: version,
@@ -42,7 +69,10 @@ fn update(version: u32, len: usize) -> Vec<u8> {
 
 /// Every state the push went through, each once.
 fn push(fabric: &Fabric, node: NodeId, payload: Vec<u8>) -> Vec<PushState> {
-    let id = fabric.push(node, payload).unwrap();
+    finish(fabric, fabric.push(node, payload).unwrap())
+}
+
+fn finish(fabric: &Fabric, id: PushId) -> Vec<PushState> {
     let start = Instant::now();
     let mut states = Vec::new();
     loop {
@@ -85,15 +115,33 @@ fn a_device_joins_and_takes_updates() {
     assert!(device.downloaded() == payload);
     assert_eq!(fabric.status(node.id).unwrap().version, 2);
 
+    // The next one is only the difference
+    let id = fabric.push(node.id, update(3, 300_000)).unwrap();
+    let (sent, whole) = fabric.push_size(id).unwrap();
+    assert!(sent < 5_000 && whole > 300_000, "{sent} of {whole}");
+    assert_eq!(finish(&fabric, id).last(), Some(&PushState::Done));
+    assert!(device.downloaded().starts_with(b"MFD1"));
+
+    // Flashed with something else meanwhile: it refuses that, and gets everything
+    device.set_firmware(&firmware(99, 300_000));
+    let payload = update(4, 300_000);
+    let id = fabric.push(node.id, payload.clone()).unwrap();
+    assert!(fabric.push_size(id).unwrap().0 < 5_000);
+    let states = finish(&fabric, id);
+    assert_eq!(states.last(), Some(&PushState::Done), "{states:?}");
+    let (sent, whole) = fabric.push_size(id).unwrap();
+    assert_eq!(sent, whole);
+    assert!(device.downloaded() == payload);
+
     // What the device would not take is not sent
-    let e = fabric.push(node.id, update(2, 1000)).unwrap_err();
+    let e = fabric.push(node.id, update(4, 1000)).unwrap_err();
     assert!(e.to_string().contains("only accepts newer"), "{e:#}");
     assert!(fabric.push(node.id, b"logic".to_vec()).is_err());
-    assert!(fabric.push(node.id + 1, update(3, 1000)).is_err());
+    assert!(fabric.push(node.id + 1, update(5, 1000)).is_err());
 
-    // A refused update does not stand in the way of the next one
+    // A refused update does not stand in the way of the next one. Nothing in it is as before, so it goes out whole.
     device.set_fate(Fate::Refuse);
-    let states = push(&fabric, node.id, update(3, 100_000));
+    let states = push(&fabric, node.id, signed(5, image(2, 5, 100_000)));
     let Some(PushState::Failed(why)) = states.last() else {
         panic!("{states:?}");
     };
@@ -103,16 +151,16 @@ fn a_device_joins_and_takes_updates() {
     );
 
     device.set_fate(Fate::RollBack);
-    let states = push(&fabric, node.id, update(3, 1000));
-    let back = PushState::RolledBack { running: 2 };
+    let states = push(&fabric, node.id, update(5, 1000));
+    let back = PushState::RolledBack { running: 4 };
     assert_eq!(states.last(), Some(&back), "{states:?}");
 
     // After a restart we are the same controller
     device.set_fate(Fate::Install);
     drop(fabric);
     let fabric = open(dir.path());
-    assert_eq!(fabric.nodes(), std::slice::from_ref(&node));
-    let states = push(&fabric, node.id, update(4, 1000));
+    assert_eq!(fabric.nodes()[0].id, node.id);
+    let states = push(&fabric, node.id, update(6, 1000));
     assert_eq!(states.last(), Some(&PushState::Done), "{states:?}");
 }
 
@@ -172,7 +220,7 @@ fn a_flashed_device_joins_by_itself() {
     let flashed = fabric.provision("AA:BB:CC:DD:EE:FF", "Desk lamp").unwrap();
     assert!(!fabric.nodes()[0].joined);
 
-    let _device = Device::start_provisioned("Flashed lamp", flashed.identity);
+    let device = Device::start_provisioned("Flashed lamp", flashed.identity);
     let start = Instant::now();
     while !fabric.nodes()[0].joined {
         assert!(start.elapsed() < Duration::from_secs(180));
@@ -182,8 +230,12 @@ fn a_flashed_device_joins_by_itself() {
     assert_eq!((node.id, &*node.name), (flashed.id, "Desk lamp"));
     let status = fabric.status(node.id).unwrap();
     assert_eq!(status.product_name, "Flashed lamp");
-    let states = push(&fabric, node.id, update(2, 1000));
+    // The one who flashed it also tells with what, so its first update is a delta
+    device.set_firmware(&firmware(1, 50_000));
+    fabric.set_firmware(node.id, &firmware(1, 50_000)).unwrap();
+    let states = push(&fabric, node.id, update(2, 50_000));
     assert_eq!(states.last(), Some(&PushState::Done), "{states:?}");
+    assert!(device.downloaded().starts_with(b"MFD1"));
     fabric.remove(node.id).unwrap();
     assert!(fabric.nodes().is_empty());
 }

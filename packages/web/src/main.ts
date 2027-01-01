@@ -3,10 +3,11 @@ import type { DeviceBuildIR } from "@matterforge/sdk";
 import { DslEvaluator } from "./dsl/client.ts";
 import type { Diagnostic } from "./dsl/evaluate.ts";
 import { tokenFromHash } from "./ota/fabric.ts";
-import { deviceStatus, LAN_PUSH_HINT, lanPushAvailable, pushOta, requireFirmwareFeatures } from "./ota/lan-push.ts";
+import { deviceStatus, LAN_PUSH_HINT, lanPushAvailable, updateDevice, type DeltaSource } from "./ota/lan-push.ts";
 import { detectSupport, webSerialHint } from "./serial/compat.ts";
 import { flashImages, FULL_FLASH_LAYOUT, nvsEraseImage, type FlashImage } from "./serial/flasher.ts";
 import { SerialLink } from "./serial/link.ts";
+import { recallFirmware, rememberFirmware } from "./storage/firmware.ts";
 import {
     ed25519Supported,
     exportKey,
@@ -28,7 +29,7 @@ import {
     formatManualCode,
     renderQrSvg,
 } from "./util/matter-qr.ts";
-import { chipLabel, FLASH, TARGETS, targetById, type TargetId } from "./targets.ts";
+import { chipLabel, TARGETS, targetById, type TargetId } from "./targets.ts";
 import { TEMPLATES } from "./templates/index.ts";
 import { renderReport, renderSteps, type StepState } from "./ui/build-panel.ts";
 import { SerialConsole } from "./ui/console.ts";
@@ -334,18 +335,28 @@ async function connectConsole() {
     }
 }
 
+/** For the next update of a Wi-Fi device. Without it, that is only larger. */
+async function keepFirmware(firmware: Uint8Array) {
+    await rememberFirmware(firmware).catch(err => sconsole.note(`the next update cannot be a delta: ${errorMessage(err)}`, "warn"));
+}
+
+async function deltaSource(): Promise<DeltaSource | undefined> {
+    const { mf } = await MfWasm.load();
+    return mf?.has("makeDelta") ? { recall: recallFirmware, make: (base, update) => mf.makeDelta(base, update) } : undefined;
+}
+
 function artifact(name: string): Uint8Array | undefined {
     return state.artifacts?.files[name]?.data;
 }
 
-async function flash(kind: "full" | "logic" | "reset") {
+async function flash(kind: "full" | "reset") {
     if (state.flash.busy) {
         return;
     }
     const images: FlashImage[] = [];
     if (kind === "reset") {
         images.push(nvsEraseImage());
-    } else if (kind === "full") {
+    } else {
         if (state.factoryReset) {
             images.push(nvsEraseImage());
         }
@@ -360,15 +371,9 @@ async function flash(kind: "full" | "logic" | "reset") {
                 sconsole.note(`${entry.name} not built (mf-wasm missing): flashing without it`, "warn");
             }
         }
-    } else {
-        const logic = artifact("logic.lbc");
-        if (!logic) {
-            sconsole.note("no logic.lbc: build with mf-wasm integrated first", "error");
-            return;
-        }
-        images.push({ name: "logic.lbc", address: FLASH.logicA, data: logic });
     }
-    let joins = false;
+    const firmware = images.find(image => image.name === "firmware.bin")?.data;
+    let joins: number | undefined;
     /** Only the board gets the private key: it is not in the fctry.bin of the build. */
     const withMembership = async (mac: string): Promise<FlashImage[]> => {
         const { fctry } = state;
@@ -381,8 +386,8 @@ async function flash(kind: "full" | "logic" | "reset") {
         if (!membership || !mf) {
             return images;
         }
-        const data = mf.generateFctry(fctry.publicKey, productId, fctry.passcode, fctry.discriminator, fctry.name, membership);
-        joins = true;
+        const data = mf.generateFctry(fctry.publicKey, productId, fctry.passcode, fctry.discriminator, fctry.name, membership.identity);
+        joins = membership.id;
         return images.map(image => (image.name === "fctry.bin" ? { ...image, data } : image));
     };
     try {
@@ -408,7 +413,13 @@ async function flash(kind: "full" | "logic" | "reset") {
         );
         state.flash = { busy: false, progress: 1, status: `flashed ${formatBytes(result.bytes)} to ${result.chip} in ${(result.ms / 1000).toFixed(1)} s` };
         sconsole.note(state.flash.status);
-        if (joins) {
+        if (firmware) {
+            void keepFirmware(firmware);
+        }
+        if (joins !== undefined) {
+            if (firmware) {
+                void devices.setFirmware(joins, firmware);
+            }
             sconsole.note(`pair "${state.fctry?.name}" with Home Assistant or Apple Home: it then also joins the MatterForge fabric by itself`);
         }
     } catch (err) {
@@ -428,8 +439,8 @@ if (linkToken) {
 }
 const devices = new DevicesTab($("#tab-devices"), {
     token: store.get("serverToken") ?? "",
-    payload: kind => (kind === "logic" ? artifact("logic.lbc") : (artifact("update.mfot") ?? artifact("update.mffw"))),
-    built: () => ({ name: state.builtFor, features: state.report?.requiredFeatures ?? [] }),
+    payload: () => artifact("update.mfot") ?? artifact("update.mffw"),
+    built: () => state.builtFor,
     note: (text, level) => sconsole.note(text, level),
 });
 
@@ -515,13 +526,10 @@ function renderFlashTab() {
     const stale = built && state.builtFor !== state.ir?.name;
     const canLan = lanPushAvailable(support);
     const busy = state.flash.busy;
-    const logicOta = artifact("logic.ota");
     const updateOta = artifact("update.ota");
-    const logic = artifact("logic.lbc");
     const combo = artifact("update.mfot") ?? artifact("update.mffw");
-    const requiredFeatures = state.report?.requiredFeatures ?? [];
 
-    const lan = async (what: "logic" | "update" | "status") => {
+    const lan = async (what: "update" | "status") => {
         const host = (document.querySelector<HTMLInputElement>("#lan-host")?.value ?? "").trim();
         if (!host) {
             sconsole.note("enter the device's IP address or mDNS name", "warn");
@@ -534,18 +542,18 @@ function renderFlashTab() {
                 sconsole.note(`GET ${host}/api/status → ${JSON.stringify(await deviceStatus(host, support))}`);
                 return;
             }
-            const payload = what === "logic" ? logic : combo;
-            if (!payload) {
-                sconsole.note(`nothing to push: build ${what === "logic" ? "logic.lbc" : "update.mfot"} first`, "error");
+            if (!combo) {
+                sconsole.note("nothing to send: build first", "error");
                 return;
             }
-            if (what === "logic") {
-                await requireFirmwareFeatures(host, requiredFeatures, support);
+            const firmware = artifact("firmware.bin");
+            const answer = await updateDevice(host, combo, await deltaSource(), support, text => sconsole.note(text));
+            sconsole.note(`device: ${JSON.stringify(answer)}`);
+            if (firmware) {
+                await keepFirmware(firmware);
             }
-            sconsole.note(`POST ${host}/api/ota (${formatBytes(payload.length)})…`);
-            sconsole.note(`device: ${JSON.stringify(await pushOta(host, payload, support))}`);
         } catch (err) {
-            sconsole.note(`LAN push failed: ${errorMessage(err)}`, "error");
+            sconsole.note(`update failed: ${errorMessage(err)}`, "error");
         }
     };
 
@@ -637,7 +645,6 @@ function renderFlashTab() {
                     { class: "btn primary", disabled: !support.webSerial || !built || busy, onclick: () => void flash("full"), title: FULL_FLASH_LAYOUT.map(f => `0x${f.address.toString(16).toUpperCase()} ${f.name}`).join("\n") },
                     "Full flash",
                 ),
-                h("button", { class: "btn", disabled: !support.webSerial || !logic || busy, onclick: () => void flash("logic") }, "Flash logic only"),
                 h(
                     "button",
                     { class: "btn ghost", disabled: !support.webSerial || busy, onclick: () => void flash("reset"), title: "Erase the nvs partition (0x9000, 52 KiB) only" },
@@ -661,31 +668,22 @@ function renderFlashTab() {
                 "div",
                 { class: "dim small" },
                 "Full flash: 0x0 bootloader · 0x8000 partition table · 0x16000 ota_data · 0x18000 fctry.bin · 0x20000 firmware.bin · 0x3E0000 logic.lbc. ",
-                "Logic only rewrites the 64 KiB logic_a slot (< 1 s) and leaves firmware.bin alone. ",
                 "A device that is still paired to a controller does not advertise over BLE: factory reset it before pairing again.",
             ),
-            logic && requiredFeatures.length
-                ? h(
-                      "div",
-                      { class: "diag warnings" },
-                      `"Flash logic only" and logic.ota need a device that already runs firmware with ${requiredFeatures.join(" and ")}. For others use "Full flash" or update.ota.`,
-                  )
-                : null,
             h("progress", { id: "flash-progress", max: 1, value: state.flash.progress, class: busy ? "active" : "" }),
             h("div", { id: "flash-status", class: "small mono" }, state.flash.status),
 
-            h("h2", null, "Matter OTA files"),
+            h("h2", null, "Matter OTA file"),
             h(
                 "div",
                 { class: "flash-actions" },
-                h("button", { class: "btn", disabled: !logicOta, onclick: () => logicOta && download(`${state.ir?.name ?? "device"}-logic.ota`, logicOta) }, "Download logic.ota"),
                 h("button", { class: "btn", disabled: !updateOta, onclick: () => updateOta && download(`${state.ir?.name ?? "device"}-update.ota`, updateOta) }, "Download update.ota"),
             ),
             h(
                 "div",
                 { class: "dim small" },
-                "CSA Matter OTA images (0x1BEEF11E) for Home Assistant's Matter Server dashboard or any OTA provider — works for Thread devices. ",
-                "logic.ota carries just the signed logic bundle; update.ota the MFOT envelope (firmware.bin + logic.lbc).",
+                "CSA Matter OTA image (0x1BEEF11E) for Home Assistant's Matter Server dashboard or any OTA provider — works for Thread devices. ",
+                "The whole update: only MatterForge itself sends deltas.",
             ),
             h(
                 "label",
@@ -703,7 +701,7 @@ function renderFlashTab() {
                 h("span", { class: "dim small" }, ` vendor 0x${MATTER_TEST_VENDOR_ID.toString(16).toUpperCase()} (CSA test VID)`),
             ),
 
-            h("h2", null, "LAN push (Wi-Fi devices)"),
+            h("h2", null, "Update over Wi-Fi"),
             canLan
                 ? h(
                       "div",
@@ -713,8 +711,7 @@ function renderFlashTab() {
                           { class: "row" },
                           h("input", { id: "lan-host", value: state.lanHost, placeholder: "192.168.1.42 or living-room.local", size: 26 }),
                           h("button", { class: "btn small", onclick: () => void lan("status") }, "Status"),
-                          h("button", { class: "btn small", disabled: !logic, onclick: () => void lan("logic") }, "Push logic"),
-                          h("button", { class: "btn small", disabled: !combo, onclick: () => void lan("update") }, "Push firmware + logic"),
+                          h("button", { class: "btn small primary", disabled: !combo, onclick: () => void lan("update") }, "Update"),
                       ),
                       h(
                           "div",

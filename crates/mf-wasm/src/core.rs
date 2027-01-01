@@ -117,6 +117,11 @@ pub fn pack_ota_envelope(
     envelope.encode_signed(&key).map_err(err)
 }
 
+/// `update` (a signed MFOT / MFFW) as the difference to `base`, the firmware.bin that the device runs.
+pub fn make_delta(base: &[u8], update: &[u8]) -> Result<Vec<u8>> {
+    mf_bundle::make_delta(base, update).map_err(err)
+}
+
 pub fn wrap_matter_ota(
     payload: &[u8],
     vendor_id: u16,

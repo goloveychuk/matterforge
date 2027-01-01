@@ -24,8 +24,7 @@ extern "C" void app_main()
     ESP_ERROR_CHECK(mf_hal_init());
     ESP_ERROR_CHECK(mf_kv_init());
     if (mf_logic_init() != ESP_OK) ESP_LOGE(TAG, "logic loader unavailable: bundles will not run");
-    static const mf_ota_hooks_t ota_hooks = {.apply_slot = vm_apply_slot};
-    mf_ota_init(&ota_hooks);
+    mf_ota_init();
     mf_vm_set_host_ops(matter_bridge_host_ops());
 
     ESP_ERROR_CHECK(matter_bridge_init());

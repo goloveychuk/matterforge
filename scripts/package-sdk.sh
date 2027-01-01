@@ -401,7 +401,7 @@ manifest = {
     "cluster_wrappers": [{"slug": s, "cluster_id": c, "symbol": w, "mask_bit": i}
                          for i, (s, c, w) in enumerate(WRAPPERS)],
     "ota": {
-        "envelopes": ["MTLG", "MFFW", "MFOT"],
+        "envelopes": ["MFFW", "MFOT", "MFD1"],
         "envelope_header_len": 128,
         "signed_offset": 72,
         "chip_id": int(kconfig("IDF_FIRMWARE_CHIP_ID", "0"), 0),
@@ -410,7 +410,7 @@ manifest = {
         "matter_bdx": kconfig("ENABLE_OTA_REQUESTOR") == "y",
         "matter_software_version": "NVS mf_ota/sw_ver = last applied ota_seq (default 1)",
         "http": {"enabled": http_ota, "port": int(kconfig("MF_LOGIC_HTTP_PORT", "80")) if http_ota else None,
-                 "routes": ["GET /api/status", "POST /api/ota", "POST /api/logic", "OPTIONS /api/*"] if http_ota else [],
+                 "routes": ["GET /api/status", "POST /api/ota", "OPTIONS /api/*"] if http_ota else [],
                  "cors": http_ota},
         "health_gate_ms": int(kconfig("MF_LOGIC_HEALTH_GATE_MS", "30000")),
     },

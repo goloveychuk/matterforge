@@ -1,4 +1,4 @@
-/* vm_task: boot-time bundle selection, EventBus routing, timers, live hot-reload and watchdog rollback. */
+/* vm_task: boot-time bundle selection, EventBus routing, timers and watchdog rollback. */
 #include <stdio.h>
 #include <string.h>
 
@@ -63,7 +63,7 @@ static esp_err_t start_bundle(int slot, const mf_logic_view_t *view, char *msg, 
         snprintf(msg, msg_len, "config: malformed bus table");
         return ESP_ERR_INVALID_ARG;
     }
-    /* Endpoints are created once per boot; topology changes go through a reboot (see vm_reload) */
+    /* Endpoints are created once per boot */
     if (cfg.endpoint_count && !matter_bridge_has_endpoints()) matter_bridge_instantiate(&cfg);
     light_link_sync(); /* before the VM: the lamps do not depend on it */
     event_bus_set_routes(view->routes, view->routes_len, &cfg);
@@ -90,10 +90,8 @@ static void boot_load(void)
         int slot;
         mf_logic_view_t view;
         const char *err = NULL;
-        esp_err_t selected = mf_logic_select_boot(&slot, &view, &err);
-        mf_ota_resolve_logic_rollback(); /* it gives up on slots that crashed */
-        if (selected != ESP_OK) {
-            ESP_LOGW(TAG, "no runnable logic bundle (%s): Core idles until a Matter OTA / POST /api/ota",
+        if (mf_logic_select_boot(&slot, &view, &err) != ESP_OK) {
+            ESP_LOGW(TAG, "no runnable logic bundle (%s): Core idles until an update",
                      err ? err : "?");
             break;
         }
@@ -101,38 +99,9 @@ static void boot_load(void)
         ESP_LOGE(TAG, "slot %d failed to start: %s", slot, msg);
         ota_rollback_on_logic_failure(slot, msg); /* firmware on trial: both layers roll back (no return) */
         mf_logic_set_state(slot, MF_SLOT_INVALID);
-        mf_ota_resolve_logic_rollback();
         mf_logic_unmap(slot);
     }
     mf_hal_reset(false);
-}
-
-static void handle_reload(vm_reload_req_t *req)
-{
-    const mf_logic_view_t *nv = req->view;
-    bool topology_changed = s_slot >= 0 ? memcmp(nv->hdr->topology_hash, s_view.hdr->topology_hash, 16) != 0
-                                        : matter_bridge_has_endpoints();
-    if (topology_changed && matter_bridge_has_endpoints()) {
-        /* Matter endpoints cannot be re-shaped under live subscriptions: activate on the next boot */
-        mf_logic_set_active(req->slot);
-        *req->reboot = true;
-        req->result = ESP_OK;
-        return;
-    }
-    int old_slot = s_slot;
-    mf_logic_view_t old_view = s_view;
-    req->result = start_bundle(req->slot, nv, req->msg, req->msg_len);
-    if (req->result == ESP_OK) {
-        mf_logic_set_active(req->slot);
-        if (old_slot >= 0 && old_slot != req->slot) mf_logic_unmap(old_slot);
-        ESP_LOGI(TAG, "live reload: slot %d -> %d", old_slot, req->slot);
-    } else if (old_slot >= 0) {
-        char ignored[64];
-        ESP_LOGW(TAG, "live reload failed (%s): restoring slot %d", req->msg, old_slot);
-        if (start_bundle(old_slot, &old_view, ignored, sizeof(ignored)) != ESP_OK) mf_hal_reset(false);
-    } else {
-        mf_hal_reset(false);
-    }
 }
 
 /* 3 watchdog trips: the running bundle is declared Invalid and the previous Valid one takes over live */
@@ -145,7 +114,6 @@ static void watchdog_rollback(void)
     stop_bundle();
     s_slot = MF_LOGIC_SLOT_NONE;
     mf_logic_set_state(bad, MF_SLOT_INVALID);
-    mf_ota_resolve_logic_rollback();
 
     mf_logic_view_t view;
     const char *err;
@@ -170,7 +138,7 @@ static void watchdog_rollback(void)
 static void vm_task(void *)
 {
     boot_load();
-    vm_msg_t msg;
+    mf_event_t ev;
     for (;;) {
         int64_t next = mf_vm_timer_next_due_us();
         int64_t periodic = event_bus_next_periodic_us();
@@ -178,17 +146,10 @@ static void vm_task(void *)
         TickType_t wait = pdMS_TO_TICKS(1000);
         if (next >= 0 && next < 1000000) wait = pdMS_TO_TICKS(next / 1000);
 
-        bool received = xQueueReceive(g_vm_queue, &msg, wait) == pdTRUE;
-        if (received && msg.type == VM_MSG_EVENT) event_bus_received(&msg.ev);
+        bool received = xQueueReceive(g_vm_queue, &ev, wait) == pdTRUE;
+        if (received) event_bus_received(&ev);
         matter_bridge_publish_unsent(); /* before the handler: a fade would fill the space again while it runs */
-        if (received) {
-            if (msg.type == VM_MSG_EVENT) {
-                event_bus_route(&msg.ev);
-            } else if (msg.type == VM_MSG_RELOAD) {
-                handle_reload(msg.reload);
-                xSemaphoreGive(msg.reload->done);
-            }
-        }
+        if (received) event_bus_route(&ev);
         mf_vm_run_due_timers();
         event_bus_run_periodic();
         if (s_slot >= 0 && mf_vm_watchdog_trips() >= MAX_WATCHDOG_TRIPS) watchdog_rollback();
@@ -198,30 +159,10 @@ static void vm_task(void *)
 void vm_task_start(void)
 {
     static StaticQueue_t q;
-    static uint8_t storage[VM_QUEUE_LEN * sizeof(vm_msg_t)];
-    if (!g_vm_queue) g_vm_queue = xQueueCreateStatic(VM_QUEUE_LEN, sizeof(vm_msg_t), storage, &q);
+    static uint8_t storage[VM_QUEUE_LEN * sizeof(mf_event_t)];
+    if (!g_vm_queue) g_vm_queue = xQueueCreateStatic(VM_QUEUE_LEN, sizeof(mf_event_t), storage, &q);
     /* 8 KB: boot-time Ed25519 verification runs here before the VM starts */
     xTaskCreate(vm_task, "vm_task", 8192, nullptr, 4, nullptr);
-}
-
-esp_err_t vm_apply_slot(int slot, const mf_logic_view_t *view, bool *reboot, char *msg, size_t msg_len)
-{
-    vm_reload_req_t req = {};
-    req.slot = slot;
-    req.view = view;
-    req.reboot = reboot;
-    req.msg = msg;
-    req.msg_len = msg_len;
-    req.result = ESP_FAIL;
-    req.done = xSemaphoreCreateBinary();
-    if (!req.done) return ESP_ERR_NO_MEM;
-    vm_msg_t m = {};
-    m.type = VM_MSG_RELOAD;
-    m.reload = &req;
-    xQueueSend(g_vm_queue, &m, portMAX_DELAY);
-    xSemaphoreTake(req.done, portMAX_DELAY);
-    vSemaphoreDelete(req.done);
-    return req.result;
 }
 
 int vm_running_slot(int64_t *loaded_at_us)

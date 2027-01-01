@@ -16,6 +16,7 @@
  *   elf_to_esp32_bin(elf: Uint8Array, sdk_manifest_json: string) -> Uint8Array
  *   generate_fctry_nvs(public_key: Uint8Array, product_id: number, passcode?, discriminator?, product_name?: string, fabric?: Uint8Array) -> Uint8Array
  *   pack_ota_envelope(firmware: Uint8Array, logic: Uint8Array | undefined, signing_seed: Uint8Array) -> Uint8Array
+ *   make_delta(base: Uint8Array, update: Uint8Array) -> Uint8Array
  *   pack_matter_ota(payload: Uint8Array, vendor_id, product_id, software_version, version_string) -> Uint8Array
  *   product_id_for_name(name: string) -> number
  *   public_key_from_seed(seed: Uint8Array) -> Uint8Array
@@ -37,6 +38,7 @@ const CANDIDATES = {
     elfToEsp32Bin: ["elf_to_esp32_bin", "elf_to_bin", "elf2image"],
     generateFctry: ["generate_fctry_nvs", "generate_fctry", "fctry_nvs", "build_fctry"],
     packOtaEnvelope: ["pack_ota_envelope", "pack_ota", "build_ota_envelope"],
+    makeDelta: ["make_delta"],
     packMatterOta: ["pack_matter_ota", "wrap_matter_ota", "matter_ota"],
     clusterMask: ["cluster_mask"],
     chipIdForName: ["chip_id_for_name"],
@@ -181,7 +183,12 @@ export class MfWasm {
         return bytes(this.#call("packOtaEnvelope", kind, firmware, logicBytes, toHex(signingSeed), otaSeq, chipId, productId, clusterMask));
     }
 
-    /** CSA Matter OTA image (`0x1BEEF11E`) around a signed MTLG / MFFW / MFOT payload. */
+    /** A signed MFOT / MFFW as the difference to the firmware.bin that the device runs. */
+    makeDelta(base: Uint8Array, update: Uint8Array): Uint8Array {
+        return bytes(this.#call("makeDelta", base, update));
+    }
+
+    /** CSA Matter OTA image (`0x1BEEF11E`) around a signed MFFW / MFOT payload. */
     packMatterOta(payload: Uint8Array, vendorId: number, productId: number, softwareVersion: number, versionString: string): Uint8Array {
         return bytes(this.#call("packMatterOta", payload, vendorId, productId, softwareVersion, versionString));
     }

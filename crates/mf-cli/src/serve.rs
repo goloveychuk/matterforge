@@ -221,6 +221,8 @@ impl Api {
             (Method::Delete, "") if forget => self.fabric.forget(id).map(|()| json!({})),
             (Method::Delete, "") => self.fabric.remove(id).map(|()| json!({})),
             (Method::Post, "push") => self.push(id, body),
+            // What was flashed over USB, for a delta next time
+            (Method::Post, "firmware") => self.fabric.set_firmware(id, &body).map(|()| json!({})),
             (Method::Post, "pairing") => self.open_pairing(id, &body),
             (Method::Delete, "pairing") => self.fabric.close_pairing(id).map(|()| json!({})),
             _ => return None,
@@ -234,7 +236,14 @@ impl Api {
             let push = pushes
                 .get(&node.id)
                 .map(|id| match self.fabric.push_state(*id) {
-                    Ok(state) => push_json(*id, &state),
+                    Ok(state) => {
+                        let mut json = push_json(*id, &state);
+                        if let Ok((sent, whole)) = self.fabric.push_size(*id) {
+                            json["bytes"] = json!(sent);
+                            json["wholeBytes"] = json!(whole);
+                        }
+                        json
+                    }
                     Err(e) => push_json(*id, &PushState::Failed(format!("{e:#}"))),
                 });
             json!({ "id": node.id, "name": node.name, "joined": node.joined, "push": push })

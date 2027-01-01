@@ -18,9 +18,14 @@ typedef struct {
 static struct {
     entry_t nvs[MAX_KEYS];
     uint8_t logic[2][SLOT_SIZE];
+    uint8_t ota[2][IDF_OTA_SIZE];
+    int boot;
+    esp_ota_img_states_t state[2];
 } *s_flash;
 static esp_partition_t s_logic[2];
-static const esp_partition_t s_ota_0 = {.subtype = ESP_PARTITION_SUBTYPE_APP_OTA_0, .label = "ota_0"};
+static esp_partition_t s_ota[2];
+static size_t s_written;
+static int s_next_boot = -1; /* of this boot, for the next one */
 static esp_reset_reason_t s_reset;
 
 void idf_erase_all(void)
@@ -29,17 +34,41 @@ void idf_erase_all(void)
     if (s_flash == MAP_FAILED) _exit(2);
     memset(s_flash->nvs, 0, sizeof(s_flash->nvs));
     memset(s_flash->logic, 0xFF, sizeof(s_flash->logic));
-    for (int i = 0; i < 2; i++)
+    memset(s_flash->ota, 0xFF, sizeof(s_flash->ota));
+    s_flash->boot = 0;
+    s_flash->state[0] = s_flash->state[1] = ESP_OTA_IMG_UNDEFINED;
+    for (int i = 0; i < 2; i++) {
+        s_ota[i] = (esp_partition_t){.subtype = i ? ESP_PARTITION_SUBTYPE_APP_OTA_1 : ESP_PARTITION_SUBTYPE_APP_OTA_0,
+                                     .size = IDF_OTA_SIZE,
+                                     .label = i ? "ota_1" : "ota_0",
+                                     .data = s_flash->ota[i]};
         s_logic[i] = (esp_partition_t){.size = SLOT_SIZE, .label = i ? "logic_b" : "logic_a", .data = s_flash->logic[i]};
+    }
+}
+
+uint8_t *idf_ota(int i)
+{
+    return s_flash->ota[i];
 }
 
 int idf_boot(esp_reset_reason_t why, int (*app)(void))
 {
+    esp_ota_img_states_t *state = &s_flash->state[s_flash->boot];
+    if (*state == ESP_OTA_IMG_NEW) {
+        *state = ESP_OTA_IMG_PENDING_VERIFY;
+    } else if (*state == ESP_OTA_IMG_PENDING_VERIFY) {
+        *state = ESP_OTA_IMG_ABORTED;
+        s_flash->boot = 1 - s_flash->boot;
+    }
     fflush(NULL);
     pid_t pid = fork();
     if (pid == 0) {
         s_reset = why;
         int failures = app();
+        if (s_next_boot >= 0) {
+            s_flash->boot = s_next_boot;
+            s_flash->state[s_next_boot] = ESP_OTA_IMG_NEW;
+        }
         fflush(NULL);
         _exit(failures ? 1 : 0);
     }
@@ -134,21 +163,61 @@ esp_err_t esp_partition_mmap(const esp_partition_t *p, size_t off, size_t len, i
     return ESP_OK;
 }
 
-const esp_partition_t *esp_ota_get_running_partition(void) { return &s_ota_0; }
+const esp_partition_t *esp_ota_get_running_partition(void)
+{
+    return &s_ota[s_flash->boot];
+}
+
+const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *from)
+{
+    (void)from;
+    return &s_ota[1 - s_flash->boot];
+}
+
 esp_err_t esp_ota_get_state_partition(const esp_partition_t *p, esp_ota_img_states_t *state)
 {
-    (void)p;
-    *state = ESP_OTA_IMG_VALID;
+    *state = s_flash->state[p - s_ota];
     return ESP_OK;
 }
 
-/* No second image: these tests only update the logic */
-const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *from) { (void)from; return NULL; }
-esp_err_t esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t *h) { (void)p, (void)size, (void)h; return ESP_FAIL; }
-esp_err_t esp_ota_write(esp_ota_handle_t h, const void *data, size_t len) { (void)h, (void)data, (void)len; return ESP_FAIL; }
-esp_err_t esp_ota_end(esp_ota_handle_t h) { (void)h; return ESP_FAIL; }
-esp_err_t esp_ota_abort(esp_ota_handle_t h) { (void)h; return ESP_OK; }
-esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p) { (void)p; return ESP_FAIL; }
+esp_err_t esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t *h)
+{
+    (void)size;
+    *h = (int)(p - s_ota);
+    s_written = 0;
+    return ESP_OK;
+}
+
+esp_err_t esp_ota_write(esp_ota_handle_t h, const void *data, size_t len)
+{
+    if (len > IDF_OTA_SIZE - s_written) return ESP_FAIL;
+    memcpy(s_flash->ota[h] + s_written, data, len); /* erases by itself */
+    s_written += len;
+    return ESP_OK;
+}
+
+esp_err_t esp_ota_end(esp_ota_handle_t h)
+{
+    return s_flash->ota[h][0] == 0xE9 ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t esp_ota_abort(esp_ota_handle_t h)
+{
+    (void)h;
+    return ESP_OK;
+}
+
+esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p)
+{
+    s_next_boot = (int)(p - s_ota);
+    return ESP_OK;
+}
+
+esp_err_t esp_ota_mark_app_valid_cancel_rollback(void)
+{
+    s_flash->state[s_flash->boot] = ESP_OTA_IMG_VALID;
+    return ESP_OK;
+}
 
 esp_reset_reason_t esp_reset_reason(void) { return s_reset; }
 void esp_restart(void) { _exit(0); }

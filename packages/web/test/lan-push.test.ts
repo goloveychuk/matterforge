@@ -1,31 +1,49 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { requireFirmwareFeatures } from "../src/ota/lan-push.ts";
+import { updateDevice, type DeltaSource } from "../src/ota/lan-push.ts";
 import type { BrowserSupport } from "../src/serial/compat.ts";
 
 const support = { onLocalhost: true, localNetworkAccess: false } as BrowserSupport;
+const update = new Uint8Array(1000).fill(1);
+const delta = new Uint8Array(10).fill(2);
+const source: DeltaSource = { recall: async id => (id === "known" ? new Uint8Array(5) : undefined), make: () => delta };
 
-/** Runs the check against a device that answers `GET /api/status` with `status`; returns the URLs it asked for. */
-async function check(t: { mock: typeof import("node:test").mock }, needed: Parameters<typeof requireFirmwareFeatures>[1], status: () => Response) {
-    const fetched: string[] = [];
-    t.mock.method(globalThis, "fetch", async (url: URL) => {
-        fetched.push(url.href);
-        return status();
+/** Updates a device that answers like this; returns the sizes of what it was sent. */
+async function send(t: { mock: typeof import("node:test").mock }, statuses: object[], answers: Response[], from: DeltaSource | undefined = source) {
+    const sent: number[] = [];
+    t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+        if (init.method === "GET") {
+            return Response.json(statuses.length > 1 ? statuses.shift() : statuses[0]);
+        }
+        assert.equal(url.pathname, "/api/ota");
+        sent.push((init.body as Uint8Array).length);
+        return answers.shift();
     });
-    await requireFirmwareFeatures("10.0.0.7", needed, support);
-    return fetched;
+    const result = await updateDevice("10.0.0.7", update, from, support, () => undefined, 1).then(
+        () => "ok",
+        (err: Error) => err.message,
+    );
+    return { sent, result };
 }
+const ok = () => Response.json({ ok: true });
+const refused = (status: number) => Response.json({ error: "no" }, { status });
 
-test("logic goes only to firmware that reports the features it needs", async t => {
-    const status = (body: object) => () => Response.json({ chip: "esp32c6", ...body });
-    assert.deepEqual(await check(t, ["light_link"], status({ features: ["light_link", "ac_dimmer"] })), ["http://10.0.0.7/api/status"]);
-    // Older firmware does not report features at all
-    await assert.rejects(check(t, ["light_link", "ac_dimmer"], status({})), /firmware lacks light_link and ac_dimmer.*use "Push firmware \+ logic"/);
-    await assert.rejects(check(t, ["light_link", "ac_dimmer"], status({ features: ["light_link"] })), /firmware lacks ac_dimmer,/);
+test("a device gets a delta if its firmware is known here, else the whole update", async t => {
+    assert.deepEqual(await send(t, [{ firmware_id: "known" }], [ok()]), { sent: [10], result: "ok" });
+    assert.deepEqual(await send(t, [{ firmware_id: "other" }], [ok()]), { sent: [1000], result: "ok" });
+    assert.deepEqual(await send(t, [{}], [ok()]), { sent: [1000], result: "ok" }, "firmware from before deltas");
+    assert.deepEqual(await send(t, [{ firmware_id: "known" }], [ok()], { ...source, make: () => update }), { sent: [1000], result: "ok" });
 });
 
-test("a device that does not answer blocks only logic that needs a feature", async t => {
-    const failing = () => new Response("", { status: 500 });
-    await assert.rejects(check(t, ["light_link"], failing), /cannot tell whether .* has light_link.*HTTP 500.*try again, or use "Push firmware \+ logic"/);
-    assert.deepEqual(await check(t, [], failing), [], "no request at all");
+test("only a refused delta is followed by the whole update", async t => {
+    assert.deepEqual(await send(t, [{ firmware_id: "known" }], [refused(400), ok()]), { sent: [10, 1000], result: "ok" });
+    const busy = await send(t, [{ firmware_id: "known" }], [refused(409)]);
+    assert.deepEqual(busy.sent, [10]);
+    assert.match(busy.result, /HTTP 409/);
+});
+
+test("the trial of the last update is waited for", async t => {
+    const statuses = [{ firmware_id: "known", firmware_state: "PendingVerify" }, { firmware_id: "known", firmware_state: "PendingVerify" }, { firmware_id: "known", firmware_state: "Valid" }];
+    assert.deepEqual(await send(t, statuses, [ok()]), { sent: [10], result: "ok" });
+    assert.equal(statuses.length, 1);
 });

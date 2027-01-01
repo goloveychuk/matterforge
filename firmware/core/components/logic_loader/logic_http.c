@@ -1,4 +1,4 @@
-/* HTTP endpoint (Wi-Fi SKUs): GET /api/status, POST /api/ota (+ legacy alias POST /api/logic) streamed through the
+/* HTTP endpoint (Wi-Fi SKUs): GET /api/status, POST /api/ota streamed through the
  * unified mf_ota engine, with CORS + preflight so the browser flasher can push over the LAN. Thread SKUs build with
  * CONFIG_MF_LOGIC_HTTP_ENABLE=n and update through Matter BDX OTA only. */
 #include <inttypes.h>
@@ -38,7 +38,7 @@ static const char *TAG = "mf_http";
 #define MF_RADIO "wifi"
 #endif
 
-#define STATUS_BUF 2048
+#define STATUS_BUF 2304
 
 /* What a bundle can rely on beyond clusters and stdlib, as in sdk-manifest.json (scripts/package-sdk.sh) */
 #if SOC_MCPWM_SUPPORTED
@@ -120,9 +120,14 @@ static esp_err_t status_get(httpd_req_t *req)
     if (!buf) return httpd_resp_send_500(req);
     int active = mf_logic_active_slot();
     mf_slot_meta_t a = mf_logic_slot_meta(0), b = mf_logic_slot_meta(1);
+    uint8_t id[32];
+    char id_hex[65] = ""; /* the base of a delta; empty: send the whole update */
+    if (mf_ota_firmware_id(id)) {
+        for (int i = 0; i < 32; i++) snprintf(id_hex + 2 * i, 3, "%02x", id[i]);
+    }
     size_t n = snprintf(buf, STATUS_BUF,
                         "{\"chip\":\"%s\",\"radio\":\"%s\",\"firmware\":\"%s\",\"idf\":\"%s\","
-                        "\"sw_ver\":%" PRIu32 ",\"max_ota_seq\":%" PRIu32 ",\"product_id\":%u,"
+                        "\"firmware_id\":\"%s\",\"sw_ver\":%" PRIu32 ",\"max_ota_seq\":%" PRIu32 ",\"product_id\":%u,"
                         "\"running_partition\":\"%s\",\"firmware_state\":\"%s\",\"ota_cooldown_ms\":%" PRIu32 ","
                         "\"abi_version\":%" PRIu32 ",\"mquickjs_bc_version\":%u,\"stdlib_fingerprint\":\"%s\","
                         "\"active_slot\":%s,\"bundle_seq\":%" PRIu64 ",\"dev_key\":%s,"
@@ -131,7 +136,7 @@ static esp_err_t status_get(httpd_req_t *req)
                         ",\"boot_attempts\":%u,\"bound_ota\":%u}],"
                         "\"features\":[" MF_FEATURES "],\"linked_cluster_mask\":%" PRIu32 ",\"linked_clusters\":[",
                         CONFIG_IDF_TARGET, MF_RADIO, esp_app_get_description()->version, esp_get_idf_version(),
-                        mf_ota_get_sw_ver(), mf_ota_get_max_seq(), mf_ota_get_product_id(),
+                        id_hex, mf_ota_get_sw_ver(), mf_ota_get_max_seq(), mf_ota_get_product_id(),
                         esp_ota_get_running_partition()->label, fw_state_name(), mf_ota_cooldown_ms(),
                         (uint32_t)MF_LOGIC_ABI_VERSION, MF_MQJS_BC_VERSION, MF_STDLIB_FINGERPRINT_HEX,
                         active == 0 ? "\"logic_a\"" : active == 1 ? "\"logic_b\"" : "null",
@@ -156,7 +161,7 @@ static esp_err_t status_get(httpd_req_t *req)
     return err;
 }
 
-/* POST /api/ota (and the legacy alias POST /api/logic): body = signed MTLG, MFFW or MFOT payload */
+/* POST /api/ota: body = signed MFFW or MFOT payload, or one as a delta (MFD1) */
 static esp_err_t ota_post(httpd_req_t *req)
 {
     const char *err = NULL;
@@ -180,8 +185,16 @@ static esp_err_t ota_post(httpd_req_t *req)
             mf_ota_abort_src(MF_OTA_SRC_HTTP);
             return send_error(req, "400 Bad Request", "connection closed before the full payload was received");
         }
-        if (mf_ota_write(chunk, got, &err) != ESP_OK) return send_error(req, "400 Bad Request", err);
         off += got;
+        for (size_t done = 0;;) {
+            size_t used;
+            bool more;
+            if (mf_ota_write(chunk + done, got - done, &used, &more, &err) != ESP_OK)
+                return send_error(req, "400 Bad Request", err);
+            done += used;
+            if (!more) break;
+            vTaskDelay(1);
+        }
     }
 
     mf_ota_result_t res;
@@ -193,10 +206,10 @@ static esp_err_t ota_post(httpd_req_t *req)
     char body[256];
     snprintf(body, sizeof(body),
              "{\"ok\":true,\"kind\":\"%s\",\"ota_seq\":%" PRIu32 ",\"sw_ver\":%" PRIu32 ",\"bytes\":%u,\"slot\":%s,"
-             "\"live_reload\":%s,\"reboot\":%s}",
+             "\"delta\":%s,\"reboot\":true}",
              mf_ota_kind_name(res.kind), res.ota_seq, mf_ota_get_sw_ver(), (unsigned)res.bytes,
              res.logic_slot == 0 ? "\"logic_a\"" : res.logic_slot == 1 ? "\"logic_b\"" : "null",
-             res.live_reloaded ? "true" : "false", res.reboot ? "true" : "false");
+             res.delta ? "true" : "false");
     ESP_LOGI(TAG, "POST %s accepted: %s", req->uri, body);
     return send_json(req, "200 OK", body);
 }
@@ -218,13 +231,11 @@ esp_err_t mf_logic_http_start(const mf_logic_http_hooks_t *hooks)
     if (err != ESP_OK) return err;
     static const httpd_uri_t status = {.uri = "/api/status", .method = HTTP_GET, .handler = status_get};
     static const httpd_uri_t ota = {.uri = "/api/ota", .method = HTTP_POST, .handler = ota_post};
-    static const httpd_uri_t logic = {.uri = "/api/logic", .method = HTTP_POST, .handler = ota_post};
     static const httpd_uri_t preflight = {.uri = "/api/*", .method = HTTP_OPTIONS, .handler = options_any};
     httpd_register_uri_handler(s_server, &status);
     httpd_register_uri_handler(s_server, &ota);
-    httpd_register_uri_handler(s_server, &logic);
     httpd_register_uri_handler(s_server, &preflight);
-    ESP_LOGI(TAG, "listening on :%d (GET /api/status, POST /api/ota, POST /api/logic, CORS)", cfg.server_port);
+    ESP_LOGI(TAG, "listening on :%d (GET /api/status, POST /api/ota, CORS)", cfg.server_port);
     return ESP_OK;
 }
 

@@ -38,6 +38,10 @@ struct Push {
     /// Random, because any device of the fabric may open a download: only the one that was told can name the image.
     file: String,
     image: Arc<[u8]>,
+    /// The whole update, if `image` is a delta: for a device that does not take that.
+    whole: Option<Arc<[u8]>>,
+    /// Bytes of `image` and of the whole update
+    size: (usize, usize),
     state: PushState,
     /// The device's last sign of life
     seen: Instant,
@@ -55,6 +59,7 @@ pub(crate) struct Offer {
     pub product_id: u16,
     pub version: u32,
     pub image: Vec<u8>,
+    pub delta: Option<Vec<u8>>,
 }
 
 impl Pushes {
@@ -68,6 +73,8 @@ impl Pushes {
             bail!("an update of this device is already under way");
         }
         let id = pushes.last_key_value().map_or(1, |(id, _)| id + 1);
+        let whole: Arc<[u8]> = offer.image.into();
+        let delta: Option<Arc<[u8]>> = offer.delta.map(Into::into);
         pushes.insert(
             id,
             Push {
@@ -76,7 +83,9 @@ impl Pushes {
                 product_id: offer.product_id,
                 version: offer.version,
                 file: hex::encode(file),
-                image: offer.image.into(),
+                size: (delta.as_ref().unwrap_or(&whole).len(), whole.len()),
+                whole: delta.is_some().then(|| whole.clone()),
+                image: delta.unwrap_or(whole),
                 state: PushState::WaitingForDevice,
                 seen: Instant::now(),
                 confirmed: false,
@@ -87,6 +96,10 @@ impl Pushes {
 
     pub fn state(&self, id: PushId) -> Option<PushState> {
         self.lock().get(&id).map(|p| p.state.clone())
+    }
+
+    pub fn size_of(&self, id: PushId) -> Option<(usize, usize)> {
+        self.lock().get(&id).map(|p| p.size)
     }
 
     /// The device, and the version it gets.
@@ -103,6 +116,12 @@ impl Pushes {
         self.lock()
             .get(&id)
             .is_none_or(|p| p.seen.elapsed() > STALLED)
+    }
+
+    /// Starts over with the whole update, if it was a delta that the device did not take.
+    pub fn send_whole(&self, id: PushId) -> bool {
+        let mut pushes = self.lock();
+        pushes.get_mut(&id).is_some_and(Push::send_whole)
     }
 
     /// A push that is over stays over.
@@ -158,6 +177,9 @@ impl Pushes {
         let Some(push) = find(&mut pushes, file) else {
             return;
         };
+        if push.send_whole() {
+            return;
+        }
         let percent = match push.state {
             PushState::Downloading { percent } => percent,
             _ => 0,
@@ -204,9 +226,21 @@ impl Pushes {
 }
 
 impl Push {
+    fn send_whole(&mut self) -> bool {
+        let Some(whole) = self.whole.take() else {
+            return false;
+        };
+        log::info!("device {} did not take the delta", self.node);
+        self.image = whole;
+        self.size.0 = self.size.1;
+        self.set(PushState::WaitingForDevice);
+        true
+    }
+
     fn set(&mut self, state: PushState) {
         if state.is_final() {
             self.image = Arc::default();
+            self.whole = None;
         }
         self.state = state;
     }
@@ -354,6 +388,7 @@ mod tests {
             product_id: 2,
             version: 5,
             image: b"0123456789".to_vec(),
+            delta: None,
         }
     }
 
@@ -388,6 +423,26 @@ mod tests {
         assert!(!pushes.confirmed(id));
         pushes.installed(8, 5);
         assert!(pushes.confirmed(id));
+    }
+
+    #[test]
+    fn a_device_that_does_not_take_a_delta_gets_the_whole_update() {
+        let pushes = Pushes::default();
+        let delta = Some(b"abc".to_vec());
+        let id = pushes.start(Offer { delta, ..offer(7) }, [7; 16]).unwrap();
+        assert_eq!(pushes.size_of(id), Some((3, 10)));
+        let mut buf = [0; 16];
+        let file = pushes.query(7, 1, 2, 4).unwrap().file.into_bytes();
+        assert_eq!(pushes.read(&file, 0, &mut buf).unwrap(), 3);
+
+        pushes.stopped(&file, false);
+        assert_eq!(pushes.state(id), Some(PushState::WaitingForDevice));
+        assert_eq!(pushes.size_of(id), Some((10, 10)));
+        let file = pushes.query(7, 1, 2, 4).unwrap().file.into_bytes();
+        assert_eq!(pushes.size(&file), Some(10));
+        assert_eq!(pushes.read(&file, 0, &mut buf).unwrap(), 10);
+        pushes.stopped(&file, false);
+        assert!(matches!(pushes.state(id), Some(PushState::Failed(_))));
     }
 
     #[test]

@@ -7,8 +7,11 @@
 //! Also home to the other byte-exact OTA / provisioning formats:
 //! * [`ota_envelope`] — signed `MFFW` / `MFOT` envelopes (128-byte `mf_ota_header_t`),
 //! * [`matter_ota`] — CSA Matter `.ota` image files (`0x1BEEF11E`),
+//! * [`delta`] — `MFD1`, an envelope as the difference to the firmware a device runs,
 //! * [`nvs`] — ESP-IDF NVS v2 partition images (the `fctry.bin` verify-key partition).
 
+pub mod delta;
+mod firmware_store;
 mod header;
 pub mod matter_ota;
 pub mod nvs;
@@ -16,6 +19,8 @@ pub mod ota_envelope;
 mod sections;
 mod sign;
 
+pub use delta::{apply_delta, firmware_id, make_delta, takes_delta};
+pub use firmware_store::FirmwareStore;
 pub use header::LogicHeader;
 pub use matter_ota::{
     is_matter_ota, pack_matter_ota, parse_matter_ota, MatterOtaFile, MatterOtaHeader,

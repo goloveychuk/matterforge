@@ -22,7 +22,7 @@ typedef struct {
     mf_light_t state;
 } light_t;
 
-static light_t s_lights[MF_MAX_ENDPOINTS]; /* every endpoint: a hot reload can link one that was not linked before */
+static light_t s_lights[MF_MAX_ENDPOINTS]; /* every endpoint: another bundle can link one that was not linked before */
 static uint16_t s_count;
 
 static void follow(light_t *l);

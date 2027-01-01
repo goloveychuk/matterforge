@@ -110,6 +110,12 @@ pub fn pack_ota_envelope(
     .map_err(js_err)
 }
 
+/// A signed `MFOT` / `MFFW` as the difference to the `firmware.bin` that the device runs (`MFD1`).
+#[wasm_bindgen]
+pub fn make_delta(base: &[u8], update: &[u8]) -> Result<Vec<u8>, JsValue> {
+    core::make_delta(base, update).map_err(js_err)
+}
+
 /// CSA Matter `.ota` (`0x1BEEF11E`, SHA-256 digest) around a signed payload.
 #[wasm_bindgen]
 pub fn wrap_matter_ota(

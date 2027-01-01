@@ -3,7 +3,6 @@
  *
  * - Full flash (USB): bootloader 0x0, partition table 0x8000, ota_data 0x16000, fctry 0x18000, firmware.bin 0x20000,
  *   logic.lbc 0x3E0000 (stub flasher, deflate, MD5 read-back verification).
- * - Logic only (USB): just the 64 KiB logic_a slot at 0x3E0000 — firmware.bin is untouched, done in < 1 s.
  * - Factory reset: the `nvs` partition (0x9000) is overwritten with 0xFF, dropping Matter fabrics, the Thread
  *   dataset and the endpoint map. A device that still holds a fabric keeps BLE commissioning off, so a re-flash
  *   without it cannot be paired again.

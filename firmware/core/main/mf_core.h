@@ -3,7 +3,7 @@
  *
  *   hw_irq_dispatch_task  debounced HAL events (GPIO click, UART frame) -> EventBus
  *   matter_task           Bridge/Aggregator EP1, bridged endpoint lifecycle, attribute writes (chip stack lock)
- *   vm_task               owns mquickjs + routes: EventBus routing, timers, periodic routes, hot reload, rollback
+ *   vm_task               owns mquickjs + routes: EventBus routing, timers, periodic routes, rollback
  *   CHIP task             Matter stack; also drives the linked light outputs (light_link.cpp), so they need no VM
  *   ota_storage_task      30 s health gate (logic slot + firmware image, rolled back together), kv write-back
  *
@@ -94,30 +94,8 @@ bool event_bus_in_attr_event(void);
 
 /* ---- vm_task ---- */
 
-typedef enum { VM_MSG_EVENT = 1, VM_MSG_RELOAD = 2 } vm_msg_type_t;
-
-typedef struct {
-    int slot;
-    const mf_logic_view_t *view;
-    bool *reboot;
-    char *msg;
-    size_t msg_len;
-    esp_err_t result;
-    SemaphoreHandle_t done;
-} vm_reload_req_t;
-
-typedef struct {
-    uint8_t type;
-    union {
-        mf_event_t ev;
-        vm_reload_req_t *reload;
-    };
-} vm_msg_t;
-
-extern QueueHandle_t g_vm_queue;
+extern QueueHandle_t g_vm_queue; /* mf_event_t */
 void vm_task_start(void);
-/* mf_ota hook: hands the verified slot to vm_task and waits for the live reload result */
-esp_err_t vm_apply_slot(int slot, const mf_logic_view_t *view, bool *reboot, char *msg, size_t msg_len);
 size_t vm_status_json(char *buf, size_t len);
 /* For the health gate: slot currently executing and when it was loaded (esp_timer µs), -1 = none */
 int vm_running_slot(int64_t *loaded_at_us);

@@ -2,7 +2,7 @@
  * Matter side of the unified OTA engine:
  *
  *   MfConfigurationManager  BasicInformation SoftwareVersion(String) = mf_ota sw_ver (NVS mf_ota/sw_ver, never 0),
- *                           so MTLG, MFFW and MFOT updates all advance the version DefaultOTARequestor reports.
+ *                           so every update advances the version DefaultOTARequestor reports.
  *   MfOtaImageProcessor     strips the CSA 0x1BEEF11E header (OTAImageHeaderParser), checks PayloadSize + SHA-256
  *                           ImageDigest, and streams the payload into mf_ota_begin/write/finalize/apply. Unlike the
  *                           stock ESP32 OTAImageProcessorImpl it never writes an unsigned 0xE9 image.
@@ -176,6 +176,9 @@ private:
     {
         if (mSessionOpen) mf_ota_abort_src(MF_OTA_SRC_MATTER);
         if (mShaActive) mbedtls_sha256_free(&mSha);
+        SystemLayer().CancelTimer(Unpack, this);
+        mInput = ByteSpan();
+        mUnpacking = mFinalizeWaits = mApplyWaits = false;
         mHeaderParser.Clear();
         ReleaseBlock();
         mSessionOpen = mShaActive = mFinalized = mSeqChecked = false;
@@ -250,24 +253,49 @@ private:
             if (!self->mSessionOpen || self->mPayloadDone + block.size() > self->mPayloadSize)
                 return self->Fail(CHIP_ERROR_BUFFER_TOO_SMALL, "more data than the OTA header PayloadSize");
             mbedtls_sha256_update(&self->mSha, block.data(), block.size());
-            if (mf_ota_write(block.data(), block.size(), &err) != ESP_OK) {
+            self->mPayloadDone += block.size();
+            self->mParams.downloadedBytes += block.size();
+        }
+        self->mInput = block;
+        Unpack(nullptr, self);
+    }
+
+    /* One block of a delta can rebuild the whole firmware, which takes far longer than the CHIP task may be busy: it has
+     * to acknowledge the block. So this comes back until the block is used up, and only then asks for the next one. */
+    static void Unpack(System::Layer *, void *ctx)
+    {
+        auto *self = static_cast<MfOtaImageProcessor *>(ctx);
+        const char *err = nullptr;
+        size_t used = 0;
+        bool more = false;
+        self->mUnpacking = false;
+        if (self->mSessionOpen) {
+            if (mf_ota_write(self->mInput.data(), self->mInput.size(), &used, &more, &err) != ESP_OK) {
                 self->mSessionOpen = false; /* the engine already dropped the session */
                 return self->Fail(CHIP_ERROR_WRITE_FAILED, err);
             }
-            self->mPayloadDone += block.size();
-            self->mParams.downloadedBytes += block.size();
-            if (!self->mSeqChecked) {
-                uint32_t seq = mf_ota_session_seq();
-                if (seq) {
-                    self->mSeqChecked = true;
-                    /* Otherwise ConfirmCurrentImage() can never match and providers would re-offer the image */
-                    if (seq != self->mCsaVersion)
-                        return self->Fail(CHIP_ERROR_INVALID_ARGUMENT,
-                                          "CSA SoftwareVersion must equal the signed ota_seq of the payload");
-                }
+            self->mInput = self->mInput.SubSpan(used);
+            uint32_t seq = self->mSeqChecked ? 0 : mf_ota_session_seq();
+            if (seq) {
+                self->mSeqChecked = true;
+                /* Otherwise ConfirmCurrentImage() can never match and providers would re-offer the image */
+                if (seq != self->mCsaVersion)
+                    return self->Fail(CHIP_ERROR_INVALID_ARGUMENT,
+                                      "CSA SoftwareVersion must equal the signed ota_seq of the payload");
             }
         }
-        (void)self->mDownloader->FetchNextData();
+        if (more) {
+            self->mUnpacking = true;
+            if (SystemLayer().StartTimer(System::Clock::Milliseconds32(kUnpackPauseMs), Unpack, self) != CHIP_NO_ERROR)
+                self->Fail(CHIP_ERROR_NO_MEMORY, "no timer");
+            return;
+        }
+        if (!self->mFinalizeWaits) return (void)self->mDownloader->FetchNextData();
+        /* It was the last block: CHIP does not wait for it */
+        bool apply = self->mApplyWaits;
+        self->mFinalizeWaits = self->mApplyWaits = false;
+        HandleFinalize(reinterpret_cast<intptr_t>(self));
+        if (apply && self->mFinalized) HandleApply(reinterpret_cast<intptr_t>(self));
     }
 
     static void HandleFinalize(intptr_t ctx)
@@ -275,6 +303,10 @@ private:
         auto *self = reinterpret_cast<MfOtaImageProcessor *>(ctx);
         const char *err = nullptr;
         uint8_t digest[32];
+        if (self->mUnpacking) {
+            self->mFinalizeWaits = true;
+            return;
+        }
         if (!self->mSessionOpen || self->mPayloadDone != self->mPayloadSize) {
             ESP_LOGE(TAG, "Matter OTA finalize: payload incomplete (%" PRIu64 "/%" PRIu64 " B)", self->mPayloadDone,
                      self->mPayloadSize);
@@ -301,6 +333,10 @@ private:
     {
         auto *self = reinterpret_cast<MfOtaImageProcessor *>(ctx);
         char msg[128] = "";
+        if (self->mFinalizeWaits) {
+            self->mApplyWaits = true;
+            return;
+        }
         post_ota_state(kOtaApplyInProgress);
         if (!self->mFinalized) {
             ESP_LOGE(TAG, "Matter OTA apply: no verified image");
@@ -324,8 +360,13 @@ private:
         post_ota_state(kOtaDownloadAborted);
     }
 
+    static constexpr uint32_t kUnpackPauseMs = 10;
+
     OTADownloader *mDownloader = nullptr;
     MutableByteSpan mBlock;
+    ByteSpan mInput; /* what is left of mBlock */
+    bool mUnpacking = false;
+    bool mFinalizeWaits = false, mApplyWaits = false;
     OTAImageHeaderParser mHeaderParser;
     mbedtls_sha256_context mSha;
     uint8_t mDigest[32] = {};

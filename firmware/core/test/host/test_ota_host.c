@@ -4,8 +4,8 @@
  *   - streaming verification of synthetic, freshly signed MFFW / MFOT envelopes fed in random chunk sizes
  *   - mf_ota_check_header / mf_ota_check_fw_image policy checks
  *   - MTLG header, Section 1 cluster and signature checks (mf_logic_check_image[_ex])
- *   - the reported SoftwareVersion through logic updates, crashes and rollbacks: the real mf_ota.c and logic_slots.c on
- *     simulated flash (stub/idf.c), where every boot is a process of its own
+ *   - whole updates and deltas through the real mf_ota.c and logic_slots.c on simulated flash (stub/idf.c), where every
+ *     boot is a process of its own: what is in flash afterwards, and firmware, logic and SoftwareVersion after a rollback
  *
  *   firmware/core/test/host/run.sh
  */
@@ -391,22 +391,66 @@ static void test_envelopes(void)
     free(fw);
 }
 
-/* ---- 4. SoftwareVersion after a logic update that fails ---- */
+/* ---- 4. updates on a device ---- */
+
+typedef struct {
+    uint8_t *data;
+    size_t len;
+} blob_t;
+
+static blob_t load(const char *name)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", FIXTURES, name);
+    FILE *f = fopen(path, "rb");
+    blob_t b = {.data = malloc(1 << 18)};
+    if (f) {
+        b.len = fread(b.data, 1, 1 << 18, f);
+        fclose(f);
+    }
+    CHECK(b.len > 0);
+    return b;
+}
 
 static int g_slot;
-static uint32_t g_expect_seq, g_expect_ver, g_update_seq;
+static uint32_t g_expect_seq, g_expect_ver;
+static blob_t g_payload;
+static size_t g_chunk;
+static const char *g_refusal; /* part of the error, NULL = accepted */
+static bool g_saw_more;
 
-/* Like vm_task: picks the logic and resolves a rollback before anything reads the version */
+/* Like app_main and vm_task */
 static void start_device(void)
 {
     mf_logic_view_t view;
     const char *err;
+    g_failures = 0; /* of this boot */
     CHECK(mf_logic_init() == ESP_OK);
-    CHECK(mf_ota_init(NULL) == ESP_OK);
+    CHECK(mf_ota_init() == ESP_OK);
     esp_err_t selected = mf_logic_select_boot(&g_slot, &view, &err);
-    mf_ota_resolve_logic_rollback();
     CHECK((selected == ESP_OK ? view.bundle_seq : 0) == g_expect_seq);
     CHECK(mf_ota_get_sw_ver() == g_expect_ver);
+}
+
+/* Like a transport. Returns NULL or the error. */
+static const char *receive(blob_t p, mf_ota_result_t *res)
+{
+    const char *err = NULL;
+    if (mf_ota_begin(MF_OTA_SRC_MATTER, p.len, &err) != ESP_OK) return err;
+    for (size_t off = 0; off < p.len;) {
+        size_t n = p.len - off < g_chunk ? p.len - off : g_chunk, used;
+        bool more;
+        for (size_t done = 0;; g_saw_more = true) {
+            if (mf_ota_write(p.data + off + done, n - done, &used, &more, &err) != ESP_OK) return err;
+            done += used;
+            if (!more) {
+                CHECK(done == n);
+                break;
+            }
+        }
+        off += n;
+    }
+    return mf_ota_finalize(res, &err) == ESP_OK ? NULL : err;
 }
 
 static int app_idle(void)
@@ -415,38 +459,61 @@ static int app_idle(void)
     return g_failures;
 }
 
+/* Passes the health gate */
+static void confirm(void)
+{
+    esp_ota_mark_app_valid_cancel_rollback();
+    mf_ota_firmware_confirmed();
+    if (g_expect_seq) mf_logic_mark_healthy(g_slot);
+}
+
 static int app_healthy(void)
 {
     start_device();
-    mf_logic_mark_healthy(g_slot);
+    confirm();
     return g_failures;
 }
 
 static int app_update(void)
 {
-    static const uint32_t on_off[] = {0x0006};
-    uint8_t mtlg[512];
-    const char *err = NULL;
-    char msg[64];
     mf_ota_result_t res;
+    char msg[64];
     start_device();
-    if (g_expect_seq) mf_logic_mark_healthy(g_slot);
-    size_t len = build_mtlg(mtlg, g_update_seq, on_off, 1);
-    CHECK(mf_ota_begin(MF_OTA_SRC_MATTER, len, &err) == ESP_OK);
-    CHECK(mf_ota_write(mtlg, len, &err) == ESP_OK);
-    CHECK(mf_ota_finalize(&res, &err) == ESP_OK);
-    CHECK(mf_ota_apply(&res, msg, sizeof(msg)) == ESP_OK && res.reboot);
-    CHECK(mf_ota_get_sw_ver() == g_update_seq);
+    confirm();
+    const char *err = receive(g_payload, &res);
+    if (g_refusal) {
+        CHECK(err && strstr(err, g_refusal));
+        if (err && !strstr(err, g_refusal)) fprintf(stderr, "  %s\n", err);
+        return g_failures;
+    }
+    CHECK(err == NULL);
+    if (err) {
+        fprintf(stderr, "  %s\n", err);
+        return g_failures;
+    }
+    CHECK(res.delta == !memcmp(g_payload.data, "MFD1", 4) && res.bytes == g_payload.len);
+    CHECK(!res.delta || g_saw_more || g_chunk < 1000);
+    CHECK(mf_ota_apply(&res, msg, sizeof(msg)) == ESP_OK);
+    CHECK(mf_ota_get_sw_ver() == res.ota_seq && mf_ota_reboot_pending());
     return g_failures;
 }
 
-/* The third watchdog trip, without a restart */
-static int app_watchdog(void)
+/* Nothing but what was signed gets through: a changed bit can still give that, if nothing depends on it */
+static int app_damaged(void)
 {
+    mf_ota_result_t res;
     start_device();
-    mf_logic_set_state(g_slot, MF_SLOT_INVALID);
-    mf_ota_resolve_logic_rollback();
-    CHECK(mf_ota_get_sw_ver() == g_update_seq);
+    if (receive(g_payload, &res) == NULL) CHECK(res.ota_seq == 20 && mf_ota_get_sw_ver() == 1);
+    return g_failures;
+}
+
+/* An update that fails its trial while the other image is still there */
+static int app_update_on_trial(void)
+{
+    mf_ota_result_t res;
+    start_device();
+    const char *err = receive(g_payload, &res);
+    CHECK(err && strstr(err, "health gate"));
     return g_failures;
 }
 
@@ -458,52 +525,126 @@ static void boot(esp_reset_reason_t why, int (*app)(void), uint32_t seq, uint32_
     CHECK(idf_boot(why, app) == 0);
 }
 
-static void blank_device(void)
+/* Flashed over USB with `firmware` and no logic */
+static void new_device(blob_t firmware)
 {
     uint8_t pk[32], dummy[64];
+    uint16_t pid = PID;
     test_sign(dummy, pk, k_seed, NULL, 0);
     idf_erase_all();
+    memcpy(idf_ota(0), firmware.data, firmware.len);
     nvs_set("mf", "logic_pubkey", pk, sizeof(pk));
+    nvs_set("mf", "product_id", &pid, sizeof(pid));
     g_linked_mask = 1u << mf_cluster_canonical_bit(0x0006);
 }
 
-static void test_versions(void)
+static void refuse(blob_t payload, const char *why)
 {
-    /* A crash on trial: back to the previous logic and its version, also after further boots */
-    blank_device();
-    g_update_seq = 10;
+    g_payload = payload;
+    g_refusal = why;
     boot(ESP_RST_SW, app_update, 0, 1);
-    g_update_seq = 20;
+    g_refusal = NULL;
+}
+
+/* The same flash afterwards, whether the update comes whole or as a delta, in any pieces */
+static void test_delta(blob_t base, blob_t whole, blob_t delta)
+{
+    size_t fw_len = (size_t)whole.data[84] | (size_t)whole.data[85] << 8;
+    const size_t chunks[] = {1, 7, 1000, 1024, 1 << 20};
+    for (size_t i = 0; i < 2 * sizeof(chunks) / sizeof(chunks[0]); i++) {
+        g_payload = i % 2 ? whole : delta;
+        g_chunk = chunks[i / 2];
+        new_device(base);
+        boot(ESP_RST_SW, app_update, 0, 1);
+        CHECK(memcmp(idf_ota(1), whole.data + MF_OTA_HEADER_LEN, fw_len) == 0);
+        CHECK(memcmp(idf_ota(0), base.data, base.len) == 0);
+        boot(ESP_RST_SW, app_healthy, 20, 20);
+        boot(ESP_RST_PANIC, app_idle, 20, 20);
+    }
+    printf("MFD1 (%zu B for %zu B) gives the same flash as the whole MFOT\n", delta.len, whole.len);
+}
+
+static void test_refusals(blob_t base, blob_t delta)
+{
+    const uint32_t on_off[] = {0x0006};
+    uint8_t mtlg[512];
+    g_chunk = 1024;
+    new_device(base);
+    refuse((blob_t){mtlg, build_mtlg(mtlg, 30, on_off, 1)}, "logic alone");
+    refuse(base, "raw firmware.bin");
+    CHECK(idf_ota(1)[0] == 0xFF);
+
+    /* Other firmware runs here: refused before anything is written */
+    blob_t other = {malloc(base.len), base.len};
+    memcpy(other.data, base.data, base.len);
+    other.data[base.len - 1] ^= 1;
+    new_device(other);
+    refuse(delta, "mf-delta-1");
+    CHECK(idf_ota(1)[0] == 0xFF);
+    free(other.data);
+
+    /* A delta is not signed, but what it gives is. Every refusal leaves the running firmware alone. */
+    blob_t bad = {malloc(delta.len), delta.len};
+    new_device(base);
+    for (size_t i = 4; i < delta.len; i += 13) {
+        memcpy(bad.data, delta.data, delta.len);
+        bad.data[i] ^= 0x10;
+        g_payload = bad;
+        boot(ESP_RST_SW, app_damaged, 0, 1);
+    }
+    free(bad.data);
+    CHECK(memcmp(idf_ota(0), base.data, base.len) == 0);
+    g_payload = delta;
+    boot(ESP_RST_SW, app_update, 0, 1);
+    boot(ESP_RST_SW, app_healthy, 20, 20);
+    printf("logic alone, foreign and damaged deltas are refused, and a good one works after them\n");
+}
+
+static void test_rollback(blob_t base)
+{
+    const uint32_t on_off[] = {0x0006};
+    uint32_t mask = 1u << mf_cluster_canonical_bit(0x0006);
+    uint8_t mtlg[3][512], *buf[3];
+    blob_t update[3];
+    for (int i = 0; i < 3; i++) {
+        uint32_t seq = 10 * (uint32_t)(i + 1);
+        size_t n = build_mtlg(mtlg[i], seq, on_off, 1);
+        buf[i] = malloc(MF_OTA_HEADER_LEN + base.len + n);
+        update[i].data = buf[i];
+        update[i].len = build_envelope(buf[i], "MFOT", seq, base.data, (uint32_t)base.len, mtlg[i], (uint32_t)n, mask);
+    }
+    g_chunk = 1024;
+    new_device(base);
+    g_payload = update[0];
+    boot(ESP_RST_SW, app_update, 0, 1);
+    boot(ESP_RST_SW, app_healthy, 10, 10);
+
+    /* A crash on trial: back to the firmware, logic and version before, also after further boots */
+    g_payload = update[1];
     boot(ESP_RST_SW, app_update, 10, 10);
-    boot(ESP_RST_SW, app_idle, 20, 20);
+    g_payload = update[2];
+    boot(ESP_RST_SW, app_update_on_trial, 20, 20);
     boot(ESP_RST_PANIC, app_idle, 10, 10);
     boot(ESP_RST_SW, app_idle, 10, 10);
-    /* The next update works, and a crash after its trial is no reason to go back */
-    g_update_seq = 30;
+
+    /* The next one works, and a crash after its trial is no reason to go back */
+    g_payload = update[2];
     boot(ESP_RST_SW, app_update, 10, 10);
     boot(ESP_RST_SW, app_healthy, 30, 30);
     boot(ESP_RST_PANIC, app_idle, 30, 30);
+    for (int i = 0; i < 3; i++) free(buf[i]);
+    printf("firmware, logic and SoftwareVersion go back together OK\n");
+}
 
-    /* Too many boots without passing the trial */
-    g_update_seq = 40;
-    boot(ESP_RST_SW, app_update, 30, 30);
-    for (int i = 0; i < CONFIG_MF_LOGIC_MAX_BOOT_ATTEMPTS; i++) boot(ESP_RST_SW, app_idle, 40, 40);
-    boot(ESP_RST_SW, app_idle, 30, 30);
-
-    /* The watchdog, which goes back without a restart */
-    g_update_seq = 50;
-    boot(ESP_RST_SW, app_update, 30, 30);
-    g_update_seq = 30;
-    boot(ESP_RST_SW, app_watchdog, 50, 50);
-    boot(ESP_RST_SW, app_idle, 30, 30);
-
-    /* The first logic of a device fails: there is none to go back to */
-    blank_device();
-    g_update_seq = 10;
-    boot(ESP_RST_SW, app_update, 0, 1);
-    boot(ESP_RST_SW, app_idle, 10, 10);
-    boot(ESP_RST_PANIC, app_idle, 0, 1);
-    printf("SoftwareVersion follows logic rollbacks (crash, boot attempts, watchdog) OK\n");
+static void test_device(void)
+{
+    blob_t base = load("base.bin"), whole = load("update.mfot"), delta = load("update.mfd1");
+    test_delta(base, whole, delta);
+    test_refusals(base, delta);
+    test_rollback(base);
+    free(base.data);
+    free(whole.data);
+    free(delta.data);
 }
 
 int main(void)
@@ -511,7 +652,7 @@ int main(void)
     test_rfc8032();
     test_large_stream();
     test_envelopes();
-    test_versions();
+    test_device();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }
