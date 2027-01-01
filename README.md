@@ -117,15 +117,16 @@ node packages/web/build.ts                      # once, and after changes to the
 matterforge serve --projects ~/my-devices       # prints a link: open it. Default: the current directory
 ```
 
-This is the server mode. The page lists the folders in `--projects` that have a `device.ts`, and the devices on the fabric.
-**Update** builds and sends in one click. Each folder is a project like `matterforge init` makes, so other editors and the CLI
-work on the same files. An edit from elsewhere shows up in the browser within seconds; if both sides changed the file, the IDE
-asks. Signing keys are in `<name>/.matterforge` too, and a deleted device moves to `.trash`.
+This is the server mode. The page lists the folders in `--projects` that have a `device.ts`, and the boards on the fabric that
+run them. **Update** builds and sends in one click, **Add running board** pairs one that is on another fabric, and the menu of a
+board opens pairing for other apps with a QR code. Each folder is a project like `matterforge init` makes, so other editors and
+the CLI work on the same files. An edit from elsewhere shows up in the browser within seconds; if both sides changed the file,
+the IDE asks. Signing keys are in `<name>/.matterforge` too, and a deleted device moves to `.trash`.
 
 - **The link controls the devices.** The server only listens on this computer and needs the token in the link, which is kept in
   the fabric directory.
 - **Devices and keys that an older version left in the browser** show up under "Still in this browser", to be moved to the server.
-  Those of another address, like the public site, are exported there and imported in the Signing key tab.
+  Those of another address, like the public site, are exported there and imported in the Settings of the device.
 - SDKs are taken from `~/.matterforge/sdk/<target>` and `dist/sdks/<target>`, or downloaded with `--sdks <list>`.
 - While the server runs, `matterforge fabric` cannot use the same fabric.
 - Development: `node packages/web/build.ts --serve`, while `matterforge serve` runs on its default port.
@@ -140,7 +141,7 @@ does not have to run at that moment.
   `fctry` partition of the board: the server does not keep the key, and the `fctry.bin` of a build does not have it.
 - A board that is flashed again stays the same device. One that was paired with a code before gets a new entry; remove the old
   one.
-- **Remove** in the list of devices erases the key on the board as well. A factory reset does not: the board joins again after it is
+- **Remove** in the menu of a board erases the key on the board as well. A factory reset does not: the board joins again after it is
   paired again.
 - **Before you give a board away, remove it here.** Like the keys of every other app, this one is not encrypted in flash.
 - Needs firmware built after 1 January 2027, 19:00. `matterforge flash` does not do this: use a code.
@@ -168,7 +169,7 @@ click. Only administrators see it. It needs Home Assistant 2026.11 or newer, on 
 - **Backups of Home Assistant include both**, and whoever has them controls the devices.
 - **To keep the devices of `matterforge serve` on a computer**, stop it and the integration, copy the content of
   `~/.matterforge/fabric` to the directory above, and start the integration. Use a fabric in one place only. Signing keys go in
-  with **Import** in the Signing key tab.
+  with **Import** in the Settings of the device.
 - **USB flashing needs `https://`**: browsers only give pages on `https://` and `localhost` access to USB. Everything else works
   over `http://homeassistant.local:8123`.
 - **Each version is pinned to its firmware SDKs**, by URL and SHA-256. At the first build for a target, Home Assistant downloads
@@ -181,9 +182,24 @@ passes the requests of administrators on to it. [`scripts/package-ha.sh`](script
 their linkers, the web IDE, and the packages that `device.ts` imports. Between releases, the SDKs are in the zip too; `MF_SDKS="esp32c6-thread" scripts/package-ha.sh` takes only
 those that you need.
 
-## The web IDE without `npm install`
+## The web IDE
 
-`node packages/web/build.ts` (Node 24) is the whole build: it strips the types and links the modules. Libraries are copies of
+The start page lists the devices and the boards that run them. A device opens with its code, what the code makes (endpoints,
+wiring, automations), **Install** and the USB logs. It is made for phones first: there, these are tabs.
+
+- **`board` and `radio` in `device.ts` choose the firmware**, `radio: "thread-mtd"` the one for Thread devices on batteries. The
+  Settings of a device change them in the code.
+- **Build debug** makes the same firmware with verbose logs, about 50 KB larger. After installing it over USB, the logs open.
+- **Install** over USB, over Matter (server mode) or as a file builds first if something changed.
+- In web only mode, devices are in the local storage of the browser, and their signing keys in its IndexedDB: export the keys.
+
+State and actions are in [`src/app`](packages/web/src/app), outside of [React](https://react.dev), so that builds and updates go on
+whatever is on the screen; the components are in [`src/ui`](packages/web/src/ui).
+
+### Without `npm install`
+
+`node packages/web/build.ts` (Node 24) is the whole build: it strips the types, compiles JSX with the copy of
+[sucrase](https://github.com/alangpierce/sucrase) that the page uses too, and links the modules. Libraries are copies of
 their [esm.sh](https://esm.sh) builds, downloaded once and checked against the SHA-256 in
 [`vendor.lock.json`](packages/web/vendor.lock.json), so the built page loads nothing from a CDN. To change a version, edit
 `LIBRARIES` in [`build.ts`](packages/web/build.ts) and run it with `--lock`. The firmware SDKs in `packages/web/public/sdks/` are

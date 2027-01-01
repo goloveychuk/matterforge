@@ -4,6 +4,15 @@
  */
 
 export type StepId = "runtime" | "bytecode" | "logic" | "sdk" | "link" | "image" | "send";
+export const STEP_TITLES: Record<StepId, string> = {
+    runtime: "Compile device.ts",
+    bytecode: "Make the bytecode",
+    logic: "Sign the logic",
+    sdk: "Load the firmware SDK",
+    link: "Link the firmware",
+    image: "Make the image and the update",
+    send: "Tell the board",
+};
 export type StepStatus = "running" | "done" | "failed";
 
 export interface Step {

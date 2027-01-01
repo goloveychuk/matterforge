@@ -1,6 +1,7 @@
 /**
- * Builds the web IDE with Node alone, without `npm install`: types are stripped, imports point at the files they mean, and
- * libraries are copies of their esm.sh builds, pinned with their SHA-256 in vendor.lock.json.
+ * Builds the web IDE with Node alone, without `npm install`: types are stripped, JSX is compiled by the copy of sucrase that
+ * the page has too, imports point at the files they mean, and libraries are copies of their esm.sh builds, pinned with their
+ * SHA-256 in vendor.lock.json.
  *
  *   node build.ts                 dist/, for any static host and for `matterforge serve`
  *   node build.ts --out <dir>     the same, elsewhere
@@ -41,12 +42,16 @@ const LIBRARIES: Readonly<Record<string, string>> = {
     "@matter/model": "/@matter/model@0.18.1?bundle",
     "esptool-js": "/esptool-js@0.7.1",
     qrcode: "/qrcode@1.5.4",
+    react: "/react@19.3.1",
+    "react/jsx-runtime": "/react@19.3.1/es2022/jsx-runtime.mjs",
+    "react-dom": "/react-dom@19.3.1",
+    "react-dom/client": "/react-dom@19.3.1/es2022/client.mjs",
     sucrase: "/sucrase@3.35.1?bundle",
     // The published file: the esm.sh build adds a Buffer polyfill that it does not need here
     "es-module-lexer": "/es-module-lexer@3.0.5/dist/lexer.js?raw",
 };
 
-const ENTRIES = ["packages/web/src/main.ts", "packages/web/src/dsl/dsl.worker.ts"];
+const ENTRIES = ["packages/web/src/main.tsx", "packages/web/src/dsl/dsl.worker.ts"];
 /** Of web only mode. */
 const BUILD_WORKER = "packages/web/src/build/build.worker.ts";
 const STYLES = "packages/web/src/styles.css";
@@ -65,8 +70,8 @@ const posixPath = (path: string) => path.split(sep).join("/");
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* libraries                                                                                                         */
 
-/** Imports of a minified esm.sh build. They are absolute, which tells them from similar text in strings. */
-const CDN_IMPORT = /\b(from|import)(\s*\(?\s*)"(\/[^"\n]+)"/g;
+/** Imports of a minified esm.sh build: absolute, or of a module next to it, which tells them from similar text in strings. */
+const CDN_IMPORT = /\b(from|import)(\s*\(?\s*)"(\/[^"\n]+|\.\/[\w.-]+\.mjs)"/g;
 const EXACT = /^\/(?:@[^/@]+\/)?[^/@]+@\d[^/^~]*\/.+/;
 /** @lezer/lr only looks for a debug flag there, behind `typeof process`. */
 const NO_PROCESS = "/node/process.mjs";
@@ -108,12 +113,13 @@ async function lock(): Promise<void> {
         }
         const code = await fetchText(path);
         const imports: Record<string, string> = {};
-        for (const [, , , specifier] of code.matchAll(CDN_IMPORT)) {
+        for (const [, , , written] of code.matchAll(CDN_IMPORT)) {
+            const specifier = written.startsWith(".") ? posix.join(posix.dirname(path), written) : written;
             // Our version of a library is the only one: with two copies of CodeMirror's state, the editor does not work
             const module = out.libraries[packageOf(specifier)] ?? (await resolveModule(specifier));
-            imports[specifier] = EXACT.test(specifier) ? specifier : module;
+            imports[written] = EXACT.test(specifier) ? specifier : module;
             if (module !== NO_PROCESS) {
-                queue.push(imports[specifier]);
+                queue.push(imports[written]);
             }
         }
         out.modules[path] = { sha256: sha256(code), imports };
@@ -140,10 +146,8 @@ function vendorFile(path: string): string {
     return path.slice(1).replace(/\?.*$/, "").replace(/\.json$/, ".json.js").replace(/\.mjs$/, ".js");
 }
 
-async function vendorModule(path: string): Promise<string> {
-    if (path === NO_PROCESS) {
-        return "export default undefined;\n";
-    }
+/** A module as the CDN has it. */
+async function vendorSource(path: string): Promise<string> {
     const entry = locked().modules[path];
     const cached = join(CACHE, entry.sha256);
     let code = existsSync(cached) ? readFileSync(cached, "utf8") : undefined;
@@ -156,10 +160,19 @@ async function vendorModule(path: string): Promise<string> {
         mkdirSync(CACHE, { recursive: true });
         writeFileSync(cached, code);
     }
+    return code;
+}
+
+async function vendorModule(path: string): Promise<string> {
+    if (path === NO_PROCESS) {
+        return "export default undefined;\n";
+    }
+    const { imports } = locked().modules[path];
+    const code = await vendorSource(path);
     const from = posix.dirname(vendorFile(path));
     return code
         .replace(CDN_IMPORT, (_, keyword: string, gap: string, specifier: string) => {
-            const to = posix.relative(from, vendorFile(entry.imports[specifier]));
+            const to = posix.relative(from, vendorFile(imports[specifier]));
             return `${keyword}${gap}"${to.startsWith(".") ? to : `./${to}`}"`;
         })
         .replace(/\n?\/\/# sourceMappingURL=.*\s*$/, "\n");
@@ -191,10 +204,27 @@ function target(specifier: string, from: string): string {
     return `vendor/${vendorFile(library)}`;
 }
 
-/** `x.ts` → `x.js`, `x.ts?raw` → `x.ts.raw.js`, `x.json?pins` → `x.json.pins.js`. */
-const outputName = (path: string) => path.replace(/\?(raw|pins)$/, ".$1.js").replace(/\.ts$/, ".js");
+/** `x.ts` and `x.tsx` → `x.js`, `x.ts?raw` → `x.ts.raw.js`, `x.json?pins` → `x.json.pins.js`. */
+const outputName = (path: string) => path.replace(/\?(raw|pins)$/, ".$1.js").replace(/\.tsx?$/, ".js");
 
-function compile(path: string): { code: string; imports: string[] } {
+let sucrase: Promise<typeof import("sucrase")> | undefined;
+
+/** Node strips types, but leaves JSX. */
+async function compileJsx(source: string, filePath: string): Promise<string> {
+    sucrase ??= vendorSource(locked().libraries.sucrase).then(code => import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`));
+    const { code } = (await sucrase).transform(source, {
+        transforms: ["typescript", "jsx"],
+        jsxRuntime: "automatic",
+        production: true,
+        disableESTransforms: true,
+        keepUnusedImports: true,
+        filePath,
+    });
+    // Its own import goes in front of the first line, which can be an import too
+    return code.replace(/^import \{[^}]*\} from "react\/jsx-runtime";/, "$&\n");
+}
+
+async function compile(path: string): Promise<{ code: string; imports: string[] }> {
     const imports: string[] = [];
     const link = (specifier: string) => {
         const to = target(specifier, path);
@@ -203,7 +233,7 @@ function compile(path: string): { code: string; imports: string[] } {
         return url.startsWith(".") ? url : `./${url}`;
     };
     const source = readFileSync(join(REPO, path), "utf8");
-    const code = stripTypeScriptTypes(source, { mode: "strip" })
+    const code = (path.endsWith(".tsx") ? await compileJsx(source, path) : stripTypeScriptTypes(source, { mode: "strip" }))
         .replace(STATIC_IMPORT, (_, head: string, specifier: string) => `${head}"${link(specifier)}"`)
         .replace(DYNAMIC_IMPORT, (_, specifier: string) => `import("${link(specifier)}")`)
         .replace(WORKER_URL, (_, file: string) => `new URL("${file}.js", import.meta.url)`);
@@ -250,8 +280,8 @@ async function appFile(name: string): Promise<string | Uint8Array | undefined> {
     if (MF_WASM.includes(name) || name === STYLES) {
         return existsSync(join(REPO, name)) ? readFileSync(join(REPO, name)) : undefined;
     }
-    const source = name.replace(/\.js$/, ".ts");
-    return /^packages\/(web|sdk|drivers)\//.test(name) && existsSync(join(REPO, source)) ? compile(source).code : undefined;
+    const source = [".ts", ".tsx"].map(ext => name.replace(/\.js$/, ext)).find(path => existsSync(join(REPO, path)));
+    return source && /^packages\/(web|sdk|drivers)\//.test(name) ? (await compile(source)).code : undefined;
 }
 
 async function build(out: string, serverOnly: boolean): Promise<void> {
@@ -267,7 +297,7 @@ async function build(out: string, serverOnly: boolean): Promise<void> {
         } else if (MF_WASM.includes(path)) {
             continue;
         } else {
-            const { code, imports } = compile(path);
+            const { code, imports } = await compile(path);
             files.set(name, code);
             queue.push(...imports);
         }

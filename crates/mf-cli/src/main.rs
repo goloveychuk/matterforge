@@ -123,7 +123,7 @@ enum Command {
     /// Update devices over Matter, on Wi-Fi and Thread, and let other apps pair with them. For devices that are in Home
     /// Assistant or Apple Home already.
     Fabric(fabric::FabricArgs),
-    /// Run the web IDE on this computer, with a Devices tab that updates and shares devices over Matter.
+    /// Run the web IDE on this computer, which then updates and shares devices over Matter.
     Serve(serve::ServeArgs),
 }
 

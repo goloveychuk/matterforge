@@ -505,25 +505,29 @@ export const getBuildWarnings = (ir: object) => warnings.get(ir) ?? [];
 }
 
 #[test]
-fn check_accepts_the_esp32h2_board_with_its_thread_default() {
+fn check_accepts_the_esp32h2_board_with_its_thread_default_and_mtd() {
     let dir = init_project("h2-board");
-    std::fs::write(
-        dir.join("device.ts"),
-        r#"import { boards, defineDevice } from "@matterforge/sdk";
-export default defineDevice({ name: "h2", board: boards.esp32h2_devkit }, (dev) => {
-  dev.matter.onOffLight({ id: "light", output: dev.gpioOut({ pin: 22 }) });
-});
-"#,
-    )
-    .unwrap();
-    let out = ok(bin()
-        .current_dir(&dir)
-        .args(["check", "--json"])
-        .output()
-        .unwrap());
-    let summary: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(summary["board"], "esp32h2-devkit");
-    assert_eq!(summary["radio"], "thread");
+    for (radio, expected) in [("", "thread"), (", radio: \"thread-mtd\"", "thread-mtd")] {
+        std::fs::write(
+            dir.join("device.ts"),
+            format!(
+                r#"import {{ boards, defineDevice }} from "@matterforge/sdk";
+export default defineDevice({{ name: "h2", board: boards.esp32h2_devkit{radio} }}, (dev) => {{
+  dev.matter.onOffLight({{ id: "light", output: dev.gpioOut({{ pin: 22 }}) }});
+}});
+"#
+            ),
+        )
+        .unwrap();
+        let out = ok(bin()
+            .current_dir(&dir)
+            .args(["check", "--json"])
+            .output()
+            .unwrap());
+        let summary: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(summary["board"], "esp32h2-devkit");
+        assert_eq!(summary["radio"], expected);
+    }
 }
 
 /// A typo in the directory must not leave a second fabric behind, which would have none of the devices.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chipLabel, TARGETS } from "../src/targets.ts";
+import { chipLabel, targetFor, TARGETS } from "../src/targets.ts";
 
 test("targets: the four ESP32-H2 SDKs are Thread-only and labelled ESP32-H2", () => {
     const h2Targets = TARGETS.filter(t => t.chip === "esp32h2");
@@ -8,6 +8,13 @@ test("targets: the four ESP32-H2 SDKs are Thread-only and labelled ESP32-H2", ()
         h2Targets.map(t => t.id),
         ["esp32h2-thread", "esp32h2-thread-mtd", "esp32h2-thread-debug", "esp32h2-thread-mtd-debug"],
     );
-    assert.ok(h2Targets.every(t => t.radio === "thread" && t.label.startsWith("ESP32-H2 · Thread")));
+    assert.ok(h2Targets.every(t => t.radio.startsWith("thread") && t.label.startsWith("ESP32-H2 · Thread")));
     assert.equal(chipLabel("esp32c6"), "ESP32-C6");
+});
+
+test("the board and radio in device.ts name the SDK, and debug is only a flavour of it", () => {
+    const mtd = { board: "esp32h2-devkit", radio: "thread-mtd" } as const;
+    assert.equal(targetFor(mtd)?.id, "esp32h2-thread-mtd");
+    assert.equal(targetFor(mtd, true)?.id, "esp32h2-thread-mtd-debug");
+    assert.equal(targetFor({ board: "esp32c3-devkit", radio: "wifi" }), undefined);
 });

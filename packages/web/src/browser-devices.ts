@@ -4,44 +4,63 @@
  */
 
 import { DslEvaluator } from "./dsl/client.ts";
-import { projectName, type ProjectsClient } from "./projects.ts";
+import { projectName, type ProjectsClient, type ProjectStore } from "./projects.ts";
 import { exportKey, listProjectKeys, type KeyBackup } from "./storage/keys.ts";
 import { TEMPLATES } from "./templates/index.ts";
 
 export interface BrowserDevice {
-    key: KeyBackup;
+    name: string;
+    /** None if it was never built. */
+    key?: KeyBackup;
     /** Unknown if the device was renamed since. */
-    device?: { source: string; target: string };
+    source?: string;
 }
 
-const MOVED = (project: string) => `matterforge.moved.${project}`;
+const MOVED = (name: string) => `matterforge.moved.${name}`;
 
-export async function browserDevices(): Promise<BrowserDevice[]> {
-    const keys = (await listProjectKeys().catch(() => [])).filter(key => !localStorage.getItem(MOVED(key.project)));
-    if (!keys.length) {
+export async function browserDevices(projects: Pick<ProjectStore, "list">): Promise<BrowserDevice[]> {
+    const keys = await listProjectKeys().catch(() => []);
+    const saved = await projects.list();
+    if (!keys.length && !saved.length) {
         return [];
     }
-    const devices = new Map<string, BrowserDevice["device"]>();
+    // A key is kept under the name that its device.ts makes
     const evaluator = new DslEvaluator();
-    for (const { id, source: original, target } of TEMPLATES) {
-        const source = localStorage.getItem(`matterforge.source.${id}`) ?? original;
+    const nameOf = async (source: string) => {
         const result = await evaluator.evaluate(source);
-        if (result.ok) {
-            devices.set(result.ir.name, { source, target });
+        return result.ok ? result.ir.name : undefined;
+    };
+    const sources = new Map<string, string>();
+    const devices: BrowserDevice[] = [];
+    for (const { name, source } of saved) {
+        const made = await nameOf(source);
+        if (made && !sources.has(made) && keys.some(key => key.project === made)) {
+            sources.set(made, source);
+        } else {
+            devices.push({ name, source });
+        }
+    }
+    for (const { source } of keys.every(key => sources.has(key.project)) ? [] : TEMPLATES) {
+        const made = await nameOf(source);
+        if (made && !sources.has(made)) {
+            sources.set(made, source);
         }
     }
     evaluator.stop();
-    return keys.map(key => ({ key: exportKey(key), device: devices.get(key.project) }));
+    devices.unshift(...keys.map(key => ({ name: key.project, key: exportKey(key), source: sources.get(key.project) })));
+    return devices.filter(({ name }) => !localStorage.getItem(MOVED(name)));
 }
 
 /** The browser keeps its copy, but does not offer it again. */
-export async function moveToServer({ key, device }: BrowserDevice, projects: ProjectsClient): Promise<string> {
-    if (!device) {
+export async function moveToServer({ name, key, source }: BrowserDevice, projects: ProjectsClient): Promise<string> {
+    if (source === undefined) {
         throw new Error("its device.ts is not in this browser");
     }
-    const name = projectName(key.project);
-    await projects.create(name, device.source, device.target);
-    await projects.saveKey(name, key);
-    localStorage.setItem(MOVED(key.project), "1");
-    return name;
+    const moved = projectName(name);
+    await projects.create(moved, source);
+    if (key) {
+        await projects.saveKey(moved, key);
+    }
+    localStorage.setItem(MOVED(name), "1");
+    return moved;
 }

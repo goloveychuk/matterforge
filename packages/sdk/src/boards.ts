@@ -51,7 +51,7 @@ const esp32c6_devkit = {
     chip: "esp32c6",
     title: "ESP32-C6-DevKitC-1",
     flashSizeMb: 8,
-    radios: ["wifi", "thread"],
+    radios: ["wifi", "thread", "thread-mtd"],
     gpio: range(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23),
     reserved: {
         24: "SPI flash (SPICS0)",
@@ -97,7 +97,7 @@ const esp32h2_devkit = {
     chip: "esp32h2",
     title: "ESP32-H2-DevKitM-1",
     flashSizeMb: 4,
-    radios: ["thread"],
+    radios: ["thread", "thread-mtd"],
     gpio: range(0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 22, 23, 24, 25, 26, 27),
     reserved: {
         6: "not bonded out (SiP flash)",

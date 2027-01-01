@@ -41,3 +41,15 @@ export function download(name: string, data: Uint8Array | string, type = "applic
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
+
+const UNITS: readonly [Intl.RelativeTimeFormatUnit, number][] = [["day", 86_400_000], ["hour", 3_600_000], ["minute", 60_000]];
+
+/** "2 hours ago", or the date if it is long ago. */
+export function ago(ms: number, now = Date.now()): string {
+    const since = now - ms;
+    if (since > 7 * 86_400_000) {
+        return new Date(ms).toLocaleDateString();
+    }
+    const [unit, size] = UNITS.find(([, size]) => since >= size) ?? [];
+    return unit && size ? new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(-Math.floor(since / size), unit) : "just now";
+}

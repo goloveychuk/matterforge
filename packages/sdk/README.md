@@ -144,11 +144,11 @@ line comes once the lock has settled, and again when `missed` or `lock_losses` w
 
 | `boards.*` | Chip | Flash | Radios | Notes |
 | --- | --- | --- | --- | --- |
-| `esp32c6_devkit` | ESP32-C6 | 8 MB | `wifi`, `thread` | ESP32-C6-DevKitC-1 |
+| `esp32c6_devkit` | ESP32-C6 | 8 MB | `wifi`, `thread`, `thread-mtd` | ESP32-C6-DevKitC-1 |
 | `esp32c3_devkit` | ESP32-C3 | 4 MB | `wifi` | ESP32-C3-DevKitM-1 (no prebuilt SDK yet) |
-| `esp32h2_devkit` | ESP32-H2 | 4 MB | `thread` | ESP32-H2-DevKitM-1: no Wi-Fi, so `radio` defaults to the board's first radio (`thread`) and `radio: "wifi"` is rejected. The firmware has fewer device endpoints and a smaller JS VM than on the C6: `matterforge build` and the web IDE check the SDK's `limits` / `vm` in `sdk-manifest.json`. |
+| `esp32h2_devkit` | ESP32-H2 | 4 MB | `thread`, `thread-mtd` | ESP32-H2-DevKitM-1: no Wi-Fi, so `radio` defaults to the board's first radio (`thread`) and `radio: "wifi"` is rejected. The firmware has fewer device endpoints and a smaller JS VM than on the C6: `matterforge build` and the web IDE check the SDK's `limits` / `vm` in `sdk-manifest.json`. |
 
-`radio` defaults to the board's first radio (`wifi` on the C6 and C3 boards).
+`radio` is `wifi`, `thread` (Full Thread Device: mains powered, routes), or `thread-mtd` (Minimal Thread Device: never routes, for batteries), and defaults to the board's first radio (`wifi` on C6/C3, `thread` on H2); the board's chip and radio select the `<chip>-<radio>[-debug]` SDK.
 
 ## Lambdas (M2, no AST walking)
 

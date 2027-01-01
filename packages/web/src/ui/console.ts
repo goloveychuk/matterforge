@@ -1,10 +1,8 @@
 /**
- * Live USB serial console: ESP-IDF log lines coloured by level, MatterForge tags (`mf_vm` JS console, `mf_ota`,
- * `mf_logic`) highlighted, and the Matter onboarding payload (QR `MT:…` + manual pairing code) pinned on top.
+ * Live USB serial console: ESP-IDF log lines coloured by level, and MatterForge tags (`mf_vm` JS console, `mf_ota`,
+ * `mf_logic`) highlighted. It also finds the Matter onboarding payload (QR `MT:…` + manual pairing code). Not React: a
+ * board can print faster than that renders.
  */
-
-import { clear, h } from "./dom.ts";
-import { copyText } from "../util/clipboard.ts";
 
 const MAX_LINES = 5000;
 // eslint-disable-next-line no-control-regex
@@ -13,24 +11,42 @@ const LEVEL = /^([EWIDV]) \(\d+\) ([\w.-]+):/;
 const QR = /MT:[0-9A-Z.\-]{19,}/;
 const MANUAL = /Manual pairing code:\s*\[?(\d{11}|\d{21})\]?/i;
 
+export interface Onboarding {
+    qr?: string;
+    manual?: string;
+}
+
+function div(className: string, text = ""): HTMLElement {
+    const element = document.createElement("div");
+    element.className = className;
+    element.textContent = text;
+    return element;
+}
+
 export class SerialConsole {
-    readonly element: HTMLElement;
-    readonly #out: HTMLElement;
-    readonly #pairing: HTMLElement;
+    readonly element = div("console-out mono");
+    /** The device printed its pairing codes, or they are gone with the rest of the text. */
+    onOnboarding: ((codes: Onboarding) => void) | undefined;
     #partial = "";
     #autoscroll = true;
     #lines = 0;
-    #qr?: string;
-    #manual?: string;
+    #codes: Onboarding = {};
 
     constructor() {
-        this.#out = h("div", { class: "console-out mono" });
-        this.#pairing = h("div", { class: "pairing", hidden: true });
-        this.#out.addEventListener("scroll", () => {
-            const el = this.#out;
-            this.#autoscroll = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+        this.element.addEventListener("scroll", () => {
+            const el = this.element;
+            // Without a height it is not on the screen
+            if (el.clientHeight) {
+                this.#autoscroll = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+            }
         });
-        this.element = h("div", { class: "console" }, this.#pairing, this.#out);
+    }
+
+    /** To the end, after it was not on the screen. */
+    shown() {
+        if (this.#autoscroll) {
+            this.element.scrollTop = this.element.scrollHeight;
+        }
     }
 
     write(text: string) {
@@ -43,15 +59,15 @@ export class SerialConsole {
     }
 
     note(text: string, kind: "info" | "warn" | "error" = "info") {
-        this.#append(h("div", { class: `line note ${kind}` }, text));
+        this.#append(div(`line note ${kind}`, text));
     }
 
     clear() {
-        this.#out.replaceChildren();
+        this.element.replaceChildren();
         this.#lines = 0;
-        this.#qr = undefined;
-        this.#manual = undefined;
-        this.#pairing.hidden = true;
+        this.#autoscroll = true;
+        this.#codes = {};
+        this.onOnboarding?.(this.#codes);
     }
 
     #line(line: string) {
@@ -69,38 +85,18 @@ export class SerialConsole {
         const manual = MANUAL.exec(line)?.[1];
         if (qr || manual) {
             classes.push("tag-pairing");
-            this.#qr = qr ?? this.#qr;
-            this.#manual = manual ?? this.#manual;
-            this.#renderPairing();
+            this.#codes = { qr: qr ?? this.#codes.qr, manual: manual ?? this.#codes.manual };
+            this.onOnboarding?.(this.#codes);
         }
-        this.#append(h("div", { class: classes.join(" ") }, line));
-    }
-
-    #renderPairing() {
-        this.#pairing.hidden = false;
-        clear(
-            this.#pairing,
-            h("span", { class: "pairing-title" }, "Matter onboarding"),
-            this.#qr
-                ? h(
-                      "a",
-                      { href: `https://project-chip.github.io/connectedhomeip/qrcode.html?data=${encodeURIComponent(this.#qr)}`, target: "_blank", rel: "noopener" },
-                      `QR ${this.#qr}`,
-                  )
-                : null,
-            this.#manual ? h("span", { class: "mono" }, `manual code ${this.#manual}`) : null,
-            this.#qr ? h("button", { class: "btn small", onclick: () => copyText(this.#qr!) }, "copy") : null,
-        );
+        this.#append(div(classes.join(" "), line));
     }
 
     #append(el: HTMLElement) {
-        this.#out.append(el);
+        this.element.append(el);
         if (++this.#lines > MAX_LINES) {
-            this.#out.firstElementChild?.remove();
+            this.element.firstElementChild?.remove();
             this.#lines--;
         }
-        if (this.#autoscroll) {
-            this.#out.scrollTop = this.#out.scrollHeight;
-        }
+        this.shown();
     }
 }

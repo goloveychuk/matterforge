@@ -3,6 +3,7 @@
   "compilerOptions": {
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "types": ["w3c-web-serial", "node"],
     "allowJs": false,
@@ -14,5 +15,5 @@
       "@matterforge/driver-smart-switch": ["../drivers/smart-switch/index.ts"]
     }
   },
-  "include": ["src/**/*.ts", "scripts/**/*.ts", "build.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "scripts/**/*.ts", "build.ts"]
 }

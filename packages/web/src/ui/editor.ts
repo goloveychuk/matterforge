@@ -3,11 +3,11 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { javascript } from "@codemirror/lang-javascript";
-import { bracketMatching, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
+import { bracketMatching, defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics, type Diagnostic as CmDiagnostic } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { EditorState } from "@codemirror/state";
-import { oneDark } from "@codemirror/theme-one-dark";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
 import {
     crosshairCursor,
     drawSelection,
@@ -23,20 +23,43 @@ import type { Diagnostic } from "../dsl/evaluate.ts";
 export interface DeviceEditor {
     view: EditorView;
     getSource(): string;
+    /** In one step, which undo takes back. */
     setSource(source: string): void;
+    /** Another file, with no history. */
+    open(source: string): void;
+    goTo(line: number, column?: number): void;
     showDiagnostics(diagnostics: readonly Diagnostic[], warnings: readonly string[]): void;
 }
 
-export function createEditor(parent: HTMLElement, onChange: (source: string) => void, onBuild: () => void): DeviceEditor {
-    const view = new EditorView({
-        parent,
-        state: EditorState.create({
-            doc: "",
+const dark = matchMedia("(prefers-color-scheme: dark)");
+/** The layout of styles.css for phones. */
+const narrow = matchMedia("(max-width: 899px)");
+
+const colors = (): Extension =>
+    dark.matches ? [EditorView.theme({}, { dark: true }), syntaxHighlighting(oneDarkHighlightStyle)] : syntaxHighlighting(defaultHighlightStyle);
+const width = (): Extension => (narrow.matches ? EditorView.lineWrapping : [foldGutter(), highlightActiveLineGutter()]);
+
+const theme = EditorView.theme({
+    "&": { height: "100%", color: "var(--ink)", backgroundColor: "var(--surface)" },
+    "&.cm-focused": { outline: "none" },
+    ".cm-scroller": { fontFamily: "var(--mono)", lineHeight: "1.6" },
+    ".cm-gutters": { color: "var(--dim)", backgroundColor: "var(--surface)", border: "none" },
+    ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "var(--hover)" },
+    ".cm-cursor": { borderLeftColor: "var(--accent)", borderLeftWidth: "2px" },
+    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground": { backgroundColor: "var(--selection)" },
+    ".cm-panels, .cm-tooltip": { color: "var(--ink)", backgroundColor: "var(--raised)", border: "1px solid var(--line)" },
+});
+
+export function createEditor(onChange: () => void, onBuild: () => void): DeviceEditor {
+    const colorsNow = new Compartment();
+    const widthNow = new Compartment();
+    const state = (doc: string) =>
+        EditorState.create({
+            doc,
             extensions: [
                 lineNumbers(),
-                highlightActiveLineGutter(),
-                foldGutter(),
                 lintGutter(),
+                widthNow.of(width()),
                 history(),
                 drawSelection(),
                 indentOnInput(),
@@ -49,8 +72,9 @@ export function createEditor(parent: HTMLElement, onChange: (source: string) => 
                 highlightActiveLine(),
                 highlightSelectionMatches(),
                 javascript({ typescript: true }),
-                oneDark,
-                EditorView.theme({ "&": { height: "100%" }, ".cm-scroller": { fontFamily: "var(--mono)" } }),
+                colorsNow.of(colors()),
+                theme,
+                EditorView.contentAttributes.of({ "aria-label": "device.ts", autocapitalize: "off", autocorrect: "off", spellcheck: "false" }),
                 keymap.of([
                     { key: "Mod-Enter", run: () => (onBuild(), true) },
                     { key: "Mod-s", run: () => (onBuild(), true), preventDefault: true },
@@ -64,12 +88,14 @@ export function createEditor(parent: HTMLElement, onChange: (source: string) => 
                 ]),
                 EditorView.updateListener.of(update => {
                     if (update.docChanged) {
-                        onChange(update.state.doc.toString());
+                        onChange();
                     }
                 }),
             ],
-        }),
-    });
+        });
+    const view = new EditorView({ state: state("") });
+    dark.addEventListener("change", () => view.dispatch({ effects: colorsNow.reconfigure(colors()) }));
+    narrow.addEventListener("change", () => view.dispatch({ effects: widthNow.reconfigure(width()) }));
 
     const position = (line: number | undefined, column: number | undefined) => {
         const doc = view.state.doc;
@@ -91,7 +117,14 @@ export function createEditor(parent: HTMLElement, onChange: (source: string) => 
         view,
         getSource: () => view.state.doc.toString(),
         setSource(source) {
-            view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: source } });
+            if (source !== view.state.doc.toString()) {
+                view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: source } });
+            }
+        },
+        open: source => view.setState(state(source)),
+        goTo(line, column) {
+            view.dispatch({ selection: { anchor: position(line, column).from }, effects: EditorView.scrollIntoView(position(line, column).from, { y: "center" }) });
+            view.focus();
         },
         showDiagnostics(diagnostics, warnings) {
             const out: CmDiagnostic[] = diagnostics.map(d => ({ ...position(d.line, d.column), severity: d.severity, message: d.message, source: "MatterForge" }));

@@ -1,14 +1,13 @@
 /** Web only mode: everything in a worker of this tab. */
 
 import type { TargetId } from "../targets.ts";
-import { formatBytes } from "../util/format.ts";
 import type { Built, ShowSteps, Step } from "./builder.ts";
 import type { BuildRequest, WorkerMessage, WorkerRequest } from "./protocol.ts";
 
 export interface WasmBuilderDeps {
     log(text: string): void;
-    /** What is known of the SDK of a target. */
-    sdk(target: TargetId, text: string): void;
+    /** The bytes that a build for a target has to download first, if any. */
+    sdk(target: TargetId, download: number | undefined): void;
 }
 
 export class WasmBuilder {
@@ -21,7 +20,7 @@ export class WasmBuilder {
         this.#worker.onmessage = (ev: MessageEvent<WorkerMessage>) => {
             const msg = ev.data;
             if (msg.type === "sdk") {
-                deps.sdk(msg.target, `SDK ${msg.target} ${msg.bytes ? `${msg.state} (${formatBytes(msg.bytes)})` : "not packaged"}`);
+                deps.sdk(msg.target, msg.state === "missing" ? msg.bytes : undefined);
                 return;
             }
             if (msg.type === "log") {

@@ -343,10 +343,10 @@ impl Api {
         Ok(json!({ "id": node.id, "name": node.name }))
     }
 
-    /// Starts a build. With a `node`, the device gets it as an update.
+    /// Starts a build, with verbose logs if `debug`. With a `node`, the device gets it as an update.
     fn build(self: &Arc<Self>, project: &str, body: &[u8]) -> Result<Value> {
         let body: Value = serde_json::from_slice(body).context("expected JSON")?;
-        let target = body["target"].as_str().map(str::to_string);
+        let debug = body["debug"].as_bool().unwrap_or(false);
         let node = body["node"].as_u64();
         let id = self.builds.start(project)?;
         let (api, project) = (self.clone(), project.to_string());
@@ -360,8 +360,7 @@ impl Api {
             };
             let send: Option<&dyn Fn(Vec<u8>) -> Result<()>> =
                 if node.is_some() { Some(&send) } else { None };
-            api.builds
-                .run(&api.projects, &project, target.as_deref(), send);
+            api.builds.run(&api.projects, &project, debug, send);
         };
         std::thread::Builder::new()
             .name("build".into())

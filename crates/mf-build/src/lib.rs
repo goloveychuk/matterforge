@@ -161,8 +161,8 @@ impl Build {
         } else {
             &ir.radio
         };
-        // thread-mtd is a build of the same radio
-        if sdk.radio.split('-').next() != Some(radio) {
+        // Before there was `thread-mtd`, `thread` was the radio of both
+        if sdk.radio != radio && (radio, sdk.radio.as_str()) != ("thread", "thread-mtd") {
             bail!(
                 "device.ts has radio \"{radio}\", but the SDK {} is for {}",
                 sdk.name(),
@@ -300,6 +300,11 @@ mod tests {
         };
         assert!(refused("chip", "esp32h2".into()).contains("esp32h2"));
         assert!(refused("radio", "wifi".into()).contains("radio"));
+        let battery = build("esp32c6-devkitc-1", "thread-mtd");
+        assert!(battery.link_object(&sdk(fits.clone())).is_ok());
+        let mut routes = fits.clone();
+        routes["radio"] = "thread".into();
+        assert!(battery.link_object(&sdk(routes)).is_err());
         assert!(refused("features", serde_json::json!([])).contains("light_link"));
         let none = serde_json::json!({ "max_device_endpoints": 0 });
         assert!(refused("limits", none).contains("endpoints"));

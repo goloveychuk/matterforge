@@ -2,62 +2,17 @@
 <html lang="en">
     <head>
         <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <meta name="color-scheme" content="dark" />
-        <title>MatterForge IDE</title>
+        <!-- resizes-content: the keyboard of a phone makes the page smaller instead of covering it -->
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+        <meta name="color-scheme" content="light dark" />
+        <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+        <meta name="theme-color" content="#151d1a" media="(prefers-color-scheme: dark)" />
+        <title>MatterForge</title>
         <link rel="stylesheet" href="%APP%/packages/web/src/styles.css" />
-        <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2322c3a6'/><path d='M8 22V10l8 7 8-7v12' stroke='%230b0f14' stroke-width='3' fill='none' stroke-linejoin='round'/></svg>" />
+        <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230b7a5e'/><path d='M8 22V10l8 7 8-7v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linejoin='round'/></svg>" />
     </head>
-    <body data-view="ide">
-        <header class="topbar">
-            <button id="ha-menu" class="btn ghost" title="Home Assistant menu" aria-label="Home Assistant menu" hidden>☰</button>
-            <button id="back" class="btn ide-only" hidden>← Devices</button>
-            <div class="brand"><span class="logo">M</span> MatterForge <span class="dim">IDE</span></div>
-            <label class="field ide-only" id="template-field">Template <select id="template"></select></label>
-            <label class="field ide-only">Target <select id="target"></select></label>
-            <button id="build" class="btn primary ide-only" title="Build (Ctrl/⌘+Enter)">Build</button>
-            <div id="status" class="status ide-only"></div>
-        </header>
-        <section id="home" class="home">
-            <div id="home-note" role="status"></div>
-            <div id="home-projects"></div>
-            <div id="home-devices"></div>
-        </section>
-        <main class="layout">
-            <section class="editor-pane">
-                <div class="pane-head">
-                    <span id="file" class="mono">device.ts</span>
-                    <span id="save-state" class="small dim" role="status"></span>
-                    <span class="dim small">TypeScript is stripped, not type-checked — run <code>matterforge check</code> for full types</span>
-                    <button id="reset-template" class="btn small ghost">Reset template</button>
-                </div>
-                <div id="editor" class="editor"></div>
-            </section>
-            <aside class="side-pane">
-                <nav class="tabs" id="tabs">
-                    <button data-tab="topology" class="active">Topology</button>
-                    <button data-tab="build">Build</button>
-                    <button data-tab="flash">Flash &amp; OTA</button>
-                    <button data-tab="keys">Signing key</button>
-                </nav>
-                <div class="tab-body" id="tab-topology"></div>
-                <div class="tab-body" id="tab-build" hidden></div>
-                <div class="tab-body" id="tab-flash" hidden></div>
-                <div class="tab-body" id="tab-keys" hidden></div>
-            </aside>
-            <section class="console-pane">
-                <div id="console-resizer" class="resizer" role="separator" aria-orientation="horizontal" aria-label="Resize serial console" tabindex="0" title="Drag to resize · double-click to reset"></div>
-                <div class="pane-head">
-                    <span>USB serial console</span>
-                    <span id="serial-state" class="dim small">no device</span>
-                    <span class="spacer"></span>
-                    <button id="console-connect" class="btn small">Connect</button>
-                    <button id="console-reset" class="btn small ghost" title="Pulse EN to reboot into the application">Reset device</button>
-                    <button id="console-clear" class="btn small ghost">Clear</button>
-                </div>
-                <div id="console"></div>
-            </section>
-        </main>
+    <body>
+        <div id="root"><p class="opening dim">Opening MatterForge…</p></div>
         <script type="module" src="%APP%/packages/web/src/main.js"></script>
     </body>
 </html>

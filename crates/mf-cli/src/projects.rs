@@ -24,7 +24,8 @@ const TRASH: &str = ".trash";
 
 pub struct BuildInputs {
     pub device: PathBuf,
-    pub target: Option<String>,
+    /// From before device.ts could say so: its `thread` means `thread-mtd`.
+    pub battery: bool,
     pub key: SigningKey,
     pub sequence: u32,
     pub passcode: u32,
@@ -59,7 +60,6 @@ impl Projects {
             (Method::Get, [name, "key", "backup"]) => self.key(name, true),
             (Method::Put, [name, "key"]) => self.set_key(name, body),
             (Method::Post, [name, "key"]) => self.new_key(name),
-            (Method::Put, [name, "target"]) => self.set_target(name, body),
             (Method::Put, [name, "nodes", node]) => self.link_locked(name, node.parse().ok()?),
             _ => return None,
         })
@@ -74,7 +74,9 @@ impl Projects {
         let (passcode, discriminator) = project.pairing_credentials()?;
         Ok(BuildInputs {
             device: dir.join(SOURCE),
-            target: self.target(name),
+            battery: self
+                .target(name)
+                .is_some_and(|target| target.contains("-thread-mtd")),
             key,
             sequence: project.next_bundle_seq()?.try_into()?,
             passcode,
@@ -119,7 +121,7 @@ impl Projects {
             projects.push(json!({
                 "name": name,
                 "modified": modified as u64,
-                "target": self.target(&name),
+                "source": std::fs::read_to_string(&source).unwrap_or_default(),
                 "nodes": linked.map(|(node, _)| *node).collect::<Vec<_>>(),
             }));
         }
@@ -139,9 +141,6 @@ impl Projects {
         std::fs::create_dir_all(dir.join(STATE_DIR))?;
         std::fs::write(dir.join(".gitignore"), format!("{STATE_DIR}/\n"))?;
         replace(&dir.join(SOURCE), text(&body, "source")?)?;
-        if let Some(target) = body["target"].as_str() {
-            self.save_target(name, target)?;
-        }
         self.read(name)
     }
 
@@ -164,7 +163,13 @@ impl Projects {
         if current["revision"] != body["revision"] && current["source"] != body["source"] {
             return Ok(json!({ "conflict": current }));
         }
-        replace(&self.find(name)?.join(SOURCE), source)?;
+        let dir = self.find(name)?;
+        replace(&dir.join(SOURCE), source)?;
+        match std::fs::remove_file(dir.join(STATE_DIR).join(TARGET_FILE)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
         Ok(json!({ "revision": revision(source) }))
     }
 
@@ -268,24 +273,12 @@ impl Projects {
         Ok(())
     }
 
+    /// Older versions kept the target here, and only there told Thread devices on batteries from others. The page carries
+    /// that over into device.ts, and the next save removes the file.
     fn target(&self, name: &str) -> Option<String> {
         let path = self.dir.join(name).join(STATE_DIR).join(TARGET_FILE);
         let target = std::fs::read_to_string(path).ok()?;
         Some(target.trim().to_string())
-    }
-
-    fn set_target(&self, name: &str, body: &[u8]) -> Result<Value> {
-        let body: Value = serde_json::from_slice(body).context("expected JSON")?;
-        self.find(name)?;
-        self.save_target(name, text(&body, "target")?)?;
-        Ok(json!({}))
-    }
-
-    fn save_target(&self, name: &str, target: &str) -> Result<()> {
-        ensure!(is_name(target), "not a target: {target}");
-        let state = self.dir.join(name).join(STATE_DIR);
-        std::fs::create_dir_all(&state)?;
-        replace(&state.join(TARGET_FILE), &format!("{target}\n"))
     }
 
     fn link_locked(&self, name: &str, node: NodeId) -> Result<Value> {
@@ -384,7 +377,7 @@ mod tests {
     #[test]
     fn an_edit_never_overwrites_one_from_elsewhere() {
         let s = Scratch::new("edit");
-        let made = json!({ "name": "lamp", "source": "1", "target": "esp32c6-thread" });
+        let made = json!({ "name": "lamp", "source": "1" });
         let first = s.call(Method::Post, "", made.clone()).unwrap();
         assert!(s.call(Method::Post, "", made).is_err(), "exists");
 
@@ -400,7 +393,54 @@ mod tests {
         assert_eq!(answer["conflict"]["source"], "from an editor");
         let now = s.call(Method::Get, "lamp", Value::Null).unwrap();
         assert_eq!(now["source"], "from an editor");
-        assert_eq!(now["target"], "esp32c6-thread");
+        assert_eq!(now["target"], Value::Null);
+    }
+
+    #[test]
+    fn legacy_targets_are_read_once_and_removed_on_save() {
+        let s = Scratch::new("legacy-target");
+        let made = json!({ "name": "lamp", "source": "1", "target": "esp32c6-thread-mtd" });
+        let first = s.call(Method::Post, "", made).unwrap();
+        assert_eq!(first["target"], Value::Null);
+        let target = s.0.dir.join("lamp").join(STATE_DIR).join(TARGET_FILE);
+        assert!(!target.exists());
+        std::fs::write(&target, "esp32c6-thread-mtd\n").unwrap();
+        let legacy = s.call(Method::Get, "lamp", Value::Null).unwrap();
+        assert_eq!(legacy["target"], "esp32c6-thread-mtd");
+        let list = s.call(Method::Get, "", Value::Null).unwrap();
+        assert_eq!(list[0]["source"], "1");
+        assert!(list[0].get("target").is_none());
+        assert!(s
+            .0
+            .route(&Method::Put, &["lamp", "target"], b"{}")
+            .is_none());
+
+        let conflict = json!({ "source": "2", "revision": "stale" });
+        assert!(s
+            .call(Method::Put, "lamp", conflict)
+            .unwrap()
+            .get("conflict")
+            .is_some());
+        assert!(target.exists());
+        let edit = json!({ "source": "2", "revision": legacy["revision"] });
+        s.call(Method::Put, "lamp", edit).unwrap();
+        assert!(!target.exists());
+        assert_eq!(
+            s.call(Method::Get, "lamp", Value::Null).unwrap()["target"],
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn list_keeps_projects_with_non_utf8_source() {
+        let s = Scratch::new("non-utf8");
+        s.call(Method::Post, "", json!({ "name": "lamp", "source": "" }))
+            .unwrap();
+        std::fs::write(s.0.dir.join("lamp/device.ts"), [0xff]).unwrap();
+        let list = s.call(Method::Get, "", Value::Null).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["name"], "lamp");
+        assert_eq!(list[0]["source"], "");
     }
 
     #[test]

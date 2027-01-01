@@ -63,6 +63,24 @@ var __mf = {
 "#;
 
 #[test]
+fn ir_validation_accepts_thread_mtd_and_rejects_unknown_radios() {
+    let mut ir: mf_js::DeviceBuildIR = serde_json::from_value(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "mtd",
+        "board": "esp32h2-devkit",
+        "radio": "thread-mtd"
+    }))
+    .unwrap();
+    ir.validate().unwrap();
+    ir.radio = "bluetooth".into();
+    assert!(ir
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("must be \"wifi\", \"thread\" or \"thread-mtd\""));
+}
+
+#[test]
 fn rquickjs_evaluates_typescript_device_into_ir() {
     let eval = evaluate_device(&fixture("living-room"), SdkSource::Embedded).unwrap();
     let ir = &eval.ir;

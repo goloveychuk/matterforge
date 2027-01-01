@@ -67,7 +67,7 @@ export interface DeviceMeta<B extends Board> {
      */
     name: string;
     board: B;
-    /** One of the board's radios; default: the board's first (`"wifi"` on the C6/C3 boards, `"thread"` on the H2 board). */
+    /** Selects the SDK with the board's chip; default: the first radio (`"wifi"` on C6/C3, `"thread"` on H2). */
     radio?: B["radios"][number];
     /** `logic.lbc` bridge_enabled flag. Default `true`. */
     bridge?: boolean;

@@ -4,19 +4,18 @@
  */
 
 import type { DeviceBuildIR } from "@matterforge/sdk";
+import type { Radio } from "../../sdk/src/ir.ts";
 
 /** MCUs with a Core config: the per-chip overrides live in firmware/core/sdkconfig.defaults.core.<mcu>. */
 export type Mcu = "esp32c6" | "esp32h2";
-/** SDK radio flavours; `thread-mtd` is the Minimal Thread Device build of the `thread` radio. */
-type SdkRadio = "wifi" | "thread" | "thread-mtd";
 /** `<mcu>-<radio>[-debug]`: the SDK names of scripts/sdk-matrix.sh (`-debug` appends sdkconfig.defaults.debug). */
-export type TargetId = `${Mcu}-${SdkRadio}` | `${Mcu}-${SdkRadio}-debug`;
+export type TargetId = `${Mcu}-${Radio}` | `${Mcu}-${Radio}-debug`;
 
 export interface Target {
     id: TargetId;
     chip: Mcu;
     /** `defineDevice({ radio })` value this SDK implements. */
-    radio: DeviceBuildIR["radio"];
+    radio: Radio;
     /** Verbose-logging variant (CHIP progress, ESP-IDF info, OpenThread note). */
     debug: boolean;
     label: string;
@@ -37,14 +36,14 @@ const TARGET_IDS: readonly TargetId[] = [
     "esp32h2-thread-mtd-debug",
 ];
 
-const RADIOS: Record<SdkRadio, { label: string; detail: string }> = {
+export const RADIOS: Record<Radio, { label: string; detail: string }> = {
     wifi: { label: "Wi-Fi", detail: "Matter over Wi-Fi 6 (2.4 GHz)" },
-    thread: { label: "Thread FTD", detail: "Full Thread Device: mains-powered router" },
-    "thread-mtd": { label: "Thread MTD", detail: "Minimal Thread Device: battery end device, smallest image" },
+    thread: { label: "Thread", detail: "Full Thread Device: mains-powered, extends the mesh" },
+    "thread-mtd": { label: "Thread (battery)", detail: "Minimal Thread Device: never routes, smallest image" },
 };
 
 /** `esp32h2` → "ESP32-H2". */
-export function chipLabel(chip: Mcu): string {
+export function chipLabel(chip: string): string {
     return chip.toUpperCase().replace(/^ESP32(?=[A-Z])/, "ESP32-");
 }
 
@@ -52,18 +51,17 @@ function describeTarget(id: TargetId): Target {
     const debug = id.endsWith("-debug");
     const base = debug ? id.slice(0, -"-debug".length) : id;
     const chip = base.slice(0, base.indexOf("-")) as Mcu;
-    const sdkRadio = base.slice(chip.length + 1) as SdkRadio;
-    const radio = sdkRadio === "wifi" ? "wifi" : "thread";
-    const logs = `CHIP progress / ESP-IDF info${radio === "thread" ? " / OpenThread note" : ""}`;
+    const radio = base.slice(chip.length + 1) as Radio;
+    const logs = `CHIP progress / ESP-IDF info${radio === "wifi" ? "" : " / OpenThread note"}`;
     return {
         id,
         chip,
         radio,
         debug,
-        label: `${chipLabel(chip)} · ${RADIOS[sdkRadio].label}${debug ? " (debug logs)" : ""}`,
+        label: `${chipLabel(chip)} · ${RADIOS[radio].label}${debug ? " (debug logs)" : ""}`,
         detail: debug
-            ? `${RADIOS[sdkRadio].label} SDK with verbose ${logs} logs for bring-up (~50 KB larger image)`
-            : RADIOS[sdkRadio].detail,
+            ? `${RADIOS[radio].label} SDK with verbose ${logs} logs for bring-up (~50 KB larger image)`
+            : RADIOS[radio].detail,
     };
 }
 
@@ -75,6 +73,11 @@ export function targetById(id: string): Target {
         throw new Error(`unknown target ${id}`);
     }
     return target;
+}
+
+/** The SDK for the board and radio in device.ts. `undefined`: there is none, like for the ESP32-C3. */
+export function targetFor(device: Pick<DeviceBuildIR, "board" | "radio">, debug = false): Target | undefined {
+    return TARGETS.find(t => t.chip === device.board.split("-")[0] && t.radio === device.radio && t.debug === debug);
 }
 
 export const FLASH = {

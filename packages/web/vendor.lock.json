@@ -12,6 +12,10 @@
     "@matter/model": "/@matter/model@0.18.1/es2022/model.bundle.mjs",
     "esptool-js": "/esptool-js@0.7.1/es2022/esptool-js.mjs",
     "qrcode": "/qrcode@1.5.4/es2022/qrcode.mjs",
+    "react": "/react@19.3.1/es2022/react.mjs",
+    "react/jsx-runtime": "/react@19.3.1/es2022/jsx-runtime.mjs",
+    "react-dom": "/react-dom@19.3.1/es2022/react-dom.mjs",
+    "react-dom/client": "/react-dom@19.3.1/es2022/client.mjs",
     "sucrase": "/sucrase@3.35.1/es2022/sucrase.bundle.mjs",
     "es-module-lexer": "/es-module-lexer@3.0.5/dist/lexer.js?raw"
   },
@@ -232,6 +236,32 @@
       "imports": {
         "/dijkstrajs@^1.0.1?target=es2022": "/dijkstrajs@1.0.3/es2022/dijkstrajs.mjs"
       }
+    },
+    "/react-dom@19.3.1/es2022/client.mjs": {
+      "sha256": "8a8ff67bec7c9b15cfc16cf9125f23c8747f4188fc14934a56960537f627cd0d",
+      "imports": {
+        "/scheduler@^0.28.0?target=es2022": "/scheduler@0.28.0/es2022/scheduler.mjs",
+        "/react@19.3.1/es2022/react.mjs": "/react@19.3.1/es2022/react.mjs",
+        "./react-dom.mjs": "/react-dom@19.3.1/es2022/react-dom.mjs"
+      }
+    },
+    "/react-dom@19.3.1/es2022/react-dom.mjs": {
+      "sha256": "41d5917065d89e34fa7c6361eb8f15565b0ae809097ef43428e070331cef8da1",
+      "imports": {
+        "/react@19.3.1/es2022/react.mjs": "/react@19.3.1/es2022/react.mjs"
+      }
+    },
+    "/react@19.3.1/es2022/jsx-runtime.mjs": {
+      "sha256": "48f54e02ca0b7988eb93d8af4968844853ffd230e7ba3060baeb7f3d9fa0976b",
+      "imports": {}
+    },
+    "/react@19.3.1/es2022/react.mjs": {
+      "sha256": "93815368599fa561dbee64ae8ab4cf2b1c7b9e3b29fb3c1fd515395fc7ba480f",
+      "imports": {}
+    },
+    "/scheduler@0.28.0/es2022/scheduler.mjs": {
+      "sha256": "b2a32b89f9e26f87de0e9acefada396aede74f07818aa464e734c48bc454ee1e",
+      "imports": {}
     },
     "/style-mod@4.1.5/es2022/style-mod.mjs": {
       "sha256": "14ab3fcbf15f7b3fc402e92594d1e51bddbe4d69f0f674d699f5ed773e1b5b14",

@@ -127,7 +127,7 @@ impl Builds {
         &self,
         projects: &Projects,
         project: &str,
-        target: Option<&str>,
+        debug: bool,
         send: Option<&dyn Fn(Vec<u8>) -> Result<()>>,
     ) {
         let _one = self.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -137,7 +137,7 @@ impl Builds {
             project,
         };
         // A build that never finishes would block the project
-        let build = || self.build(projects, project, target, send, &steps);
+        let build = || self.build(projects, project, debug, send, &steps);
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(build))
             .unwrap_or_else(|_| Err(anyhow!("the build crashed, see the log of the server")));
         self.update(project, |job| {
@@ -157,7 +157,7 @@ impl Builds {
         &self,
         projects: &Projects,
         project: &str,
-        target: Option<&str>,
+        debug: bool,
         send: Option<&dyn Fn(Vec<u8>) -> Result<()>>,
         steps: &Steps<'_>,
     ) -> Result<()> {
@@ -180,10 +180,12 @@ impl Builds {
             let detail = format!("{} B for the 32-bit VM", bytecode.bytes.len());
             Ok((bytecode, detail))
         })?;
-        let target = match target.map(str::to_string).or(inputs.target) {
-            Some(target) => target,
-            None => format!("{}-{}", mf_build::chip_for_board(&ir.board)?, ir.radio),
+        let radio = match ir.radio.as_str() {
+            "thread" if inputs.battery => "thread-mtd",
+            radio => radio,
         };
+        let flavour = if debug { "-debug" } else { "" };
+        let target = format!("{}-{radio}{flavour}", mf_build::chip_for_board(&ir.board)?);
         self.update(project, |job| job.target.clone_from(&target));
         let build = steps.run(StepId::Logic, |_| {
             let request = Request {

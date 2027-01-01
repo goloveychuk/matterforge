@@ -25,8 +25,8 @@ export class ServerBuilder {
         this.#server = server;
     }
 
-    /** Builds the saved files of a project. `node`: a device that gets the result as an update. */
-    async build(project: string, options: { target?: string; node?: number }, show: ShowSteps): Promise<Built> {
+    /** Builds the saved files of a project. `debug`: with verbose logs. `node`: a device that gets the result as an update. */
+    async build(project: string, options: { debug?: boolean; node?: number }, show: ShowSteps): Promise<Built> {
         const { id } = await this.#server.call<{ id: number }>("POST", `projects/${project}/build`, JSON.stringify(options));
         return this.#follow(project, id, show);
     }

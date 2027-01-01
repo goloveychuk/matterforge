@@ -1,4 +1,4 @@
-/** Device projects on the server (crates/mf-cli/src/projects.rs): folders with a device.ts, which other editors can change too. */
+/** Device projects: on the server (crates/mf-cli/src/projects.rs) folders with a device.ts, which other editors can change too. */
 
 import type { FabricClient } from "./ota/fabric.ts";
 import type { KeyBackup, KeyServer, PublicKey } from "./storage/keys.ts";
@@ -7,7 +7,7 @@ export interface ProjectInfo {
     name: string;
     /** Unix time in ms. */
     modified: number;
-    target: string | null;
+    source: string;
     /** Devices of the fabric that run it. */
     nodes: number[];
 }
@@ -16,10 +16,22 @@ export interface ProjectSource {
     name: string;
     source: string;
     revision: string;
-    target: string | null;
+    /** From before the radio in device.ts could be `thread-mtd`: gone after the next save. */
+    target?: string | null;
 }
 
-export class ProjectsClient implements KeyServer {
+/** Where projects are kept: a server, or this browser (browser-projects.ts). */
+export interface ProjectStore {
+    list(): Promise<ProjectInfo[]>;
+    create(name: string, source: string): Promise<ProjectSource>;
+    read(name: string): Promise<ProjectSource>;
+    write(name: string, source: string, revision: string): Promise<{ revision: string; conflict?: undefined } | { conflict: ProjectSource }>;
+    remove(name: string): Promise<unknown>;
+    /** The device `node` runs the project. */
+    link(name: string, node: number): Promise<unknown>;
+}
+
+export class ProjectsClient implements ProjectStore, KeyServer {
     readonly #server: FabricClient;
 
     constructor(server: FabricClient) {
@@ -31,13 +43,12 @@ export class ProjectsClient implements KeyServer {
     }
 
     list = () => this.#call<ProjectInfo[]>("GET", "");
-    create = (name: string, source: string, target: string) => this.#call<ProjectSource>("POST", "", { name, source, target });
+    create = (name: string, source: string) => this.#call<ProjectSource>("POST", "", { name, source });
     read = (name: string) => this.#call<ProjectSource>("GET", `/${name}`);
     write = (name: string, source: string, revision: string) =>
         this.#call<{ revision: string; conflict?: undefined } | { conflict: ProjectSource }>("PUT", `/${name}`, { source, revision });
     /** The server keeps the folder in .trash. */
     remove = (name: string) => this.#call<unknown>("DELETE", `/${name}`);
-    setTarget = (name: string, target: string) => this.#call<unknown>("PUT", `/${name}/target`, { target });
     link = (name: string, node: number) => this.#call<unknown>("PUT", `/${name}/nodes/${node}`);
 
     loadKey = (name: string) => this.#call<PublicKey>("GET", `/${name}/key`);
@@ -65,14 +76,14 @@ export interface OpenProjectDeps {
     /** In one step, so that undo brings the old text back. */
     setSource(source: string): void;
     /** The file was changed elsewhere, and here too. */
-    keepMine(name: string): boolean;
+    keepMine(name: string): boolean | Promise<boolean>;
     state(text: string, bad?: boolean): void;
 }
 
 /** Keeps the editor and the file the same, whichever changes. */
 export class OpenProject {
     readonly name: string;
-    readonly #client: Pick<ProjectsClient, "read" | "write">;
+    readonly #client: Pick<ProjectStore, "read" | "write">;
     readonly #deps: OpenProjectDeps;
     #saved: string;
     #revision: string;
@@ -80,7 +91,7 @@ export class OpenProject {
     #working: Promise<void> | undefined;
     #closed = false;
 
-    constructor(client: Pick<ProjectsClient, "read" | "write">, project: ProjectSource, deps: OpenProjectDeps) {
+    constructor(client: Pick<ProjectStore, "read" | "write">, project: ProjectSource, deps: OpenProjectDeps) {
         this.#client = client;
         this.#deps = deps;
         this.name = project.name;
@@ -109,6 +120,12 @@ export class OpenProject {
         if (this.#dirty) {
             await this.#run(() => this.#save());
         }
+    }
+
+    /** Stops without saving, for a project that was deleted. */
+    discard() {
+        this.#closed = true;
+        clearTimeout(this.#timer);
     }
 
     async close(): Promise<void> {
@@ -148,7 +165,7 @@ export class OpenProject {
         let answer = await this.#client.write(this.name, source, this.#revision);
         if (answer.conflict) {
             const theirs = answer.conflict;
-            if (!this.#deps.keepMine(this.name)) {
+            if (!(await this.#deps.keepMine(this.name))) {
                 this.#take(theirs);
                 return;
             }
@@ -164,6 +181,9 @@ export class OpenProject {
 
     async #look(): Promise<void> {
         const now = await this.#client.read(this.name);
+        if (this.#closed) {
+            return;
+        }
         // An edit during the request is saved next, and that finds the conflict
         if (now.revision !== this.#revision && !this.#dirty) {
             this.#take(now);

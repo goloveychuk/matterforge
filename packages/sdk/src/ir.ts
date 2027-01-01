@@ -7,7 +7,8 @@ import type { ClusterSlug } from "./clusters.ts";
 export const IR_SCHEMA_VERSION = 1;
 
 export type BoardId = "esp32c6-devkit" | "esp32c3-devkit" | "esp32h2-devkit";
-export type Radio = "wifi" | "thread";
+/** `thread`: mains-powered Full Thread Device that routes; `thread-mtd`: battery-friendly Minimal Thread Device that never routes. */
+export type Radio = "wifi" | "thread" | "thread-mtd";
 
 /** Bus kinds and their Section 1 `kind` byte (DESIGN.md §2.2, `mf_bus_kind_t`). */
 export const BUS_KIND_CODES = {

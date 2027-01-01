@@ -59,3 +59,7 @@ defineDevice({ name: "types5", board: boards.esp32h2_devkit }, dev => {
     // @ts-expect-error GPIO16 is the in-package SPI flash
     dev.gpioOut({ pin: 16 });
 });
+
+// @ts-expect-error the ESP32-C3 has no 802.15.4 radio
+defineDevice({ name: "types-c3-mtd", board: boards.esp32c3_devkit, radio: "thread-mtd" }, () => {});
+defineDevice({ name: "types-h2-mtd", board: boards.esp32h2_devkit, radio: "thread-mtd" }, () => {});

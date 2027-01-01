@@ -147,6 +147,8 @@ Exposed in `mf_stdlib.c` (identical stdlib definition compiled into both `firmwa
 
 ### 2.4 Host Builder JSON IR Contract (`packages/sdk` → `crates/mf-js`)
 
+`radio` is `wifi`, `thread` (Full Thread Device), or `thread-mtd` (Minimal Thread Device); the board's chip and radio name the `<chip>-<radio>[-debug]` SDK.
+
 When `rquickjs` evaluates `device.ts`, `defineDevice()` produces this JSON object (returned from `export default`):
 
 ```json

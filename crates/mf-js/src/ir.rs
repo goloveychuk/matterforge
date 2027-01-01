@@ -181,9 +181,11 @@ impl DeviceBuildIR {
                 )));
             }
         }
-        if !self.radio.is_empty() && !matches!(self.radio.as_str(), "wifi" | "thread") {
+        if !self.radio.is_empty()
+            && !matches!(self.radio.as_str(), "wifi" | "thread" | "thread-mtd")
+        {
             return Err(invalid(format!(
-                "radio `{}` must be \"wifi\" or \"thread\"",
+                "radio `{}` must be \"wifi\", \"thread\" or \"thread-mtd\"",
                 self.radio
             )));
         }
