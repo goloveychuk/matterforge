@@ -436,7 +436,7 @@ static void start_device(void)
 static const char *receive(blob_t p, mf_ota_result_t *res)
 {
     const char *err = NULL;
-    if (mf_ota_begin(MF_OTA_SRC_MATTER, p.len, &err) != ESP_OK) return err;
+    if (mf_ota_begin(p.len, &err) != ESP_OK) return err;
     for (size_t off = 0; off < p.len;) {
         size_t n = p.len - off < g_chunk ? p.len - off : g_chunk, used;
         bool more;

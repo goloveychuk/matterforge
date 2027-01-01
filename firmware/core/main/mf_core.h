@@ -7,8 +7,7 @@
  *   CHIP task             Matter stack; also drives the linked light outputs (light_link.cpp), so they need no VM
  *   ota_storage_task      30 s health gate (logic slot + firmware image, rolled back together), kv write-back
  *
- * OTA: Matter BDX (MfOtaImageProcessor, mf_matter_ota.cpp) and HTTP POST /api/ota (Wi-Fi only) both stream into
- * the unified signed mf_ota engine (components/logic_loader/mf_ota.h).
+ * OTA: Matter BDX (MfOtaImageProcessor, mf_matter_ota.cpp) streams into the signed mf_ota engine (components/logic_loader/mf_ota.h).
  *
  * Every EventBus event carries an mf_origin_t and a hop count: routes never re-trigger the lambda that caused
  * the event (self-origin suppression), chains stop after MF_EVENT_MAX_HOPS, and Matter attribute events are
@@ -96,7 +95,6 @@ bool event_bus_in_attr_event(void);
 
 extern QueueHandle_t g_vm_queue; /* mf_event_t */
 void vm_task_start(void);
-size_t vm_status_json(char *buf, size_t len);
 /* For the health gate: slot currently executing and when it was loaded (esp_timer µs), -1 = none */
 int vm_running_slot(int64_t *loaded_at_us);
 
@@ -116,7 +114,6 @@ esp_err_t matter_bridge_start(void); /* esp_matter::start + matter_task */
 /* Creates/resumes the bridged endpoints of a bundle (blocks until matter_task is done) */
 esp_err_t matter_bridge_instantiate(const mf_logic_config_t *cfg);
 bool matter_bridge_has_endpoints(void);
-uint16_t matter_bridge_endpoint_count(void);
 void matter_bridge_set_vm_ready(bool ready);
 /* matterSet/matterGet/matterInvoke implementation (Shadow Attribute Cache) handed to mf_vm */
 const mf_vm_host_ops_t *matter_bridge_host_ops(void);

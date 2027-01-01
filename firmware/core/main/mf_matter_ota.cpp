@@ -174,7 +174,7 @@ private:
 
     void Reset()
     {
-        if (mSessionOpen) mf_ota_abort_src(MF_OTA_SRC_MATTER);
+        if (mSessionOpen) mf_ota_abort();
         if (mShaActive) mbedtls_sha256_free(&mSha);
         SystemLayer().CancelTimer(Unpack, this);
         mInput = ByteSpan();
@@ -240,8 +240,7 @@ private:
             ESP_LOGI(TAG, "Matter OTA image: VID 0x%04x PID 0x%04x SoftwareVersion %" PRIu32 " payload %" PRIu64 " B",
                      header.mVendorId, header.mProductId, header.mSoftwareVersion, header.mPayloadSize);
             self->mHeaderParser.Clear();
-            if (self->mPayloadSize > SIZE_MAX ||
-                mf_ota_begin(MF_OTA_SRC_MATTER, (size_t)self->mPayloadSize, &err) != ESP_OK)
+            if (self->mPayloadSize > SIZE_MAX || mf_ota_begin((size_t)self->mPayloadSize, &err) != ESP_OK)
                 return self->Fail(CHIP_ERROR_INCORRECT_STATE, err ? err : "payload too large");
             self->mSessionOpen = true;
             mbedtls_sha256_init(&self->mSha);

@@ -1,110 +1,20 @@
-//! What `push` reads from `GET /api/status`, and `ota-info`.
+//! `ota-info`.
 
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use mf_bundle::{
     check_compat, decode_bundle, decode_envelope, detect_payload, is_matter_ota, parse_matter_ota,
-    verify_bundle, verify_envelope, FirmwareStore, PayloadKind, VerifyingKey,
-    MF_STDLIB_FINGERPRINT,
+    verify_bundle, verify_envelope, PayloadKind, VerifyingKey, MF_STDLIB_FINGERPRINT,
 };
-use serde_json::Value;
 
 use crate::project::Project;
-
-/// `GET /api/status` → JSON, or `None` (with a warning) if the device does not answer.
-pub fn fetch_status(agent: &ureq::Agent, url: &str) -> Option<Value> {
-    let fetched = agent
-        .get(url)
-        .call()
-        .map_err(|e| e.to_string())
-        .and_then(|mut r| {
-            let status = r.status();
-            let body = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
-            if !status.is_success() {
-                return Err(format!("{status}: {}", body.trim()));
-            }
-            serde_json::from_str::<Value>(&body).map_err(|e| format!("invalid JSON: {e}"))
-        });
-    match fetched {
-        Ok(v) => Some(v),
-        Err(e) => {
-            eprintln!("warning: GET {url} failed ({e})");
-            None
-        }
-    }
-}
-
-fn json_u32(v: &Value) -> Option<u32> {
-    if let Some(n) = v.as_u64() {
-        return u32::try_from(n).ok();
-    }
-    let s = v.as_str()?.trim();
-    match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => s.parse().ok(),
-    }
-}
-
-/// Highest sequence the device has accepted (`max_ota_seq`, active and per-slot `bundle_seq`).
-pub fn status_max_seq(status: &Value) -> u64 {
-    let slots = status
-        .get("slots")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s.get("bundle_seq").and_then(Value::as_u64));
-    ["max_ota_seq", "bundle_seq"]
-        .iter()
-        .filter_map(|k| status.get(*k).and_then(Value::as_u64))
-        .chain(slots)
-        .max()
-        .unwrap_or(0)
-}
-
-/// ProductID for firmware envelopes: the project PID, or the `0` wildcard when the device still
-/// runs with another PID and the public development key (which accepts wildcards).
-pub fn envelope_product_id(status: Option<&Value>, ours: u16) -> Result<u16> {
-    let Some(status) = status else {
-        return Ok(ours);
-    };
-    match status.get("product_id").and_then(json_u32) {
-        Some(pid) if pid != u32::from(ours) => {
-            if status.get("dev_key").and_then(Value::as_bool) == Some(true) {
-                println!(
-                    "note        device ProductID {pid:#06x} != project {ours:#06x}; using the wildcard 0 \
-                     (development key)"
-                );
-                Ok(0)
-            } else {
-                bail!(
-                    "device ProductID {pid:#06x} != project ProductID {ours:#06x}: provision \
-                     .matterforge/build/fctry.bin (0x18000) so firmware updates are accepted"
-                )
-            }
-        }
-        _ => Ok(ours),
-    }
-}
 
 fn slugs(mask: u32) -> String {
     mf_linker::clusters_in_mask(mask)
         .map(|c| c.slug)
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-/// What to send: `update` as a delta if the firmware of the device is in `store` and that is smaller, else all of it.
-pub fn smallest(status: Option<&Value>, store: &FirmwareStore, update: &[u8]) -> Option<Vec<u8>> {
-    let id = status?.get("firmware_id")?.as_str()?;
-    let delta = mf_bundle::make_delta(&store.get(id)?, update).ok()?;
-    (delta.len() < update.len()).then_some(delta)
-}
-
-/// A device that has just been updated takes the next one only after its trial of 30 s.
-pub fn on_trial(status: Option<&Value>) -> bool {
-    let state = status.and_then(|s| s.get("firmware_state"));
-    state.and_then(Value::as_str) == Some("PendingVerify")
 }
 
 /// Collected verification failures; `ota-info` exits non-zero if any.
@@ -316,28 +226,4 @@ pub fn ota_info(path: &Path, pubkey: Option<&str>, key: Option<&Path>) -> Result
         bail!("verification failed: {}", report.failures.join("; "));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_core_firmware_status_fields() {
-        let st = serde_json::json!({
-            "max_ota_seq": 50,
-            "bundle_seq": 40,
-            "slots": [{ "bundle_seq": 60 }, { "bundle_seq": 7 }],
-            "product_id": 0x8001,
-            "dev_key": true,
-            "firmware_state": "PendingVerify",
-        });
-        assert_eq!(status_max_seq(&st), 60);
-        assert!(on_trial(Some(&st)) && !on_trial(None));
-        assert_eq!(envelope_product_id(Some(&st), 0x8001).unwrap(), 0x8001);
-        assert_eq!(envelope_product_id(Some(&st), 0x9000).unwrap(), 0);
-        let prod = serde_json::json!({ "product_id": 0x8001, "dev_key": false });
-        assert!(envelope_product_id(Some(&prod), 0x9000).is_err());
-        assert_eq!(envelope_product_id(None, 0x9000).unwrap(), 0x9000);
-    }
 }

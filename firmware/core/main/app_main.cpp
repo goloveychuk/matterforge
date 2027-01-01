@@ -32,11 +32,4 @@ extern "C" void app_main()
     ESP_ERROR_CHECK(matter_bridge_start());
     hw_dispatch_task_start();
     ota_storage_task_start();
-
-#if CONFIG_MF_LOGIC_HTTP_ENABLE
-    static const mf_logic_http_hooks_t hooks = {.status_extra = vm_status_json};
-    if (mf_logic_http_start(&hooks) != ESP_OK) ESP_LOGW(TAG, "HTTP endpoint not started");
-#else
-    ESP_LOGI(TAG, "HTTP endpoint disabled: updates arrive through Matter OTA (BDX) only");
-#endif
 }

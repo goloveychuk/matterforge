@@ -170,17 +170,3 @@ int vm_running_slot(int64_t *loaded_at_us)
     *loaded_at_us = s_loaded_at_us;
     return s_slot;
 }
-
-size_t vm_status_json(char *buf, size_t len)
-{
-    char err[96];
-    size_t n = 0;
-    for (const char *p = mf_vm_last_error(); *p && n + 1 < sizeof(err); p++) err[n++] = (*p == '"' || *p == '\\') ? '\'' : *p;
-    err[n] = 0;
-    int w = snprintf(buf, len,
-                     "\"vm_loaded\":%s,\"running_slot\":%d,\"watchdog_trips\":%u,\"endpoints\":%u,\"buses\":%u,"
-                     "\"js_last_error\":\"%s\",\"dropped_irq_events\":%u,",
-                     mf_vm_loaded() ? "true" : "false", s_slot, (unsigned)mf_vm_watchdog_trips(),
-                     matter_bridge_endpoint_count(), s_cfg.bus_count, err, (unsigned)mf_hal_dropped_irq_events());
-    return w < 0 ? 0 : ((size_t)w < len ? (size_t)w : len - 1);
-}

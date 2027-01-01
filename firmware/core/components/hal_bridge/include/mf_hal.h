@@ -162,7 +162,6 @@ void mf_hal_reset(bool keep_lights);
 int mf_hal_configure(const uint8_t *buses, size_t len, uint16_t bus_count);
 /* Blocks up to `wait` ticks for the next debounced event; returns true when *out was filled. */
 bool mf_hal_next_event(mf_hal_event_t *out, TickType_t wait);
-uint32_t mf_hal_dropped_irq_events(void);
 
 /* ---- Primitives (bus_id addressed). Negative / ESP_ERR_* on unknown bus or kind mismatch. ---- */
 

@@ -77,7 +77,6 @@ bool mf_core_has_cluster(uint32_t cluster_id);
 uint32_t mf_core_linked_cluster_mask(void);
 
 uint32_t mf_core_cluster_count(void);
-const mf_cluster_reg_t *mf_core_cluster_at(uint32_t index);
 /* Linked registration for a Matter cluster ID, or NULL when device_manifest.o did not select it. */
 const mf_cluster_reg_t *mf_core_find_cluster(uint32_t cluster_id);
 /* Creates `cluster_id` on `endpoint` through the linked wrapper; NULL when not linked or creation failed. */

@@ -22,11 +22,6 @@ extern "C" uint32_t mf_core_cluster_count(void)
     return *(const volatile uint32_t *)&g_device_cluster_count;
 }
 
-extern "C" const mf_cluster_reg_t *mf_core_cluster_at(uint32_t index)
-{
-    return index < mf_core_cluster_count() ? &g_device_clusters[index] : nullptr;
-}
-
 extern "C" const mf_cluster_reg_t *mf_core_find_cluster(uint32_t cluster_id)
 {
     uint32_t n = mf_core_cluster_count();

@@ -352,8 +352,3 @@ bool mf_hal_next_event(mf_hal_event_t *out, TickType_t wait)
         HAL_UNLOCK();
     }
 }
-
-uint32_t mf_hal_dropped_irq_events(void)
-{
-    return hal_gpio_irq_dropped();
-}

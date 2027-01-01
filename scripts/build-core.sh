@@ -5,16 +5,15 @@
 #   scripts/build-core.sh --shell [sdk]                 (interactive shell with the same mounts/env)
 #
 # <sdk> = <mcu>-<radio>[-debug], one of `scripts/sdk-matrix.sh --names`:
-#   esp32c6-wifi        Wi-Fi station          (bench wifi + tuned + wifi_tuned levers; HTTP POST /api/ota + Matter OTA)
-#   esp32c6-thread      Thread FTD             (bench tuned + thread_tuned levers; Matter OTA only)
-#   esp32c6-thread-mtd  Thread MTD (end device) (thread + levers/X_ot_mtd; Matter OTA only)
+#   esp32c6-wifi        Wi-Fi station          (bench wifi + tuned + wifi_tuned levers)
+#   esp32c6-thread      Thread FTD             (bench tuned + thread_tuned levers)
+#   esp32c6-thread-mtd  Thread MTD (end device) (thread + levers/X_ot_mtd)
 #   esp32h2-thread      Thread FTD on ESP32-H2  (same chain + the H2 RAM levers below)
 #   esp32h2-thread-mtd  Thread MTD on ESP32-H2  (same chain + the H2 RAM levers + smaller radio buffers)
 #   <sdk>-debug         same SDK + sdkconfig.defaults.debug (CHIP progress / IDF info / OpenThread note logs)
 #
 # The sdkconfig is regenerated on every run from:
 #   firmware/core/sdkconfig.defaults -> proven bench fragments -> firmware/core/sdkconfig.defaults.core
-#   (-> firmware/core/sdkconfig.defaults.thread for the Thread SKUs: CONFIG_MF_LOGIC_HTTP_ENABLE=n)
 # Per-target overrides live in `<fragment>.<mcu>` siblings, which IDF applies right after <fragment> for that target
 # only: firmware/core/sdkconfig.defaults.core.esp32h2 (VM, IRAM, CHIP pool and endpoint levers for the 320 KB H2)
 # and firmware/bench/levers/X_ot_mtd.defaults.esp32h2 (H2 MTD radio buffers).
@@ -97,9 +96,9 @@ defaults_for() {
         wifi)
             chain="sdkconfig.defaults;$bench/sdkconfig.defaults.wifi;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.wifi_tuned;sdkconfig.defaults.core" ;;
         thread)
-            chain="sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;sdkconfig.defaults.core;sdkconfig.defaults.thread" ;;
+            chain="sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;sdkconfig.defaults.core" ;;
         thread-mtd)
-            chain="sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;$bench/levers/X_ot_mtd.defaults;sdkconfig.defaults.core;sdkconfig.defaults.thread" ;;
+            chain="sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;$bench/levers/X_ot_mtd.defaults;sdkconfig.defaults.core" ;;
         *) return 1 ;;
     esac
     [[ "$sdk" == *-debug ]] && chain="$chain;sdkconfig.defaults.debug"

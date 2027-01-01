@@ -15,7 +15,6 @@ anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 hex.workspace = true
-ureq.workspace = true
 mf-bundle.workspace = true
 mf-linker = { workspace = true, features = ["native"] }
 mf-js = { workspace = true, features = ["host"] }

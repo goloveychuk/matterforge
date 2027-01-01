@@ -12,8 +12,7 @@ firmware/core/test/host/run.sh              # host unit tests: OTA verification,
 
 The sdkconfig is regenerated on every build from `sdkconfig.defaults` → the proven bench fragments
 (`../bench/sdkconfig.defaults.{wifi,tuned,wifi_tuned,thread_tuned}`, `../bench/levers/X_ot_mtd.defaults`) →
-`sdkconfig.defaults.core` (12 starter clusters, bridged endpoints, `CONFIG_DEVICE_SOFTWARE_VERSION_NUMBER=1`) →
-`sdkconfig.defaults.thread` on the Thread SKUs (`CONFIG_MF_LOGIC_HTTP_ENABLE=n`). Flash layout: `partitions_4mb.csv`
+`sdkconfig.defaults.core` (12 starter clusters, bridged endpoints, `CONFIG_DEVICE_SOFTWARE_VERSION_NUMBER=1`). Flash layout: `partitions_4mb.csv`
 (DESIGN.md §3). Component versions are locked per target (`dependencies.lock.<mcu>`, selected in `CMakeLists.txt`).
 
 **ESP32-H2** (320 KB SRAM; static RAM must fit `sram_seg`, 258,000 B, and the heap is 327,680 B − static): IDF applies
@@ -33,7 +32,7 @@ endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `../be
 | `cluster_wrappers` | `libcluster_wrappers.a`: `core_dispatch.cpp` (weak empty `g_device_clusters` / `g_device_cluster_count`) + one object per `wrap_*` |
 | `hal_bridge` | 8 HAL primitives (gpio, i2c, pwm, adc, uart, rmt, ac dimmer, kv); IRAM GPIO ISR → 16-byte events in a static DRAM queue; light outputs linked to an endpoint |
 | `mquickjs_rt` | mquickjs built from `../bench/components/mquickjs/upstream` + `shared/mquickjs/generated/mf_stdlib_32.h`; 19 `__mf.*` host functions; static `CONFIG_MF_VM_ARENA_SIZE` arena (32 KB C6, 24 KB H2) + bytecode copy of at most `CONFIG_MF_VM_BC_MAX_SIZE` (40 KB; static buffer on C6, heap block on H2); 50 ms interrupt watchdog |
-| `logic_loader` | `logic.lbc` validation + Ed25519 (self-contained one-shot/streaming verifier), A/B slot state with firmware binding, unified `mf_ota` engine, HTTP endpoint (Wi-Fi) |
+| `logic_loader` | `logic.lbc` validation + Ed25519 (self-contained one-shot/streaming verifier), A/B slot state with firmware binding, `mf_ota` engine |
 | `main` | `hw_irq_dispatch_task`, `matter_task` (aggregator EP1, bridged endpoints, Shadow Attribute Cache), `vm_task` (EventBus routing, timers), `ota_storage_task`, `light_link.cpp` (OnOff + CurrentLevel → linked light outputs), `mf_matter_ota.cpp` (Matter OTA requestor glue) |
 
 ## Runtime contracts (beyond DESIGN.md)
@@ -120,7 +119,7 @@ is verified while streaming (`mf_ed25519_verify_init/update/final`). A bad signa
 order for MFOT: commit logic (bound), then `esp_ota_set_boot_partition()`, then `sw_ver`, then reboot.
 
 **Deltas** (`mf_delta.c`, format and encoder: `crates/mf-bundle/src/delta.rs`) — the header names the running firmware by the
-SHA-256 at its end (`firmware_id` in `GET /api/status`); for any other, the update is refused before anything is written. The
+SHA-256 at its end; for any other, the update is refused before anything is written. The
 decoder reads the old image from mapped flash, needs about 21 KB of heap during the update, and its output goes through the
 same state machine as a whole `MFOT`. The patch is not signed: the decoder checks every length, and the signature covers
 what it makes. Unchanged firmware costs some 10 bytes, so one Matter block can rebuild 1.6 MB: `mf_ota_write()` returns after
@@ -131,7 +130,7 @@ not accepted.
 with fewer than 3 watchdog trips (or both logic slots are blank). If its logic fails to start or trips the watchdog
 3× while on trial, `esp_ota_mark_app_invalid_rollback_and_reboot()` rolls firmware and bound logic back together.
 
-**Matter OTA** (`main/mf_matter_ota.cpp`, all SKUs) — `MfOtaImageProcessor` (bound to `gDownloader`, registered with
+**Matter OTA** (`main/mf_matter_ota.cpp`), the only way for updates, on Wi-Fi as well as Thread — `MfOtaImageProcessor` (bound to `gDownloader`, registered with
 `esp_matter_ota_requestor_set_config()` before `esp_matter::start()`) strips the CSA `0x1BEEF11E` header, checks
 `PayloadSize` + SHA-256 `ImageDigest` and the CSA `SoftwareVersion == ota_seq`, and streams the payload into
 `mf_ota`. `MfConfigurationManager` reports `SoftwareVersion` = NVS `mf_ota/sw_ver` (last applied `ota_seq`, default
@@ -150,13 +149,6 @@ certificates for the fabric of `matterforge serve` (format: `crates/mf-matter/sr
 itself as soon as another one is on it, at `CommissioningComplete` or at boot: no pairing window, no commissioner. NVS
 `mf_fabric/joined` has the node id it was added with. If the fabric is gone although that is set, somebody has removed it, and
 the blob is erased from fctry. A fabric that was there under another node id is replaced.
-
-**HTTP** (Wi-Fi SKU only, port 80, CORS `*` + `OPTIONS /api/*` preflight) — `GET /api/status` → JSON (chip, radio,
-firmware, `sw_ver`, `max_ota_seq`, `product_id`, running partition + state, stdlib_fingerprint, slots incl.
-`bound_ota`, `features` (as in `sdk-manifest.json`), `linked_cluster_mask` + `linked_clusters`, heap, vm status, …). `POST /api/ota`
-with an MFFW/MFOT/MFD1 body → `200 {"ok":true,"kind":…,"ota_seq":…,"sw_ver":…,"bytes":…,"slot":…,"delta":…,"reboot":true}`,
-`400` on rejection, `409` while another update/reboot is pending, `429` during the
-bad-signature cooldown. Thread SKUs build without it and update through Matter BDX only.
 
 **Host test** — `test/host/run.sh` (any C11 compiler with sanitizers): RFC 8032 vectors through the one-shot and streaming
 verifier, synthetic signed MFFW/MFOT envelopes in random chunk sizes, header policy and cluster checks, and

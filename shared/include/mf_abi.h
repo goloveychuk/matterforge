@@ -100,8 +100,7 @@ typedef enum {
 
 /* =========================================================================
  * 3. Unified Signed OTA Envelope (MFFW / MFOT — 128 bytes)
- *    All OTA transports (Matter BDX 0x1BEEF11E payload & HTTP POST /api/ota)
- *    accept ONLY Ed25519-signed MFFW or MFOT payloads, whole or as a delta
+ *    Devices accept ONLY Ed25519-signed MFFW or MFOT payloads, whole or as a delta
  *    (MFD1: crates/mf-bundle/src/delta.rs, components/logic_loader/mf_delta.h).
  * ========================================================================= */
 

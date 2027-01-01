@@ -3,12 +3,10 @@ import { DslEvaluator } from "./dsl/client.ts";
 import type { Diagnostic } from "./dsl/evaluate.ts";
 import { FabricClient, tokenFromHash, type FabricNode } from "./ota/fabric.ts";
 import { homeAssistantHost } from "./ota/host.ts";
-import { deviceStatus, LAN_PUSH_HINT, lanPushAvailable, updateDevice, type DeltaSource } from "./ota/lan-push.ts";
 import { OpenProject, ProjectsClient } from "./projects.ts";
 import { detectSupport, webSerialHint } from "./serial/compat.ts";
 import { flashImages, FULL_FLASH_LAYOUT, nvsEraseImage, type FlashImage } from "./serial/flasher.ts";
 import { SerialLink } from "./serial/link.ts";
-import { recallFirmware, rememberFirmware } from "./storage/firmware.ts";
 import {
     ed25519Supported,
     exportKey,
@@ -80,7 +78,6 @@ const state = {
     error: undefined as string | undefined,
     flash: { busy: false, progress: 0, status: "" },
     productId: store.get("productId") ?? "",
-    lanHost: store.get("lanHost") ?? "",
     factoryReset: store.get("factoryReset") === "1",
     sdkStatus: "",
 };
@@ -378,16 +375,6 @@ async function connectConsole() {
     }
 }
 
-/** For the next update of a Wi-Fi device. Without it, that is only larger. */
-async function keepFirmware(firmware: Uint8Array) {
-    await rememberFirmware(firmware).catch(err => sconsole.note(`the next update cannot be a delta: ${errorMessage(err)}`, "warn"));
-}
-
-async function deltaSource(): Promise<DeltaSource | undefined> {
-    const { mf } = await MfWasm.load();
-    return mf?.has("makeDelta") ? { recall: recallFirmware, make: (base, update) => mf.makeDelta(base, update) } : undefined;
-}
-
 function artifact(name: string): Uint8Array | undefined {
     return state.artifacts?.files[name]?.data;
 }
@@ -456,9 +443,6 @@ async function flash(kind: "full" | "reset") {
         );
         state.flash = { busy: false, progress: 1, status: `flashed ${formatBytes(result.bytes)} to ${result.chip} in ${(result.ms / 1000).toFixed(1)} s` };
         sconsole.note(state.flash.status);
-        if (firmware) {
-            void keepFirmware(firmware);
-        }
         if (joins !== undefined) {
             if (firmware) {
                 void devices.setFirmware(joins, firmware);
@@ -694,38 +678,8 @@ function renderFlashTab() {
     const serialHint = webSerialHint(support);
     const built = !!state.artifacts;
     const stale = built && state.builtFor !== state.ir?.name;
-    const canLan = lanPushAvailable(support);
     const busy = state.flash.busy;
     const updateOta = artifact("update.ota");
-    const combo = artifact("update.mfot") ?? artifact("update.mffw");
-
-    const lan = async (what: "update" | "status") => {
-        const host = (document.querySelector<HTMLInputElement>("#lan-host")?.value ?? "").trim();
-        if (!host) {
-            sconsole.note("enter the device's IP address or mDNS name", "warn");
-            return;
-        }
-        state.lanHost = host;
-        store.set("lanHost", host);
-        try {
-            if (what === "status") {
-                sconsole.note(`GET ${host}/api/status → ${JSON.stringify(await deviceStatus(host, support))}`);
-                return;
-            }
-            if (!combo) {
-                sconsole.note("nothing to send: build first", "error");
-                return;
-            }
-            const firmware = artifact("firmware.bin");
-            const answer = await updateDevice(host, combo, await deltaSource(), support, text => sconsole.note(text));
-            sconsole.note(`device: ${JSON.stringify(answer)}`);
-            if (firmware) {
-                await keepFirmware(firmware);
-            }
-        } catch (err) {
-            sconsole.note(`update failed: ${errorMessage(err)}`, "error");
-        }
-    };
 
     const passcode = state.key?.passcode ?? DEFAULT_MATTER_PASSCODE;
     const discriminator = state.key?.discriminator ?? DEFAULT_MATTER_DISCRIMINATOR;
@@ -843,7 +797,12 @@ function renderFlashTab() {
             h("progress", { id: "flash-progress", max: 1, value: state.flash.progress, class: busy ? "active" : "" }),
             h("div", { id: "flash-status", class: "small mono" }, state.flash.status),
 
-            h("h2", null, "Matter OTA file"),
+            h("h2", null, "Update over Matter"),
+            h(
+                "div",
+                { class: "dim small" },
+                `Boards that run already, on Wi-Fi or Thread, get updates from the ${home ? "list of devices" : "Devices tab"}.`,
+            ),
             h(
                 "div",
                 { class: "flash-actions" },
@@ -870,28 +829,6 @@ function renderFlashTab() {
                 }),
                 h("span", { class: "dim small" }, ` vendor 0x${MATTER_TEST_VENDOR_ID.toString(16).toUpperCase()} (CSA test VID)`),
             ),
-
-            h("h2", null, "Update over Wi-Fi"),
-            canLan
-                ? h(
-                      "div",
-                      null,
-                      h(
-                          "div",
-                          { class: "row" },
-                          h("input", { id: "lan-host", value: state.lanHost, placeholder: "192.168.1.42 or living-room.local", size: 26 }),
-                          h("button", { class: "btn small", onclick: () => void lan("status") }, "Status"),
-                          h("button", { class: "btn small primary", disabled: !combo, onclick: () => void lan("update") }, "Update"),
-                      ),
-                      h(
-                          "div",
-                          { class: "dim small" },
-                          support.localNetworkAccess
-                              ? "Chrome Local Network Access: the first push asks for permission to reach devices on your network."
-                              : "Served from localhost: plain CORS fetch to the device.",
-                      ),
-                  )
-                : h("div", { class: "diag" }, LAN_PUSH_HINT),
         ),
     );
 }

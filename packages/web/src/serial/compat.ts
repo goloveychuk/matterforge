@@ -7,9 +7,6 @@ export interface BrowserSupport {
     compressionStreams: boolean;
     opfs: boolean;
     indexedDb: boolean;
-    /** Chrome 142+ Local Network Access: `fetch(..., { targetAddressSpace: "local" })`. */
-    localNetworkAccess: boolean;
-    onLocalhost: boolean;
     browser: "chromium" | "firefox" | "safari" | "other";
 }
 
@@ -28,7 +25,6 @@ export function detectBrowser(): BrowserSupport["browser"] {
 }
 
 export function detectSupport(): BrowserSupport {
-    const host = location.hostname;
     return {
         secureContext: window.isSecureContext,
         webSerial: "serial" in navigator,
@@ -36,8 +32,6 @@ export function detectSupport(): BrowserSupport {
         compressionStreams: typeof DecompressionStream !== "undefined",
         opfs: typeof navigator.storage?.getDirectory === "function",
         indexedDb: typeof indexedDB !== "undefined",
-        localNetworkAccess: "targetAddressSpace" in Request.prototype,
-        onLocalhost: host === "localhost" || host === "127.0.0.1" || host === "[::1]",
         browser: detectBrowser(),
     };
 }

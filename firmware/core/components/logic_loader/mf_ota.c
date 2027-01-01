@@ -1,4 +1,4 @@
-/* Unified streaming OTA engine: MFFW / MFOT state machine shared by Matter BDX and HTTP (see mf_ota.h). */
+/* Unified streaming OTA engine: MFFW / MFOT state machine (see mf_ota.h). */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,7 +52,6 @@ static bool s_reboot_pending;
 
 static struct {
     ota_state_t st;
-    mf_ota_src_t src;
     mf_ota_kind_t kind;
     size_t expected, received;
     size_t total; /* of the MFFW / MFOT: `expected`, or what the delta gives */
@@ -116,12 +115,6 @@ uint16_t mf_ota_get_product_id(void)
 {
     ensure_loaded();
     return s_product_id;
-}
-
-uint32_t mf_ota_get_max_seq(void)
-{
-    ensure_loaded();
-    return s_max_seq;
 }
 
 bool mf_ota_reboot_pending(void)
@@ -212,11 +205,9 @@ static esp_err_t fail(const char **err, const char *msg, bool bad_signature)
     *err = msg;
     if (bad_signature) {
         s_cooldown_until_us = esp_timer_get_time() + (int64_t)MF_OTA_BAD_SIG_COOLDOWN_MS * 1000;
-        ESP_LOGE(TAG, "%s %s: %s (cooldown %d ms)", s.src == MF_OTA_SRC_MATTER ? "Matter" : "HTTP",
-                 mf_ota_kind_name(s.kind), msg, MF_OTA_BAD_SIG_COOLDOWN_MS);
+        ESP_LOGE(TAG, "%s: %s (cooldown %d ms)", mf_ota_kind_name(s.kind), msg, MF_OTA_BAD_SIG_COOLDOWN_MS);
     } else {
-        ESP_LOGW(TAG, "%s %s rejected: %s", s.src == MF_OTA_SRC_MATTER ? "Matter" : "HTTP", mf_ota_kind_name(s.kind),
-                 msg);
+        ESP_LOGW(TAG, "%s rejected: %s", mf_ota_kind_name(s.kind), msg);
     }
     session_reset();
     return bad_signature ? ESP_ERR_INVALID_CRC : ESP_FAIL;
@@ -335,7 +326,8 @@ static size_t image_len(const uint8_t *img, size_t max)
     return len <= max - 32 ? len : 0;
 }
 
-bool mf_ota_firmware_id(uint8_t id[32])
+/* What a delta for the running firmware has to name as its base. False if it cannot be read. */
+static bool firmware_id(uint8_t id[32])
 {
     static uint8_t s_id[32];
     static bool s_known;
@@ -361,7 +353,7 @@ static esp_err_t delta_header_ready(const char **err)
     mf_delta_parse_header(s.hdr, &h);
     const esp_partition_t *running = esp_ota_get_running_partition();
     /* "mf-delta-1" tells senders that this firmware takes deltas, see takes_delta() in crates/mf-bundle/src/delta.rs */
-    if (!mf_ota_firmware_id(id) || memcmp(id, h.base_id, sizeof(id)) != 0 || h.base_len > running->size)
+    if (!firmware_id(id) || memcmp(id, h.base_id, sizeof(id)) != 0 || h.base_len > running->size)
         return fail(err, "mf-delta-1: made for other firmware than the one that runs here: send the whole update", false);
     const void *base;
     if (esp_partition_mmap(running, 0, running->size, ESP_PARTITION_MMAP_DATA, &base, &s.base_map) != ESP_OK)
@@ -380,7 +372,7 @@ static esp_err_t delta_header_ready(const char **err)
 
 /* ---------------------------------------------------------------- public state machine */
 
-esp_err_t mf_ota_begin(mf_ota_src_t src, size_t expected_len, const char **err)
+esp_err_t mf_ota_begin(size_t expected_len, const char **err)
 {
     ensure_loaded();
     xSemaphoreTake(s_mutex, portMAX_DELAY);
@@ -397,7 +389,6 @@ esp_err_t mf_ota_begin(mf_ota_src_t src, size_t expected_len, const char **err)
     } else {
         session_reset();
         s.st = ST_HEADER;
-        s.src = src;
         s.expected = s.total = expected_len;
         s.hdr_need = 4;
         ret = ESP_OK;
@@ -566,7 +557,6 @@ esp_err_t mf_ota_finalize(mf_ota_result_t *out, const char **err)
     }
     s.st = ST_FINALIZED;
     *out = (mf_ota_result_t){
-        .src = s.src,
         .kind = s.kind,
         .ota_seq = s.ota.ota_seq,
         .bytes = s.received,
@@ -652,25 +642,15 @@ esp_err_t mf_ota_apply(mf_ota_result_t *res, char *msg, size_t msg_len)
     return ESP_OK;
 }
 
-static void abort_if(bool any, mf_ota_src_t src)
+void mf_ota_abort(void)
 {
     ensure_loaded();
     xSemaphoreTake(s_mutex, portMAX_DELAY);
-    if (s.st != ST_IDLE && (any || s.src == src)) {
+    if (s.st != ST_IDLE) {
         ESP_LOGW(TAG, "%s session aborted after %u B", mf_ota_kind_name(s.kind), (unsigned)s.received);
         session_reset();
     }
     xSemaphoreGive(s_mutex);
-}
-
-void mf_ota_abort(void)
-{
-    abort_if(true, 0);
-}
-
-void mf_ota_abort_src(mf_ota_src_t src)
-{
-    abort_if(false, src);
 }
 
 uint32_t mf_ota_session_seq(void)

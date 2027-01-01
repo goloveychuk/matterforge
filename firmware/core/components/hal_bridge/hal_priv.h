@@ -85,7 +85,6 @@ esp_err_t hal_gpio_out_open(mf_bus_t *b);
 void hal_gpio_close(mf_bus_t *b);
 void hal_gpio_isr_queue_init(void);
 bool hal_gpio_irq_receive(mf_hw_event_t *ev, TickType_t wait);
-uint32_t hal_gpio_irq_dropped(void);
 
 esp_err_t hal_i2c_open(mf_bus_t *b);
 void hal_i2c_close(mf_bus_t *b);

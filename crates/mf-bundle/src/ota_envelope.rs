@@ -6,7 +6,7 @@
 //! ```
 //!
 //! The Ed25519 signature in bytes `[8 .. 72)` covers `[72 .. 128 + fw_len + logic_len)`. Every OTA
-//! transport (Matter BDX `.ota` payload and HTTP `POST /api/ota`) accepts only `MFFW` and `MFOT` signed
+//! transport (Matter BDX `.ota` payload) accepts only `MFFW` and `MFOT` signed
 //! with the device's `fctry` logic key, whole or as a [delta](crate::delta).
 
 use ed25519_dalek::{Signature, Signer};

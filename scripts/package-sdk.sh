@@ -19,7 +19,7 @@
 #      bootloader.bin partition-table.bin ota_data_initial.bin partitions_4mb.csv
 #      sdk-manifest.json                 chip, radio, stdlib_fingerprint, mquickjs_bc_version, abi_version,
 #                                        bin_bytes, ld_rel_path, elf2image + flash layout, wrapper table,
-#                                        OTA capabilities (Matter BDX, HTTP POST /api/ota, envelopes, cluster bits),
+#                                        OTA capabilities (Matter BDX, envelopes, cluster bits),
 #                                        VM capacities (vm.arena_bytes / bytecode_max_bytes / bytecode_storage),
 #                                        limits.max_device_endpoints and the optional firmware features (light_link,
 #                                        ac_dimmer), all read from the build's sdkconfig
@@ -351,7 +351,6 @@ def kconfig(name, default=None):
     return m.group(1).strip('"') if m else default
 
 
-http_ota = kconfig("MF_LOGIC_HTTP_ENABLE") == "y"
 idf_ver = re.search(r'IDF_VER=\\?"([^"\\]+)', ninja_txt)
 esp_matter_ver = re.search(r"espressif/esp_matter:\n(?:.*\n)*?    version: ([\d.]+)",
                            open(f"/project/firmware/core/dependencies.lock.{CHIP}").read())
@@ -409,9 +408,6 @@ manifest = {
         "default_product_id": int(kconfig("DEVICE_PRODUCT_ID", "0"), 0),
         "matter_bdx": kconfig("ENABLE_OTA_REQUESTOR") == "y",
         "matter_software_version": "NVS mf_ota/sw_ver = last applied ota_seq (default 1)",
-        "http": {"enabled": http_ota, "port": int(kconfig("MF_LOGIC_HTTP_PORT", "80")) if http_ota else None,
-                 "routes": ["GET /api/status", "POST /api/ota", "OPTIONS /api/*"] if http_ota else [],
-                 "cors": http_ota},
         "health_gate_ms": int(kconfig("MF_LOGIC_HEALTH_GATE_MS", "30000")),
     },
     # Capacities the firmware was built with (components/mquickjs_rt/Kconfig): the CLI / web IDE reject bundles that
@@ -436,7 +432,7 @@ manifest = {
     },
     "sdkconfig": {k: v for k, v in re.findall(r"^(CONFIG_(?:IDF_TARGET|OPENTHREAD_ENABLED|OPENTHREAD_MTD|"
                                               r"ENABLE_WIFI_STATION|ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT|"
-                                              r"MF_LOGIC_HTTP_ENABLE|ENABLE_OTA_REQUESTOR|"
+                                              r"ENABLE_OTA_REQUESTOR|"
                                               r"DEVICE_SOFTWARE_VERSION_NUMBER))=(.*)$",
                                               sdkconfig, re.M)},
 }

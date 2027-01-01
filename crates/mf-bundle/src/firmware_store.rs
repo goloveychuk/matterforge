@@ -56,15 +56,6 @@ impl FirmwareStore {
         }
     }
 
-    /// Deletes all but the `n` that were stored last.
-    pub fn keep_newest(&self, n: usize) {
-        let mut files = self.files();
-        files.sort_by_key(|p| std::cmp::Reverse(fs::metadata(p).and_then(|m| m.modified()).ok()));
-        for path in files.into_iter().skip(n) {
-            let _ = fs::remove_file(path);
-        }
-    }
-
     fn files(&self) -> Vec<PathBuf> {
         let Ok(files) = fs::read_dir(&self.dir) else {
             return Vec::new();
@@ -107,7 +98,7 @@ mod tests {
 
         store.keep(&HashSet::from([b.clone()]));
         assert!(store.get(&a).is_none() && store.get(&b).is_some());
-        store.keep_newest(0);
+        store.keep(&HashSet::new());
         assert!(store.get(&b).is_none());
         fs::remove_dir_all(&dir).unwrap();
     }

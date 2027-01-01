@@ -53,12 +53,16 @@ profile share one build dir, so toggling `+mqjs` is incremental.
 
 ## Updates
 
-Every update has firmware and logic, signed together. It goes out as a **delta**: only the difference to the firmware that the
-device runs, over Wi-Fi as well as Matter. If only `device.ts` changed, that is about as much as the logic (some 15 KB) instead
-of 1.7 MB. The device rebuilds the complete update in its free slot, checks the signature of that, and restarts.
+Every update has firmware and logic, signed together. It always goes over Matter, to Wi-Fi as well as Thread devices, and
+as a **delta**: only the difference to the firmware that the device runs. If only `device.ts` changed, that is about as much as
+the logic (some 15 KB) instead of 1.7 MB. The device rebuilds the complete update in its free slot, checks the signature of
+that, and restarts.
 
-- The sender needs the firmware that the device runs: the web IDE, `matterforge serve` and the CLI each remember what they have
-  flashed or sent. If they do not have it, or the device refuses the delta, they send the whole update.
+- The sender needs the firmware that the device runs. The fabric directory has what each device got from `matterforge serve`,
+  Home Assistant or `matterforge fabric push`, and what the page of `matterforge serve` flashed. Without it, or if the device
+  refuses the delta, the whole update is sent.
+- The device has to be on MatterForge's fabric: one flashed from the page of `matterforge serve` or Home Assistant joins by
+  itself, others are paired with a code (below).
 - Firmware built before 1 January 2027, 19:30 needs one whole update first.
 - The flash of the device is always written completely, which takes it a moment, and the new firmware is on trial for 30 s.
   If it or its logic fails in that time, both go back together. The next update has to wait for the end of the trial.
@@ -67,8 +71,8 @@ of 1.7 MB. The device rebuilds the complete update in its free slot, checks the 
 
 ## Updates over Matter (`matterforge fabric`)
 
-`matterforge push` needs Wi-Fi. `matterforge fabric` also reaches Thread devices: it has a Matter fabric of its own, which a
-device joins next to Home Assistant or Apple Home, and which sends it updates and opens pairing windows for other apps.
+`matterforge fabric` has a Matter fabric of its own, which a device joins next to Home Assistant or Apple Home, and which sends
+it updates and opens pairing windows for other apps.
 
 ```sh
 matterforge fabric pair 3497-011-2332      # the code of "Share device" in Home Assistant, or of pairing mode in Apple Home

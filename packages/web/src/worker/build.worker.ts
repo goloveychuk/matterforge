@@ -278,7 +278,7 @@ async function build(req: BuildRequest) {
                 const chipId = mf.chipIdForName(sdk.manifest.chip);
                 const cMask = mf.clusterMask(clusterIds);
                 const combo = mf.packOtaEnvelope(firmware, logic, req.signingSeed, version, chipId, pid, cMask);
-                // raw signed envelope: the body of the LAN push (POST /api/ota)
+                // the signed envelope alone: `matterforge serve` wraps it with the ids that the device reports
                 files[logic ? "update.mfot" : "update.mffw"] = { data: combo };
                 files["update.ota"] = { data: mf.packMatterOta(combo, req.vendorId, pid, version, versionString) };
                 return files["update.ota"].data;

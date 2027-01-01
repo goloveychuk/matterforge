@@ -106,8 +106,8 @@ CurrentLevel attributes, without going through the JS VM: brightness = OnOff ? C
 without LevelControl is 0 or full). An endpoint without OnOff has nothing to follow, so its bus gets `link_ep` 0. One bus
 is the output of at most one endpoint. `gpio_out` and `rmt_led` outputs keep using a generated JS handler. An SDK whose
 firmware has the link lists `light_link` in `features` of `sdk-manifest.json`, and `ac_dimmer` when the chip has MCPWM;
-a build that needs a feature the SDK lacks fails with an error. A manifest without `features` has none of them. The
-firmware reports the same list as `features` in `GET /api/status`. Updates always have the firmware that the logic was built for.
+a build that needs a feature the SDK lacks fails with an error. A manifest without `features` has none of them.
+Updates always have the firmware that the logic was built for.
 
 Bus structs only grow at the end, and the firmware reads the missing tail of a shorter one as zeros: bundles from before
 `link_ep` carry a 9-byte `pwm` struct (now 11 bytes) and stay valid.

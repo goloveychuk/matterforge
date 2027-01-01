@@ -734,11 +734,6 @@ bool matter_bridge_has_endpoints(void)
     return s_ep_count > 0;
 }
 
-uint16_t matter_bridge_endpoint_count(void)
-{
-    return s_ep_count;
-}
-
 void matter_bridge_set_vm_ready(bool ready)
 {
     if (ready) s_vm_started = true;

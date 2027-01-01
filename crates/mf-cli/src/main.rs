@@ -1,5 +1,5 @@
 //! `matterforge` — single host binary: TypeScript device DSL → signed `logic.lbc` + custom
-//! ESP32 Matter firmware (compiler-free link), hot-reload push and flashing.
+//! ESP32 Matter firmware (compiler-free link), flashing and updates over Matter.
 
 mod fabric;
 mod ota;
@@ -8,7 +8,7 @@ mod projects;
 mod serve;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -18,7 +18,7 @@ use mf_bundle::{
     check_compat, decode_bundle, verify_bundle, BundleError, MF_LOGIC_HEADER_LEN,
     MF_LOGIC_PARTITION_SIZE, MF_STDLIB_FINGERPRINT,
 };
-use mf_bundle::{FirmwareStore, MatterOtaOptions, OtaEnvelope, OtaKind, SigningKey};
+use mf_bundle::{MatterOtaOptions, OtaEnvelope, OtaKind, SigningKey};
 use mf_js::{CheckOptions, CheckOutput, SdkSource};
 use project::Project;
 
@@ -78,22 +78,6 @@ enum Command {
         /// Skip linking firmware even if an SDK is available.
         #[arg(long)]
         no_link: bool,
-    },
-    /// Build firmware + logic and send them over HTTP (`POST http://<host>/api/ota`): as the difference to the
-    /// firmware of the device if this computer has sent or flashed that, else completely.
-    Push {
-        /// Device host name or IP (optionally with :port or http:// prefix).
-        host: String,
-        #[command(flatten)]
-        target: Target,
-        #[command(flatten)]
-        sign: SignArgs,
-        /// HTTP timeout in seconds. The device answers when the update is in its flash.
-        #[arg(long, default_value_t = 120)]
-        timeout: u64,
-        /// Prebuilt chip×radio SDK.
-        #[arg(long)]
-        sdk: Option<PathBuf>,
     },
     /// Inspect a CSA Matter .ota (0x1BEEF11E), MFFW, MFOT or MTLG file: headers, SHA-256 digest
     /// and Ed25519 signatures.
@@ -164,11 +148,6 @@ struct SignArgs {
     seq: Option<u64>,
 }
 
-struct PushArgs {
-    timeout: u64,
-    sdk: Option<PathBuf>,
-}
-
 struct FlashArgs {
     sdk: Option<PathBuf>,
     port: Option<String>,
@@ -209,13 +188,6 @@ fn run(cmd: Command, source: SdkSource) -> Result<()> {
             sdk,
             no_link,
         } => build(&target, &sign, sdk.as_deref(), no_link, source).map(|_| ()),
-        Command::Push {
-            host,
-            target,
-            sign,
-            timeout,
-            sdk,
-        } => push(&host, &target, &sign, PushArgs { timeout, sdk }, source),
         Command::Info { lbc, pubkey, key } => info(&lbc, pubkey.as_deref(), key.as_deref()),
         Command::OtaInfo { file, pubkey, key } => {
             ota::ota_info(&file, pubkey.as_deref(), key.as_deref())
@@ -536,7 +508,6 @@ fn link_and_package(
     logic: &LogicArtifacts,
     obj: &Path,
     sdk: Option<&Path>,
-    product_id: u16,
 ) -> Result<Option<FirmwareArtifacts>> {
     let out = &logic.out;
     let chip = chip_for_board(&out.ir().board)?;
@@ -606,7 +577,7 @@ fn link_and_package(
             ota_seq: logic.ota_seq()?,
             chip_id: mf_bundle::chip_id_for_name(&chip)
                 .with_context(|| format!("no ESP chip ID for `{chip}`"))?,
-            product_id,
+            product_id: logic.product_id(),
             fw_stdlib_fp,
             fw_cluster_mask: mf_linker::cluster_mask(out.cluster_ids.iter().copied())?,
             firmware: firmware.clone(),
@@ -651,7 +622,7 @@ fn build(
     let firmware = if no_link {
         None
     } else {
-        link_and_package(&logic, &obj, sdk, logic.product_id())?
+        link_and_package(&logic, &obj, sdk)?
     };
     Ok(BuildResult {
         logic,
@@ -660,124 +631,10 @@ fn build(
     })
 }
 
-/// Images that devices have got from here, to send them the next one as a delta.
-fn firmware_store() -> Result<FirmwareStore> {
-    Ok(FirmwareStore::new(&fabric::home()?.join("firmware")))
-}
-
-/// Without it, the next update is only larger.
-fn remember_firmware(firmware: &[u8]) {
-    let stored = firmware_store().and_then(|store| {
-        store.put(firmware)?;
-        store.keep_newest(20);
-        Ok(())
-    });
-    if let Err(e) = stored {
-        eprintln!("warning: the next update cannot be a delta: {e:#}");
-    }
-}
-
-fn device_base_url(host: &str) -> String {
-    let base = if host.starts_with("http://") || host.starts_with("https://") {
-        host.to_string()
-    } else {
-        format!("http://{host}")
-    };
-    base.trim_end_matches('/').to_string()
-}
-
-fn push(
-    host: &str,
-    target: &Target,
-    sign: &SignArgs,
-    args: PushArgs,
-    source: SdkSource,
-) -> Result<()> {
-    let base = device_base_url(host);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(args.timeout)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-
-    let logic = build_logic(target, sign, source)?;
-    let status_url = format!("{base}/api/status");
-    let mut status = ota::fetch_status(&agent, &status_url);
-    if let Some(max) = status.as_ref().map(ota::status_max_seq) {
-        if logic.seq <= max {
-            bail!(
-                "the device already accepted sequence {max}; anti-rollback rejects seq {} (pass --seq > {max})",
-                logic.seq
-            );
-        }
-    }
-    let product_id = ota::envelope_product_id(status.as_ref(), logic.product_id())?;
-    let images = firmware_images(&logic, args.sdk.as_deref(), product_id)?;
-    if ota::on_trial(status.as_ref()) {
-        println!("waiting     for the device to finish the trial of its last update");
-        let start = Instant::now();
-        while ota::on_trial(status.as_ref()) && start.elapsed() < Duration::from_secs(60) {
-            std::thread::sleep(Duration::from_secs(2));
-            status = ota::fetch_status(&agent, &status_url);
-        }
-    }
-
-    let url = format!("{base}/api/ota");
-    let post = |payload: &[u8]| -> Result<(ureq::http::StatusCode, String)> {
-        let start = Instant::now();
-        let mut resp = agent
-            .post(&url)
-            .header("Content-Type", "application/octet-stream")
-            .send(payload)
-            .with_context(|| format!("POST {url}"))?;
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
-        if resp.status().is_success() {
-            println!(
-                "pushed      {} bytes to {url} in {:.0?} ({}) {}",
-                payload.len(),
-                start.elapsed(),
-                resp.status(),
-                body.trim()
-            );
-        }
-        Ok((resp.status(), body))
-    };
-    let whole = &images.combo_bytes;
-    let delta = ota::smallest(status.as_ref(), &firmware_store()?, whole);
-    let mut answer = match &delta {
-        Some(delta) => {
-            println!(
-                "delta       {} bytes instead of {}",
-                delta.len(),
-                whole.len()
-            );
-            post(delta)?
-        }
-        None => post(whole)?,
-    };
-    if delta.is_some() && answer.0 == 400 {
-        println!(
-            "note        the device refused the delta, sending the whole update: {}",
-            answer.1.trim()
-        );
-        answer = post(whole)?;
-    }
-    if !answer.0.is_success() {
-        bail!("{url} answered {}: {}", answer.0, answer.1.trim());
-    }
-    remember_firmware(&images.firmware);
-    Ok(())
-}
-
 /// Firmware + logic for an update.
-fn firmware_images(
-    logic: &LogicArtifacts,
-    sdk: Option<&Path>,
-    product_id: u16,
-) -> Result<FirmwareImages> {
+fn firmware_images(logic: &LogicArtifacts, sdk: Option<&Path>) -> Result<FirmwareImages> {
     let obj = write_manifest_obj(&logic.out)?;
-    let firmware = link_and_package(logic, &obj, sdk, product_id)?;
+    let firmware = link_and_package(logic, &obj, sdk)?;
     firmware.and_then(|f| f.images).context(
         "no firmware image could be built: pass --sdk <dir> (or install the SDK into ~/.matterforge/sdk)",
     )
@@ -791,7 +648,7 @@ fn matter_payload(
     source: SdkSource,
 ) -> Result<Vec<u8>> {
     let logic = build_logic(target, sign, source)?;
-    Ok(firmware_images(&logic, sdk, logic.product_id())?.combo_bytes)
+    Ok(firmware_images(&logic, sdk)?.combo_bytes)
 }
 
 fn info(path: &Path, pubkey: Option<&str>, key: Option<&Path>) -> Result<()> {
@@ -903,9 +760,6 @@ fn flash(target: &Target, sign: &SignArgs, args: FlashArgs, source: SdkSource) -
     };
     let fctry = res.logic.out.out_dir.join("fctry.bin");
     mf_linker::flash_device(&fw.sdk, &fw.elf, Some(&res.logic.lbc), Some(&fctry), &opts)?;
-    if let Some(images) = &fw.images {
-        remember_firmware(&images.firmware);
-    }
     println!(
         "flashed     {} + {} + {} ({})",
         fw.elf.display(),

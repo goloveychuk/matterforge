@@ -14,7 +14,6 @@
 /* Everything the ISR touches is in internal DRAM; the queue storage is static so it can never land in PSRAM */
 static DRAM_ATTR QueueHandle_t s_irq_q;
 static DRAM_ATTR uint32_t s_irq_seq;
-static DRAM_ATTR uint32_t s_irq_dropped;
 static StaticQueue_t s_irq_q_struct;
 static uint8_t s_irq_q_storage[IRQ_QUEUE_LEN * sizeof(mf_hw_event_t)];
 static bool s_isr_service;
@@ -33,7 +32,7 @@ static void IRAM_ATTR gpio_isr(void *arg)
     ev.seq = s_irq_seq++;
     ev.reserved = 0;
     BaseType_t woken = pdFALSE;
-    if (xQueueSendFromISR(s_irq_q, &ev, &woken) != pdTRUE) s_irq_dropped++;
+    xQueueSendFromISR(s_irq_q, &ev, &woken); /* full: the gap in `seq` shows it */
     if (woken == pdTRUE) portYIELD_FROM_ISR();
 }
 
@@ -45,11 +44,6 @@ void hal_gpio_isr_queue_init(void)
 bool hal_gpio_irq_receive(mf_hw_event_t *ev, TickType_t wait)
 {
     return xQueueReceive(s_irq_q, ev, wait) == pdTRUE;
-}
-
-uint32_t hal_gpio_irq_dropped(void)
-{
-    return s_irq_dropped;
 }
 
 esp_err_t hal_gpio_in_open(mf_bus_t *b)

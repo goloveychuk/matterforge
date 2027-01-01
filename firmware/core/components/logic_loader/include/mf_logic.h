@@ -1,7 +1,6 @@
 /*
  * Signed logic bundle (logic.lbc) loader: header/section validation, Ed25519 verification, A/B slot state
- * with health gate + rollback + firmware-slot binding, and the HTTP endpoint (GET /api/status, POST /api/ota).
- * Every OTA transport goes through mf_ota.h.
+ * with health gate + rollback + firmware-slot binding. Updates go through mf_ota.h.
  */
 #pragma once
 
@@ -128,15 +127,6 @@ esp_err_t mf_logic_upload_verify(int slot, const uint8_t fingerprint[8], mf_clus
                                  mf_logic_view_t *out, const char **err);
 /* Marks a verified upload PendingVerify, bound to `bound_ota`, and raises the anti-rollback floor. */
 esp_err_t mf_logic_upload_commit(int slot, uint64_t bundle_seq, uint8_t bound_ota);
-
-/* ---- HTTP endpoint (CONFIG_MF_LOGIC_HTTP_ENABLE) ---- */
-
-typedef struct {
-    /* Appends extra `"key":value,` JSON members to the /api/status object; returns bytes written. */
-    size_t (*status_extra)(char *buf, size_t len);
-} mf_logic_http_hooks_t;
-
-esp_err_t mf_logic_http_start(const mf_logic_http_hooks_t *hooks);
 
 #ifdef __cplusplus
 }

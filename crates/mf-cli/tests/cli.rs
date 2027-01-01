@@ -1,7 +1,5 @@
 //! End-to-end tests of the `matterforge` binary (embedded SDK, no hardware).
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -239,71 +237,6 @@ fn check_reports_isolation_errors() {
     );
 }
 
-/// Minimal HTTP server answering `responses` in order; returns `(request line, body)` per request.
-fn serve(
-    responses: Vec<&'static str>,
-) -> (String, std::thread::JoinHandle<Vec<(String, Vec<u8>)>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    let handle = std::thread::spawn(move || {
-        let mut seen = Vec::new();
-        for body in responses {
-            let (mut sock, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(sock.try_clone().unwrap());
-            let mut request_line = String::new();
-            reader.read_line(&mut request_line).unwrap();
-            let mut len = 0usize;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" || line.is_empty() {
-                    break;
-                }
-                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    len = v.trim().parse().unwrap();
-                }
-            }
-            let mut req_body = vec![0u8; len];
-            reader.read_exact(&mut req_body).unwrap();
-            sock.write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            )
-            .unwrap();
-            seen.push((request_line, req_body));
-        }
-        seen
-    });
-    (addr, handle)
-}
-
-/// `more`: further members, each with a comma before.
-fn status_json(more: &str) -> &'static str {
-    let product_id = mf_bundle::product_id_for_name("demo");
-    Box::leak(
-        format!(r#"{{"chip":"esp32c6","max_ota_seq":5,"product_id":{product_id}{more}}}"#)
-            .into_boxed_str(),
-    )
-}
-
-#[test]
-fn push_needs_an_sdk() {
-    let dir = init_project("push-no-sdk");
-    let (addr, server) = serve(vec![status_json("")]);
-    let out = bin_without_sdk(&dir)
-        .arg("push")
-        .arg(&addr)
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("--sdk"), "{stderr}");
-    assert_eq!(server.join().unwrap().len(), 1, "nothing was POSTed");
-}
-
 fn rust_lld() -> Option<PathBuf> {
     let out = Command::new("rustc")
         .args(["--print", "sysroot"])
@@ -418,49 +351,6 @@ fn build_links_firmware_elf_and_bin_with_sdk() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("INVALID"));
 
-    // `push`: the first one goes out whole, as nobody here knows the firmware of the device
-    let home = dir.join("home");
-    let push = |responses: Vec<&'static str>| {
-        let (addr, server) = serve(responses);
-        let out = ok(bin()
-            .current_dir(&dir)
-            .env("MATTERFORGE_HOME", &home)
-            .arg("push")
-            .arg(&addr)
-            .arg("--sdk")
-            .arg(&sdk)
-            .output()
-            .unwrap());
-        (out, server.join().unwrap())
-    };
-    let combo = || std::fs::read(build.join("combo.mfot")).unwrap();
-    let id = hex::encode(mf_bundle::firmware_id(&fw).unwrap());
-    let status = status_json(&format!(r#","firmware_id":"{id}""#));
-    let accepted = r#"{"ok":true,"reboot":true}"#;
-    let (_, seen) = push(vec![status, accepted]);
-    assert!(seen[0].0.starts_with("GET /api/status "));
-    assert!(seen[1].0.starts_with("POST /api/ota "));
-    mf_bundle::verify_envelope(&seen[1].1, &vk).unwrap();
-    assert!(seen[1].1 == combo());
-
-    // The next one only has what changed since then, once the trial of the first is over
-    let on_trial = status_json(&format!(
-        r#","firmware_id":"{id}","firmware_state":"PendingVerify""#
-    ));
-    let (out, seen) = push(vec![on_trial, status, accepted]);
-    assert!(
-        out.contains("waiting ") && out.contains("bytes instead of"),
-        "{out}"
-    );
-    let delta = &seen[2].1;
-    assert!(delta.len() < combo().len());
-    assert!(mf_bundle::apply_delta(&fw, delta).unwrap() == combo());
-
-    // Firmware from elsewhere
-    let other = status_json(&format!(r#","firmware_id":"{}""#, "ab".repeat(32)));
-    let (_, seen) = push(vec![other, accepted]);
-    assert!(seen[1].1 == combo());
-
     // A wrong-chip SDK is refused.
     std::fs::write(
         sdk.join("sdk-manifest.json"),
@@ -540,15 +430,6 @@ export default defineDevice({ name: "dimmer", board: boards.esp32c6_devkit, radi
     )
     .unwrap();
     (dir, sdk)
-}
-
-/// Ignores the SDKs installed on this machine.
-fn bin_without_sdk(dir: &Path) -> Command {
-    let mut c = bin();
-    c.current_dir(dir)
-        .env("MATTERFORGE_HOME", dir.parent().unwrap().join("mf-home"))
-        .env_remove("MATTERFORGE_SDK");
-    c
 }
 
 #[test]
