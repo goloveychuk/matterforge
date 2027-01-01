@@ -80,6 +80,7 @@ impl<'a, C: Crypto> Ctx<'a, C> {
             name,
             mac: None,
             joined: true,
+            firmware: None,
         };
         self.store.add(node.clone())?;
 
@@ -233,19 +234,28 @@ impl<'a, C: Crypto> Ctx<'a, C> {
             })
             .await?;
         let version = self.version(id).await?;
-        let update = self
-            .ask(id, async |x| {
-                let requestor = x.ota_software_update_requestor();
-                requestor.update_state_read(ROOT).await
-            })
-            .await?;
+        let updating = self.updating(id).await?;
         Ok(DeviceStatus {
             product_name: self.product_name(id).await?,
             vendor_id,
             product_id,
             version,
-            updating: !matches!(update, UpdateStateEnum::Idle | UpdateStateEnum::Unknown),
+            updating,
         })
+    }
+
+    /// Downloading, unpacking or installing an update, from anyone.
+    pub async fn updating(&self, id: NodeId) -> Result<bool> {
+        let state = self
+            .ask(id, async |x| {
+                let requestor = x.ota_software_update_requestor();
+                requestor.update_state_read(ROOT).await
+            })
+            .await?;
+        Ok(!matches!(
+            state,
+            UpdateStateEnum::Idle | UpdateStateEnum::Unknown
+        ))
     }
 
     async fn product_name(&self, id: NodeId) -> Result<String> {

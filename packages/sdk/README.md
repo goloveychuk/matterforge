@@ -51,9 +51,7 @@ change overrides it.
 A `pwm` or `acDimmer` output needs a Core SDK with the feature `light_link`, and an AC dimmer needs `ac_dimmer` (`features` in
 `sdk-manifest.json`). With an older SDK the build stops and tells you to update it.
 
-The firmware on the device needs the same features. `matterforge push` asks the device for them and sends firmware and
-logic when one is missing. If the device does not answer, it stops: try again, or use `--force-firmware`. Use
-`flash --logic-only` and `logic.ota` only on devices that already run firmware with these features.
+Updates always send the firmware along with the logic, so the device then has these features too.
 
 ## AC dimmer
 

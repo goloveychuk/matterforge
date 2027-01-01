@@ -9,7 +9,7 @@
 - **Zero-AST Host-Only Builder DSL (Option D1 + M2):** `device.ts` runs **only on the host** inside `rquickjs` (never on the ESP32). Composable npm modules use `defineModule((dev) => ...)`, inline lambdas declare explicit serializable `env` bags (`btn.onClick({ light }, (ctx, env) => ...)`), and multi-function JS drivers ship `.device.ts` runtime modules bundled directly to strict ES5 → 32-bit MicroQuickJS bytecode (`logic.lbc`).
 - **Two-Layer Flash Layout (4 MB Dual-OTA):**
   - `ota_0` / `ota_1` (`1,920 KB × 2`, `0x1E0000`): Standard ESP-IDF `firmware.bin` (`esp_matter` 1.6.1 + `mquickjs` + 8 Core HAL primitives + EventBus).
-  - `logic_a` / `logic_b` (`64 KB × 2`, custom data subtype `0x41`): Ed25519-signed `logic.lbc` for `<1 s` live JS hot-reload with 30 s auto-rollback.
+  - `logic_a` / `logic_b` (`64 KB × 2`, custom data subtype `0x41`): Ed25519-signed `logic.lbc`, updated and rolled back together with the firmware.
 
 ---
 
@@ -107,8 +107,7 @@ without LevelControl is 0 or full). An endpoint without OnOff has nothing to fol
 is the output of at most one endpoint. `gpio_out` and `rmt_led` outputs keep using a generated JS handler. An SDK whose
 firmware has the link lists `light_link` in `features` of `sdk-manifest.json`, and `ac_dimmer` when the chip has MCPWM;
 a build that needs a feature the SDK lacks fails with an error. A manifest without `features` has none of them. The
-firmware reports the same list as `features` in `GET /api/status`, and `matterforge push` sends firmware and logic together
-to a device that lacks one: older firmware would accept the logic and leave the lights dead.
+firmware reports the same list as `features` in `GET /api/status`. Updates always have the firmware that the logic was built for.
 
 Bus structs only grow at the end, and the firmware reads the missing tail of a shorter one as zeros: bundles from before
 `link_ep` carry a 9-byte `pwm` struct (now 11 bytes) and stay valid.

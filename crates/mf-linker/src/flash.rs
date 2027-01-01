@@ -259,15 +259,11 @@ pub fn flash_device(
             run_interactive(&mut cmd)?;
         }
         for (offset, _, path) in &extras {
-            flash_logic(
-                sdk,
-                path,
-                *offset,
-                &FlashOptions {
-                    monitor: false,
-                    ..opts.clone()
-                },
-            )?;
+            let mut cmd = Command::new(&cli);
+            cmd.arg("write-bin");
+            cli_connect_args(&mut cmd, sdk, opts);
+            cmd.arg(format!("{offset:#x}")).arg(path);
+            run_interactive(&mut cmd)?;
         }
         if opts.monitor {
             monitor(sdk, opts)?;
@@ -320,40 +316,6 @@ pub fn flash_device(
             &segments,
             &mut Progress {
                 label: "flash".into(),
-                total: 1,
-                last: 0,
-            },
-        )
-        .map_err(esp_err)?;
-    finish(flasher, opts)
-}
-
-/// Write a signed `logic.lbc` straight into a logic partition.
-pub fn flash_logic(
-    sdk: &SdkManifest,
-    logic: &Path,
-    offset: u32,
-    opts: &FlashOptions,
-) -> Result<(), LinkerError> {
-    if let Some(cli) = espflash_path(opts.espflash.as_deref()) {
-        let mut cmd = Command::new(cli);
-        cmd.arg("write-bin");
-        cli_connect_args(&mut cmd, sdk, opts);
-        cmd.arg(format!("{offset:#x}")).arg(logic);
-        run_interactive(&mut cmd)?;
-        if opts.monitor {
-            monitor(sdk, opts)?;
-        }
-        return Ok(());
-    }
-    let bytes = std::fs::read(logic)?;
-    let mut flasher = connect(sdk, opts)?;
-    flasher
-        .write_bin_to_flash(
-            offset,
-            &bytes,
-            &mut Progress {
-                label: "logic.lbc".into(),
                 total: 1,
                 last: 0,
             },

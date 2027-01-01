@@ -3,7 +3,7 @@
  *
  *   IR ─ mf-wasm ─▶ runtime.es5.js ─ mquickjs.wasm ─▶ base_addr==0 32-bit bytecode ─ mf-wasm ─▶ logic.lbc, fctry.bin
  *   /sdks/<target>.tar.gz (OPFS / IndexedDB cache) ─▶ MEMFS ─ ld.wasm @link.rsp + device_manifest.o ─▶ firmware.elf
- *   firmware.elf ─ elf_to_esp32_bin ─▶ firmware.bin ─ mf-wasm ─▶ update.ota (MFOT) / logic.ota (CSA 0x1BEEF11E)
+ *   firmware.elf ─ elf_to_esp32_bin ─▶ firmware.bin ─ mf-wasm ─▶ update.ota (MFOT, CSA 0x1BEEF11E)
  *
  * Steps mf-wasm owns are skipped (with build instructions) until crates/mf-wasm is integrated; device_manifest.o and
  * elf2image fall back to the byte-identical TypeScript ports in src/toolchain/.
@@ -282,12 +282,9 @@ async function build(req: BuildRequest) {
                 // raw signed envelope: the body of the LAN push (POST /api/ota)
                 files[logic ? "update.mfot" : "update.mffw"] = { data: combo };
                 files["update.ota"] = { data: mf.packMatterOta(combo, req.vendorId, pid, version, versionString) };
-                if (logic) {
-                    files["logic.ota"] = { data: mf.packMatterOta(logic, req.vendorId, pid, version, versionString) };
-                }
                 return files["update.ota"].data;
             },
-            v => `update.ota ${v.length} B (${logic ? "MFOT firmware + logic" : "MFFW firmware"})${logic ? `, logic.ota ${files["logic.ota"].data.length} B` : ""}`,
+            v => `update.ota ${v.length} B (${logic ? "MFOT firmware + logic" : "MFFW firmware"})`,
         );
     } else {
         skip("ota", needMf("pack_ota_envelope / pack_matter_ota"));

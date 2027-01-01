@@ -14,7 +14,7 @@
 static const char *TAG = "mf_bus";
 
 #define MAX_PERIODIC 16
-#define MAX_ATTR     20 /* attribute events in the vm queue: the other places are for clicks, frames and reloads */
+#define MAX_ATTR     20 /* attribute events in the vm queue: the other places are for clicks and frames */
 
 static const uint8_t *s_routes; /* XIP: points into the mapped bundle */
 static uint16_t s_route_count;
@@ -50,14 +50,11 @@ static mf_route_entry_t route_at(uint16_t i)
 
 bool event_bus_publish(const mf_event_t *ev)
 {
-    vm_msg_t msg = {};
-    msg.type = VM_MSG_EVENT;
-    msg.ev = *ev;
     /* An attribute event is not lost: its latest value is sent later, see matter_bridge_publish_unsent() */
     bool attr = ev->source_kind == MF_SRC_MATTER_ATTR;
     if (!g_vm_queue || (attr && s_attr_queued >= MAX_ATTR)) return false;
     if (attr) s_attr_queued++; /* before vm_task can take it out again */
-    if (xQueueSend(g_vm_queue, &msg, 0) != pdTRUE) {
+    if (xQueueSend(g_vm_queue, ev, 0) != pdTRUE) {
         if (attr) s_attr_queued--;
         else ESP_LOGW(TAG, "vm queue full, event dropped");
         return false;

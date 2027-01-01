@@ -65,6 +65,8 @@ struct Shared {
     fate: Fate,
     /// The payload of the last update that it downloaded completely.
     downloaded: Vec<u8>,
+    /// What it runs, for deltas.
+    firmware: Vec<u8>,
 }
 
 pub struct Device {
@@ -146,6 +148,7 @@ impl Device {
         let shared = Arc::new(Mutex::new(Shared {
             fate: Fate::Install,
             downloaded: Vec::new(),
+            firmware: Vec::new(),
         }));
         let (stop, stopped) = async_channel::bounded::<()>(1);
         let thread = std::thread::Builder::new()
@@ -182,6 +185,11 @@ impl Device {
 
     pub fn downloaded(&self) -> Vec<u8> {
         self.shared.lock().unwrap().downloaded.clone()
+    }
+
+    /// Like flashing it over USB.
+    pub fn set_firmware(&self, firmware: &[u8]) {
+        self.shared.lock().unwrap().firmware = firmware.to_vec();
     }
 }
 
@@ -360,6 +368,11 @@ impl Updater<'_> {
         }
     }
 
+    fn runs_base_of(&self, delta: &[u8]) -> bool {
+        let id = mf_bundle::firmware_id(&self.shared.lock().unwrap().firmware);
+        id.is_ok_and(|id| id == delta[8..40])
+    }
+
     fn fate(&self) -> Fate {
         self.shared.lock().unwrap().fate
     }
@@ -411,12 +424,23 @@ impl Updater<'_> {
         let mut payload = vec![0; header.payload_size as usize];
         let mut len = 0;
         while len < payload.len() {
+            // Our firmware sees that in the first block
+            if len >= 44 && payload.starts_with(b"MFD1") && !self.runs_base_of(&payload) {
+                return Err(ErrorCode::InvalidSignature.into());
+            }
             if self.fate() == Fate::Refuse && len > payload.len() / 2 {
                 return Err(ErrorCode::InvalidSignature.into());
             }
             len += reader.read(&mut payload[len..]).await?;
         }
         reader.read(&mut [0; 8]).await?;
+        if payload.starts_with(b"MFD1") && !self.runs_base_of(&payload) {
+            // A delta of one block: CHIP has asked for the permission before our code sees the block
+            provider
+                .apply_update(matter, &crypto, &token, version)
+                .await?;
+            return Err(ErrorCode::InvalidSignature.into());
+        }
 
         let mut hash = crypto.hash()?;
         hash.update(&payload)?;
@@ -425,7 +449,19 @@ impl Updater<'_> {
         if digest.access().as_slice() != header.image_digest.0 {
             return Err(ErrorCode::InvalidData.into());
         }
-        self.shared.lock().unwrap().downloaded = payload;
+        {
+            let mut shared = self.shared.lock().unwrap();
+            let update = if payload.starts_with(b"MFD1") {
+                mf_bundle::apply_delta(&shared.firmware, &payload)
+            } else {
+                Ok(payload.clone())
+            };
+            let update = update.and_then(|update| mf_bundle::decode_envelope(&update));
+            if let (Ok(update), true) = (update, shared.fate == Fate::Install) {
+                shared.firmware = update.firmware;
+            }
+            shared.downloaded = payload;
+        }
 
         update.applying();
         let answer = provider

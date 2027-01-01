@@ -192,7 +192,8 @@ impl Fabric {
         self.ask_device(node, |reply| Request::ClosePairing { node, reply })
     }
 
-    /// Starts an update with a signed `MTLG`, `MFFW` or `MFOT`; [`Self::push_state`] tells how it goes.
+    /// Starts an update with a signed `MFOT` or `MFFW`; [`Self::push_state`] tells how it goes. It goes out as a delta if we
+    /// have the firmware of the device, and again as a whole if the device does not take that.
     pub fn push(&self, node: NodeId, payload: Vec<u8>) -> Result<PushId> {
         self.ask_device(node, |reply| Request::Push {
             node,
@@ -208,6 +209,19 @@ impl Fabric {
         self.pushes
             .state(push)
             .with_context(|| format!("there is no push {push}"))
+    }
+
+    /// The bytes that are sent, and those of the whole update. They change if the device does not take a delta.
+    pub fn push_size(&self, push: PushId) -> Result<(usize, usize)> {
+        self.pushes
+            .size_of(push)
+            .with_context(|| format!("there is no push {push}"))
+    }
+
+    /// Tells us the `firmware.bin` of a device that got it in another way, like over USB.
+    pub fn set_firmware(&self, node: NodeId, firmware: &[u8]) -> Result<()> {
+        self.store.node(node)?;
+        self.store.set_firmware(node, firmware)
     }
 
     /// Takes a device off this fabric. It stays paired with its other apps.

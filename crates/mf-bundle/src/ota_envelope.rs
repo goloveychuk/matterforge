@@ -6,8 +6,8 @@
 //! ```
 //!
 //! The Ed25519 signature in bytes `[8 .. 72)` covers `[72 .. 128 + fw_len + logic_len)`. Every OTA
-//! transport (Matter BDX `.ota` payload and HTTP `POST /api/ota`) accepts only `MTLG`, `MFFW` or
-//! `MFOT` payloads signed with the device's `fctry` logic key.
+//! transport (Matter BDX `.ota` payload and HTTP `POST /api/ota`) accepts only `MFFW` and `MFOT` signed
+//! with the device's `fctry` logic key, whole or as a [delta](crate::delta).
 
 use ed25519_dalek::{Signature, Signer};
 use sha2::{Digest, Sha256};
@@ -318,12 +318,14 @@ pub fn verify_envelope(bytes: &[u8], key: &VerifyingKey) -> Result<()> {
 /// What a signed MatterForge OTA payload contains (by magic).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PayloadKind {
-    /// `MTLG` — `logic.lbc` only.
+    /// `MTLG` — `logic.lbc` only, which devices do not take alone.
     Logic,
     /// `MFFW` — firmware only.
     Firmware,
     /// `MFOT` — firmware + logic.
     Combo,
+    /// `MFD1` — one of the two before, as the difference to the firmware of the device.
+    Delta,
 }
 
 impl PayloadKind {
@@ -332,6 +334,7 @@ impl PayloadKind {
             PayloadKind::Logic => "MTLG",
             PayloadKind::Firmware => "MFFW",
             PayloadKind::Combo => "MFOT",
+            PayloadKind::Delta => "MFD1",
         }
     }
 }
@@ -340,6 +343,9 @@ pub fn detect_payload(bytes: &[u8]) -> Option<PayloadKind> {
     let magic: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
     if magic == MF_LOGIC_MAGIC && bytes.len() >= MF_LOGIC_HEADER_LEN {
         return Some(PayloadKind::Logic);
+    }
+    if magic == crate::delta::MF_DELTA_MAGIC {
+        return Some(PayloadKind::Delta);
     }
     match OtaKind::from_magic(magic)? {
         OtaKind::Firmware => Some(PayloadKind::Firmware),

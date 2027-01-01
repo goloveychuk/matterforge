@@ -51,6 +51,20 @@ hit across build directories (all build dirs sit at the same depth, so relative 
 preprocessor-mode fallback keeps hits high even when `sdkconfig.h` changes. All `fragment` variants of a
 profile share one build dir, so toggling `+mqjs` is incremental.
 
+## Updates
+
+Every update has firmware and logic, signed together. It goes out as a **delta**: only the difference to the firmware that the
+device runs, over Wi-Fi as well as Matter. If only `device.ts` changed, that is about as much as the logic (some 15 KB) instead
+of 1.7 MB. The device rebuilds the complete update in its free slot, checks the signature of that, and restarts.
+
+- The sender needs the firmware that the device runs: the web IDE, `matterforge serve` and the CLI each remember what they have
+  flashed or sent. If they do not have it, or the device refuses the delta, they send the whole update.
+- Firmware built before 1 January 2027, 19:30 needs one whole update first.
+- The flash of the device is always written completely, which takes it a moment, and the new firmware is on trial for 30 s.
+  If it or its logic fails in that time, both go back together. The next update has to wait for the end of the trial.
+- Home Assistant and other Matter providers send the whole `update.ota`.
+- The CLI needs the SDK's linker, which is for Linux on x86-64. On other computers, update from the web IDE.
+
 ## Updates over Matter (`matterforge fabric`)
 
 `matterforge push` needs Wi-Fi. `matterforge fabric` also reaches Thread devices: it has a Matter fabric of its own, which a
@@ -60,7 +74,6 @@ device joins next to Home Assistant or Apple Home, and which sends it updates an
 matterforge fabric pair 3497-011-2332      # the code of "Share device" in Home Assistant, or of pairing mode in Apple Home
 matterforge fabric list
 matterforge fabric push "Living Room"      # builds ./device.ts, sends firmware + logic
-matterforge fabric push 2 --logic-only     # quicker, if the firmware on the device has all the logic needs
 matterforge fabric open-pairing 2          # QR code for another app, valid for 15 minutes
 ```
 
@@ -69,9 +82,8 @@ matterforge fabric open-pairing 2          # QR code for another app, valid for 
   network as the border router.
 - **Back up `~/.matterforge/fabric`** (`--fabric-dir`, `$MATTERFORGE_HOME/fabric`). It has the keys of the fabric: who has them
   controls the devices, and without them every device has to be paired again. One process can use it at a time.
-- **Firmware built before 31 December 2026** has two bugs, which go with the next firmware update: after an update that it
-  refused, a device ignores further ones until it restarts, and after `--logic-only` it reports the new version even if it
-  went back to its previous logic.
+- **Firmware built before 31 December 2026** has a bug, which goes with the next update: after an update that it refused, a
+  device ignores further ones until it restarts.
 - For more detail: `RUST_LOG=mf_matter=info,rs_matter=warn`.
 
 ### In the browser (`matterforge serve`)

@@ -222,7 +222,7 @@ async fn answer<C: Crypto>(ctx: &Ctx<'_, C>, pushes: &Pushes, trial: Duration, r
             let push = offered.as_ref().ok().copied();
             let _ = reply.send(offered);
             if let Some(push) = push {
-                ctx.follow(pushes, push, trial).await;
+                ctx.follow(pushes, push, trial, &payload).await;
             }
         }
         Request::Leave { node, reply } => {

@@ -2,9 +2,11 @@
  * Unified streaming OTA engine. Every transport (Matter BDX via MfOtaImageProcessor, HTTP POST /api/ota) feeds the
  * same mutex-guarded state machine, which accepts ONLY Ed25519-signed payloads:
  *
- *   MTLG  logic.lbc (144 B header)                      -> inactive logic slot (live reload or reboot)
  *   MFFW  mf_ota_header_t + firmware.bin                -> next ota_N app partition
  *   MFOT  mf_ota_header_t + firmware.bin + MTLG         -> next ota_N + inactive logic slot bound to that ota_N
+ *
+ * or one of these as the difference to the running firmware (MFD1, mf_delta.h), which is rebuilt while it arrives and
+ * then goes the same way. Logic alone (MTLG) is not accepted.
  *
  * A raw 0xE9 firmware.bin is rejected on its first byte. Header fields (magic, header_len, abi, chip, product,
  * ota_seq > max_seq, partition bounds) are validated before any flash is erased; the signature is verified while
@@ -18,6 +20,7 @@
 
 #include "esp_err.h"
 #include "mf_abi.h"
+#include "mf_delta.h"
 #include "mf_logic.h"
 
 #ifdef __cplusplus
@@ -33,7 +36,6 @@ typedef enum {
 
 typedef enum {
     MF_OTA_KIND_NONE  = 0,
-    MF_OTA_KIND_LOGIC = 1, /* MTLG */
     MF_OTA_KIND_FW    = 2, /* MFFW */
     MF_OTA_KIND_COMBO = 3, /* MFOT */
 } mf_ota_kind_t;
@@ -63,41 +65,35 @@ bool mf_ota_cluster_in_mask(uint32_t cluster_id, void *ctx);
 typedef struct {
     mf_ota_src_t src;
     mf_ota_kind_t kind;
-    uint32_t ota_seq;     /* MTLG: bundle_seq */
-    size_t bytes;
+    uint32_t ota_seq;
+    size_t bytes; /* received */
+    bool delta;
     int logic_slot;       /* MF_LOGIC_SLOT_NONE for MFFW */
-    mf_logic_view_t view; /* verified + mapped logic (MTLG / MFOT) */
-    uint8_t target_ota;   /* MF_LOGIC_BOUND_OTA_x of the new firmware (MFFW / MFOT) */
-    bool reboot;          /* set by mf_ota_apply(): a restart is scheduled */
-    bool live_reloaded;   /* set by mf_ota_apply(): MTLG hot-reloaded without a reboot */
+    mf_logic_view_t view; /* verified + mapped logic (MFOT) */
+    uint8_t target_ota;   /* MF_LOGIC_BOUND_OTA_x of the new firmware */
 } mf_ota_result_t;
 
-typedef struct {
-    /* Live-reloads a committed + mapped logic slot on vm_task. Returns ESP_OK, or an error with `msg` filled.
-     * Sets *reboot when the bundle changes the Matter topology (activated on the next boot). */
-    esp_err_t (*apply_slot)(int slot, const mf_logic_view_t *view, bool *reboot, char *msg, size_t msg_len);
-} mf_ota_hooks_t;
-
 /* Loads sw_ver / max_seq / product_id and resolves a firmware rollback of a previous apply. After mf_logic_init. */
-esp_err_t mf_ota_init(const mf_ota_hooks_t *hooks);
+esp_err_t mf_ota_init(void);
 
 /* Opens the single OTA session. `expected_len` = total payload bytes (Content-Length / Matter PayloadSize). */
 esp_err_t mf_ota_begin(mf_ota_src_t src, size_t expected_len, const char **err);
-esp_err_t mf_ota_write(const void *data, size_t len, const char **err);
+/* Takes *used bytes. With *more there is something left to do, even if all were taken: call again with the rest, after
+ * giving other work a turn. A delta can rebuild megabytes from a few bytes, and writing those to flash takes seconds. */
+esp_err_t mf_ota_write(const void *data, size_t len, size_t *used, bool *more, const char **err);
 /* All bytes received: finishes the streaming signature, esp_ota_end(), verifies the logic slot. */
 esp_err_t mf_ota_finalize(mf_ota_result_t *out, const char **err);
-/* Commits a finalized session (MTLG live reload, or boot partition + sw_ver + scheduled reboot). Closes it. */
+/* Commits a finalized session (boot partition + sw_ver) and schedules the reboot. Closes it. */
 esp_err_t mf_ota_apply(mf_ota_result_t *res, char *msg, size_t msg_len);
 /* Drops the session (no-op when idle). */
 void mf_ota_abort(void);
 /* Drops the session only if it was opened by `src` (a transport never cancels another transport's session). */
 void mf_ota_abort_src(mf_ota_src_t src);
-/* ota_seq of the open session once its header was validated (MTLG: bundle_seq), else 0. */
+/* ota_seq of the open session once its header was validated, else 0. */
 uint32_t mf_ota_session_seq(void);
 
-/* Call when a logic slot may have become Invalid. If it held the last update (MTLG), the SoftwareVersion from before
- * that update is reported again, as after a firmware rollback. */
-void mf_ota_resolve_logic_rollback(void);
+/* What a delta for the running firmware has to name as its base. False if it cannot be read. */
+bool mf_ota_firmware_id(uint8_t id[32]);
 
 /* Version of the last applied update that was not rolled back (Matter BasicInformation SoftwareVersion), never 0. */
 uint32_t mf_ota_get_sw_ver(void);

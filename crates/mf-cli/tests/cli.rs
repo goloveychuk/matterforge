@@ -160,36 +160,10 @@ fn build_sign_and_info() {
     let again = std::fs::read(dir.join("again/fctry.bin")).unwrap();
     assert_eq!(mf_bundle::parse_nvs(&again).unwrap(), entries);
 
-    // logic.ota: CSA Matter OTA image wrapping the signed MTLG bundle.
-    let ota = std::fs::read(build.join("logic.ota")).unwrap();
-    let parsed = mf_bundle::parse_matter_ota(&ota).unwrap();
-    assert_eq!(parsed.header.vendor_id, 0xFFF1);
-    assert_eq!(parsed.header.product_id, pid);
-    assert_eq!(parsed.header.software_version, 42);
-    assert_eq!(parsed.payload, bytes);
-    let out = ok(bin()
-        .arg("ota-info")
-        .arg(build.join("logic.ota"))
-        .output()
-        .unwrap());
     assert!(
-        out.contains("CSA Matter OTA image") && out.contains("(VALID"),
-        "{out}"
+        !build.join("logic.ota").exists(),
+        "logic only goes out with its firmware"
     );
-    assert!(
-        out.contains("MTLG logic bundle") && out.contains("signature     VALID"),
-        "{out}"
-    );
-    let mut t = ota.clone();
-    *t.last_mut().unwrap() ^= 1;
-    std::fs::write(build.join("tampered.ota"), &t).unwrap();
-    let out = bin()
-        .arg("ota-info")
-        .arg(build.join("tampered.ota"))
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("digest mismatch"));
 
     // `info` finds .matterforge/signing.key next to the build dir and verifies the signature.
     let out = ok(bin().arg("info").arg(&lbc).output().unwrap());
@@ -306,101 +280,28 @@ fn serve(
     (addr, handle)
 }
 
-fn status_json(mask: u32) -> &'static str {
+/// `more`: further members, each with a comma before.
+fn status_json(more: &str) -> &'static str {
+    let product_id = mf_bundle::product_id_for_name("demo");
     Box::leak(
-        format!(
-            r#"{{"chip":"esp32c6","stdlib_fingerprint":"{}","linked_cluster_mask":{mask},"max_ota_seq":5,"product_id":{}}}"#,
-            mf_bundle::MF_STDLIB_FINGERPRINT_HEX.trim(),
-            mf_bundle::product_id_for_name("demo")
-        )
-        .into_boxed_str(),
+        format!(r#"{{"chip":"esp32c6","max_ota_seq":5,"product_id":{product_id}{more}}}"#)
+            .into_boxed_str(),
     )
 }
 
 #[test]
-fn push_posts_signed_logic_when_clusters_match() {
-    let dir = init_project("push");
-    // Firmware links on_off (bit 3) + level_control (bit 4): the logic-only update suffices.
-    let (addr, server) = serve(vec![
-        status_json(0b11000),
-        r#"{"ok":true,"slot":"logic_b"}"#,
-    ]);
-    let out = ok(bin()
-        .current_dir(&dir)
-        .arg("push")
-        .arg(&addr)
-        .output()
-        .unwrap());
-    assert!(
-        out.contains("plan        MTLG") && out.contains("pushed      MTLG"),
-        "{out}"
-    );
-    let seen = server.join().unwrap();
-    assert!(seen[0].0.starts_with("GET /api/status "), "{}", seen[0].0);
-    assert!(seen[1].0.starts_with("POST /api/ota "), "{}", seen[1].0);
-    let body = &seen[1].1;
-    assert_eq!(
-        body,
-        &std::fs::read(dir.join(".matterforge/build/logic.lbc")).unwrap()
-    );
-    let key = mf_bundle::load_signing_key(&dir.join(".matterforge/signing.key")).unwrap();
-    mf_bundle::verify_bundle(body, &key.verifying_key()).unwrap();
-}
-
-#[test]
-fn push_needing_new_cluster_requires_sdk() {
-    let dir = init_project("push-escalate");
-    let home = dir.parent().unwrap().join("mf-home");
-    // Firmware without on_off: escalation to MFOT needs an SDK to relink.
-    let (addr, server) = serve(vec![status_json(0b1)]);
-    let out = bin()
-        .current_dir(&dir)
-        .env("MATTERFORGE_HOME", &home)
-        .env_remove("MATTERFORGE_SDK")
+fn push_needs_an_sdk() {
+    let dir = init_project("push-no-sdk");
+    let (addr, server) = serve(vec![status_json("")]);
+    let out = bin_without_sdk(&dir)
         .arg("push")
         .arg(&addr)
         .output()
         .unwrap();
     assert!(!out.status.success());
-    let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stdout.contains("plan        MFOT") && stdout.contains("on_off"),
-        "{stdout}"
-    );
     assert!(stderr.contains("--sdk"), "{stderr}");
     assert_eq!(server.join().unwrap().len(), 1, "nothing was POSTed");
-}
-
-#[test]
-fn flash_logic_only_uses_espflash_override() {
-    let dir = init_project("flash");
-    let log = dir.join("espflash.log");
-    let fake = dir.join("fake-espflash");
-    std::fs::write(
-        &fake,
-        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let out = ok(bin()
-        .current_dir(&dir)
-        .env("MATTERFORGE_ESPFLASH", &fake)
-        .args(["flash", "--logic-only", "--port", "/dev/ttyACM0"])
-        .output()
-        .unwrap());
-    assert!(out.contains("logic_a @ 0x3e0000"), "{out}");
-    let calls = std::fs::read_to_string(&log).unwrap();
-    assert_eq!(
-        calls.trim(),
-        format!(
-            "write-bin --chip esp32c6 --port /dev/ttyACM0 0x3e0000 {}",
-            dir.join(".matterforge/build/logic.lbc")
-                .canonicalize()
-                .unwrap()
-                .display()
-        )
-    );
 }
 
 fn rust_lld() -> Option<PathBuf> {
@@ -517,22 +418,48 @@ fn build_links_firmware_elf_and_bin_with_sdk() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("INVALID"));
 
-    // `push` escalates to MFOT when the running firmware lacks a needed cluster.
-    let (addr, server) = serve(vec![status_json(0), r#"{"ok":true,"reboot":true}"#]);
-    let out = ok(bin()
-        .current_dir(&dir)
-        .arg("push")
-        .arg(&addr)
-        .arg("--sdk")
-        .arg(&sdk)
-        .output()
-        .unwrap());
-    assert!(out.contains("pushed      MFOT"), "{out}");
-    let seen = server.join().unwrap();
+    // `push`: the first one goes out whole, as nobody here knows the firmware of the device
+    let home = dir.join("home");
+    let push = |responses: Vec<&'static str>| {
+        let (addr, server) = serve(responses);
+        let out = ok(bin()
+            .current_dir(&dir)
+            .env("MATTERFORGE_HOME", &home)
+            .arg("push")
+            .arg(&addr)
+            .arg("--sdk")
+            .arg(&sdk)
+            .output()
+            .unwrap());
+        (out, server.join().unwrap())
+    };
+    let combo = || std::fs::read(build.join("combo.mfot")).unwrap();
+    let id = hex::encode(mf_bundle::firmware_id(&fw).unwrap());
+    let status = status_json(&format!(r#","firmware_id":"{id}""#));
+    let accepted = r#"{"ok":true,"reboot":true}"#;
+    let (_, seen) = push(vec![status, accepted]);
+    assert!(seen[0].0.starts_with("GET /api/status "));
     assert!(seen[1].0.starts_with("POST /api/ota "));
     mf_bundle::verify_envelope(&seen[1].1, &vk).unwrap();
-    assert_eq!(&seen[1].1[..4], b"MFOT");
-    assert_eq!(seen[1].1, std::fs::read(build.join("combo.mfot")).unwrap());
+    assert!(seen[1].1 == combo());
+
+    // The next one only has what changed since then, once the trial of the first is over
+    let on_trial = status_json(&format!(
+        r#","firmware_id":"{id}","firmware_state":"PendingVerify""#
+    ));
+    let (out, seen) = push(vec![on_trial, status, accepted]);
+    assert!(
+        out.contains("waiting ") && out.contains("bytes instead of"),
+        "{out}"
+    );
+    let delta = &seen[2].1;
+    assert!(delta.len() < combo().len());
+    assert!(mf_bundle::apply_delta(&fw, delta).unwrap() == combo());
+
+    // Firmware from elsewhere
+    let other = status_json(&format!(r#","firmware_id":"{}""#, "ab".repeat(32)));
+    let (_, seen) = push(vec![other, accepted]);
+    assert!(seen[1].1 == combo());
 
     // A wrong-chip SDK is refused.
     std::fs::write(
@@ -627,23 +554,20 @@ fn bin_without_sdk(dir: &Path) -> Command {
 #[test]
 fn a_dimmer_needs_an_sdk_with_the_firmware_features() {
     let (dir, sdk) = dimmer_project("sdk-features");
-    // Both the full build and the logic-only path, which replaces only the bundle on a device with the SDK's firmware
-    for args in [&["build"][..], &["flash", "--logic-only"]] {
-        let out = bin()
-            .current_dir(&dir)
-            .args(args)
-            .arg("--sdk")
-            .arg(&sdk)
-            .output()
-            .unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success());
-        assert!(
-            err.contains("needs light_link and ac_dimmer, but the esp32c6-wifi Core SDK")
-                && err.contains("too old"),
-            "{args:?}: {err}"
-        );
-    }
+    let out = bin()
+        .current_dir(&dir)
+        .arg("build")
+        .arg("--sdk")
+        .arg(&sdk)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        err.contains("needs light_link and ac_dimmer, but the esp32c6-wifi Core SDK")
+            && err.contains("too old"),
+        "{err}"
+    );
 
     let out = ok(bin()
         .arg("info")
@@ -654,104 +578,6 @@ fn a_dimmer_needs_an_sdk_with_the_firmware_features() {
         out.contains("#1 ac_dimmer gate=18 zero_cross=19") && out.contains("linked to endpoint 1"),
         "{out}"
     );
-}
-
-#[test]
-fn push_sends_a_dimmer_only_to_firmware_with_its_features() {
-    let (dir, old_sdk) = dimmer_project("push-features");
-    let status = |features: &str| -> &'static str {
-        let base = status_json(0b11000).strip_suffix('}').unwrap();
-        Box::leak(format!("{base}{features}}}").into_boxed_str())
-    };
-
-    // Old firmware: every cluster is there, but logic alone would leave the lamp dead.
-    let (addr, server) = serve(vec![status("")]);
-    let out = bin_without_sdk(&dir)
-        .arg("push")
-        .arg(&addr)
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("plan        MFOT: device firmware lacks feature(s) light_link, ac_dimmer"),
-        "{stdout}"
-    );
-    assert_eq!(server.join().unwrap().len(), 1, "nothing was POSTed");
-
-    // The device answers for itself: an old SDK on this machine does not matter.
-    let (addr, server) = serve(vec![
-        status(r#","features":["light_link","ac_dimmer"]"#),
-        r#"{"ok":true}"#,
-    ]);
-    let out = ok(bin_without_sdk(&dir)
-        .arg("push")
-        .arg(&addr)
-        .arg("--sdk")
-        .arg(&old_sdk)
-        .output()
-        .unwrap());
-    assert!(out.contains("pushed      MTLG"), "{out}");
-    assert_eq!(&server.join().unwrap()[1].1[..4], b"MTLG");
-
-    // No answer to the status request: stop, even though the POST would go through.
-    let (addr, server) = serve(vec!["not json"]);
-    let out = bin_without_sdk(&dir)
-        .arg("push")
-        .arg(&addr)
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("error: the logic needs firmware with light_link and ac_dimmer")
-            && err.contains("--force-firmware"),
-        "{err}"
-    );
-    assert_eq!(server.join().unwrap().len(), 1, "nothing was POSTed");
-}
-
-#[test]
-fn logic_only_artifacts_name_the_firmware_features_they_need() {
-    let notes = |out: &str| -> Vec<String> {
-        out.lines()
-            .filter(|l| l.starts_with("note "))
-            .map(String::from)
-            .collect()
-    };
-    let build = |dir: &Path| {
-        notes(&ok(bin_without_sdk(dir)
-            .args(["build", "--no-link"])
-            .output()
-            .unwrap()))
-    };
-    let flash = |dir: &Path| {
-        notes(&ok(bin_without_sdk(dir)
-            .env("MATTERFORGE_ESPFLASH", "/usr/bin/true")
-            .args(["flash", "--logic-only", "--port", "/dev/ttyACM0"])
-            .output()
-            .unwrap()))
-    };
-
-    let (dimmer, _) = dimmer_project("logic-only-notes");
-    let [note] = &build(&dimmer)[..] else {
-        panic!("one note")
-    };
-    assert!(
-        note.contains("logic.ota needs") && note.contains("light_link and ac_dimmer"),
-        "{note}"
-    );
-    let [note] = &flash(&dimmer)[..] else {
-        panic!("one note")
-    };
-    assert!(
-        note.contains("light_link and ac_dimmer") && note.contains("without --logic-only"),
-        "{note}"
-    );
-
-    let relay = init_project("logic-only-no-notes");
-    assert!(build(&relay).is_empty());
-    assert!(flash(&relay).is_empty());
 }
 
 #[test]
@@ -786,13 +612,7 @@ export const getBuildWarnings = (ir: object) => warnings.get(ir) ?? [];
     )
     .unwrap();
 
-    let (addr, server) = serve(vec![status_json(0b11000), r#"{"ok":true}"#]);
-    for args in [
-        &["check"][..],
-        &["build", "--no-link"],
-        &["push", &addr],
-        &["flash", "--logic-only", "--port", "/dev/ttyACM0"],
-    ] {
+    for args in [&["check"][..], &["build", "--no-link"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_matterforge"))
             .current_dir(&dir)
             .env("MATTERFORGE_HOME", dir.parent().unwrap().join("mf-home"))
@@ -811,7 +631,6 @@ export const getBuildWarnings = (ir: object) => warnings.get(ir) ?? [];
             "{args:?}: {err}"
         );
     }
-    server.join().unwrap();
 }
 
 #[test]

@@ -33,8 +33,8 @@ enum FabricCommand {
     },
     /// List the devices, what they run and which apps they are paired with.
     List,
-    /// Build device.ts and send it to a device over Matter: firmware + logic, as a device cannot say yet which firmware
-    /// it has. Takes minutes over Thread.
+    /// Build device.ts and send firmware + logic to a device over Matter: as the difference to the firmware it got from
+    /// here last, else completely, which takes minutes over Thread.
     Push {
         /// Number or name, as in `fabric list`.
         node: String,
@@ -42,15 +42,11 @@ enum FabricCommand {
         target: Target,
         #[command(flatten)]
         sign: SignArgs,
-        /// Send only the logic, which is much quicker. The firmware on the device must have every cluster and feature it
-        /// needs.
-        #[arg(long)]
-        logic_only: bool,
         /// Prebuilt chip×radio SDK for the firmware.
         #[arg(long)]
         sdk: Option<PathBuf>,
-        /// Send this signed logic.lbc, firmware.mffw or combo.mfot instead of building one.
-        #[arg(long, conflicts_with_all = ["logic_only", "sdk", "key", "seq", "out"])]
+        /// Send this signed combo.mfot or firmware.mffw instead of building one.
+        #[arg(long, conflicts_with_all = ["sdk", "key", "seq", "out"])]
         file: Option<PathBuf>,
     },
     /// Let another app pair with a device: shows the code for it.
@@ -101,7 +97,6 @@ pub fn run(args: FabricArgs, source: SdkSource) -> Result<()> {
             node,
             target,
             sign,
-            logic_only,
             sdk,
             file,
         } => {
@@ -116,7 +111,7 @@ pub fn run(args: FabricArgs, source: SdkSource) -> Result<()> {
                 Some(file) => {
                     std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?
                 }
-                None => crate::matter_payload(&target, &sign, sdk.as_deref(), logic_only, source)?,
+                None => crate::matter_payload(&target, &sign, sdk.as_deref(), source)?,
             };
             push(&fabric, &node, payload)?;
         }
@@ -154,11 +149,16 @@ pub fn run(args: FabricArgs, source: SdkSource) -> Result<()> {
 }
 
 pub fn default_dir() -> Result<PathBuf> {
+    Ok(home()?.join("fabric"))
+}
+
+/// `$MATTERFORGE_HOME`, or `~/.matterforge`.
+pub fn home() -> Result<PathBuf> {
     if let Some(home) = std::env::var_os("MATTERFORGE_HOME") {
-        return Ok(PathBuf::from(home).join("fabric"));
+        return Ok(PathBuf::from(home));
     }
-    let home = std::env::var_os("HOME").context("HOME is not set: pass --fabric-dir")?;
-    Ok(PathBuf::from(home).join(".matterforge").join("fabric"))
+    let home = std::env::var_os("HOME").context("neither MATTERFORGE_HOME nor HOME is set")?;
+    Ok(PathBuf::from(home).join(".matterforge"))
 }
 
 fn find(fabric: &Fabric, wanted: &str) -> Result<Node> {
@@ -234,12 +234,21 @@ fn describe(fabric: &Fabric, node: &Node) -> String {
 }
 
 fn push(fabric: &Fabric, node: &Node, payload: Vec<u8>) -> Result<()> {
-    let size = payload.len();
     let id = fabric.push(node.id, payload)?;
-    println!("announced   {size} bytes, waiting for the device to fetch them");
-    let mut shown = None;
+    let (mut size, mut shown) = (None, None);
     loop {
         let state = fabric.push_state(id)?;
+        let now = fabric.push_size(id)?;
+        if size != Some(now) {
+            let (sent, whole) = now;
+            match size.replace(now) {
+                None if sent < whole => println!("announced   {sent} bytes instead of {whole}"),
+                None => println!("announced   {sent} bytes"),
+                Some(_) => {
+                    println!("note        the device refused the delta, sending all {sent} bytes")
+                }
+            }
+        }
         let line = match &state {
             PushState::WaitingForDevice => None,
             PushState::Downloading { percent } => {

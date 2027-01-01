@@ -17,9 +17,9 @@ export interface DevicesDeps {
     /** A device was made for a board that is being flashed. */
     provisioned?(node: number): Promise<void>;
     /** What the last build can send, if anything. */
-    payload(kind: "logic" | "update"): Uint8Array | undefined;
-    /** The device of the last build, and the firmware features its logic cannot run without. */
-    built(): { name?: string; features: readonly string[] };
+    payload(): Uint8Array | undefined;
+    /** The device of the last build. */
+    built(): string | undefined;
     note(text: string, level?: "warn" | "error"): void;
 }
 
@@ -66,17 +66,26 @@ export class DevicesTab {
     }
 
     /** What makes a board that is about to be flashed join by itself later, if the server is there to give it. */
-    async provision(mac: string, name: string): Promise<Uint8Array | undefined> {
+    async provision(mac: string, name: string): Promise<{ id: number; identity: Uint8Array } | undefined> {
         if (!this.#deps.connected) {
             return undefined;
         }
         try {
             const made = await this.#client.provision(mac, name);
             await this.#deps.provisioned?.(made.id);
-            return made.identity;
+            return made;
         } catch (err) {
             this.#deps.note(`"${name}" will not join the MatterForge fabric by itself: ${errorMessage(err)}`, "warn");
             return undefined;
+        }
+    }
+
+    /** After flashing it over USB. */
+    async setFirmware(id: number, firmware: Uint8Array) {
+        try {
+            await this.#client.setFirmware(id, firmware);
+        } catch (err) {
+            this.#deps.note(`the first update of the device will not be a delta: ${errorMessage(err)}`, "warn");
         }
     }
 
@@ -105,8 +114,7 @@ export class DevicesTab {
     }
 
     #snapshot(): string {
-        const sendable = [this.#deps.payload("logic"), this.#deps.payload("update")].map(p => p?.length);
-        return JSON.stringify([this.#nodes, this.#problem?.message, sendable, this.#deps.built()]);
+        return JSON.stringify([this.#nodes, this.#problem?.message, this.#deps.payload()?.length, this.#deps.built()]);
     }
 
     /** The countdown of open pairing windows. */
@@ -181,14 +189,9 @@ export class DevicesTab {
         void this.#poll();
     }
 
-    #push(node: FabricNode, kind: "logic" | "update") {
-        const payload = this.#deps.payload(kind);
+    #update(node: FabricNode) {
+        const payload = this.#deps.payload();
         if (!payload) {
-            return;
-        }
-        const { features } = this.#deps.built();
-        const needs = kind === "logic" && features.length ? features.join(" and ") : undefined;
-        if (needs && !confirm(`This logic needs firmware with ${needs}. Without it, the lights of "${node.name}" stop responding. Push only the logic?`)) {
             return;
         }
         void this.#run(node, "announcing the update…", async card => {
@@ -202,7 +205,7 @@ export class DevicesTab {
     send(id: number) {
         const node = this.#nodes.find(n => n.id === id);
         if (node) {
-            this.#push(node, "update");
+            this.#update(node);
         }
     }
 
@@ -253,7 +256,6 @@ export class DevicesTab {
 
     #renderDevices() {
         const built = this.#deps.built();
-        const sendable = this.#deps.payload("logic") || this.#deps.payload("update");
         return [
             h("h2", null, this.#deps.actions ? "Add a board that runs already" : "Add a device"),
             h(
@@ -271,7 +273,7 @@ export class DevicesTab {
             ),
             h("div", { class: "dim small" }, "Pair it with Home Assistant or Apple Home first. Then use “Share device” there and enter the code here."),
             h("h2", null, this.#deps.actions ? "On the MatterForge fabric" : "Devices"),
-            this.#deps.actions ? null : h("div", { class: "dim small" }, sendable ? `Updates send the last build: "${built.name}".` : "Build first to send an update."),
+            this.#deps.actions ? null : h("div", { class: "dim small" }, this.#deps.payload() ? `Update sends the last build, "${built}": only what changed, if the server knows what the device runs.` : "Build first to send an update."),
             this.#nodes.map(node => this.#renderNode(node)),
             this.#nodes.length ? null : h("div", { class: "empty" }, "No devices yet."),
         ];
@@ -326,10 +328,8 @@ export class DevicesTab {
             h(
                 "div",
                 { class: "flash-actions" },
-                this.#deps.actions?.(node, idle) ?? [
-                    h("button", { class: "btn small", disabled: !idle || !this.#deps.payload("logic"), onclick: () => this.#push(node, "logic") }, "Push logic"),
-                    h("button", { class: "btn small", disabled: !idle || !this.#deps.payload("update"), onclick: () => this.#push(node, "update") }, "Push firmware + logic"),
-                ],
+                this.#deps.actions?.(node, idle) ??
+                    h("button", { class: "btn small primary", disabled: !idle || !this.#deps.payload(), onclick: () => this.#update(node) }, "Update"),
                 card.window
                     ? null
                     : h(

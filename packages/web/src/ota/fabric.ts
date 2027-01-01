@@ -3,7 +3,7 @@
  * on the same origin, or behind the proxy of `node build.ts --serve`; the public site has none.
  */
 
-import { fromHex } from "../util/format.ts";
+import { formatBytes, fromHex } from "../util/format.ts";
 
 export interface PushStatus {
     id: number;
@@ -11,6 +11,9 @@ export interface PushStatus {
     /** downloading: percent, rolledBack: the version that runs, failed: why. */
     detail: number | string | null;
     final: boolean;
+    /** What is sent, and the size of the whole update: a delta is smaller. */
+    bytes: number;
+    wholeBytes: number;
 }
 
 export interface FabricNode {
@@ -80,7 +83,9 @@ export class FabricClient {
     pair = (code: string, name: string) => this.call<{ id: number; name: string }>("POST", "nodes", JSON.stringify({ code, name }));
     /** `forget`: only here, for a device that no longer exists. */
     remove = (id: number, forget = false) => this.call<unknown>("DELETE", `nodes/${id}${forget ? "?forget=1" : ""}`);
-    /** A signed MTLG (logic.lbc), MFFW or MFOT. */
+    /** The firmware.bin that a board got over USB, so that its next update can be a delta. */
+    setFirmware = (id: number, firmware: Uint8Array) => this.call<unknown>("POST", `nodes/${id}/firmware`, firmware as Uint8Array<ArrayBuffer>);
+    /** A signed MFOT or MFFW. The server sends it as a delta if it can. */
     push = (id: number, payload: Uint8Array) => this.call<{ id: number }>("POST", `nodes/${id}/push`, payload as Uint8Array<ArrayBuffer>);
     openPairing = (id: number, minutes: number) => this.call<PairingWindow>("POST", `nodes/${id}/pairing`, JSON.stringify({ minutes }));
     closePairing = (id: number) => this.call<unknown>("DELETE", `nodes/${id}/pairing`);
@@ -110,7 +115,7 @@ export function describePush(push: PushStatus): string {
         case "waiting":
             return "waiting for the device to fetch it…";
         case "downloading":
-            return `downloading ${push.detail}%`;
+            return `downloading ${push.detail}% of ${formatBytes(push.bytes)}${push.bytes < push.wholeBytes ? ` instead of ${formatBytes(push.wholeBytes)}` : ""}`;
         case "installing":
             return "installing: the device checks it and restarts…";
         case "checking":

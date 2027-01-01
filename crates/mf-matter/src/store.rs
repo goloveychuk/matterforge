@@ -10,11 +10,14 @@ use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use mf_bundle::FirmwareStore;
+
 use crate::NodeId;
 
 const IDENTITY_FILE: &str = "fabric.json";
 const NODES_FILE: &str = "nodes.json";
 const LOCK_FILE: &str = "lock";
+const FIRMWARE_DIR: &str = "firmware";
 
 /// Our own node is 1.
 const FIRST_DEVICE_ID: NodeId = 2;
@@ -47,6 +50,10 @@ pub struct Node {
     /// Not yet for one that was only flashed: another app has to put it on the network first.
     #[serde(default = "yes")]
     pub joined: bool,
+    /// The id of the firmware it got from here last, which is in `firmware/`. It may run another one: then it refuses the
+    /// delta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<String>,
 }
 
 fn yes() -> bool {
@@ -155,6 +162,7 @@ impl Store {
                 name: name.into(),
                 mac: Some(mac.into()),
                 joined: false,
+                firmware: None,
             });
             id
         })
@@ -166,6 +174,27 @@ impl Store {
                 node.joined = true;
             }
         })
+    }
+
+    /// The firmware a device runs as far as we know.
+    pub fn firmware(&self, id: NodeId) -> Option<Vec<u8>> {
+        self.firmwares().get(&self.node(id).ok()?.firmware?)
+    }
+
+    pub fn set_firmware(&self, id: NodeId, firmware: &[u8]) -> Result<()> {
+        let stored = self.firmwares().put(firmware)?;
+        self.update(|nodes| {
+            if let Some(node) = nodes.nodes.iter_mut().find(|n| n.id == id) {
+                node.firmware = Some(stored);
+            }
+        })?;
+        let used = self.nodes().into_iter().filter_map(|n| n.firmware);
+        self.firmwares().keep(&used.collect());
+        Ok(())
+    }
+
+    fn firmwares(&self) -> FirmwareStore {
+        FirmwareStore::new(&self.dir.join(FIRMWARE_DIR))
     }
 
     pub fn add(&self, node: Node) -> Result<()> {
@@ -276,6 +305,7 @@ mod tests {
             name: "Lamp".into(),
             mac: None,
             joined: true,
+            firmware: None,
         };
         store.add(node.clone()).unwrap();
         assert!(Store::open(dir.path()).is_err(), "locked");
