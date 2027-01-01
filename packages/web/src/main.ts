@@ -1,7 +1,10 @@
 import type { DeviceBuildIR } from "@matterforge/sdk";
 import { DslEvaluator } from "./dsl/client.ts";
 import type { Diagnostic } from "./dsl/evaluate.ts";
-import { FabricClient, tokenFromHash, type FabricNode } from "./ota/fabric.ts";
+import { builtFile, type Built, type Step } from "./build/builder.ts";
+import { ServerBuilder } from "./build/server-builder.ts";
+import { WasmBuilder } from "./build/wasm-builder.ts";
+import { FabricClient, FabricError, tokenFromHash, type FabricNode } from "./ota/fabric.ts";
 import { homeAssistantHost } from "./ota/host.ts";
 import { OpenProject, ProjectsClient } from "./projects.ts";
 import { detectSupport, webSerialHint } from "./serial/compat.ts";
@@ -9,7 +12,7 @@ import { flashImages, FULL_FLASH_LAYOUT, nvsEraseImage, type FlashImage } from "
 import { SerialLink } from "./serial/link.ts";
 import {
     ed25519Supported,
-    exportKey,
+    backupKey,
     generateProjectKey,
     importKey,
     keepKeysOn,
@@ -31,17 +34,15 @@ import {
 } from "./util/matter-qr.ts";
 import { chipLabel, TARGETS, targetById, type TargetId } from "./targets.ts";
 import { TEMPLATES } from "./templates/index.ts";
-import { renderReport, renderSteps, type StepState } from "./ui/build-panel.ts";
+import { renderReport, renderSteps, TITLES } from "./ui/build-panel.ts";
 import { SerialConsole } from "./ui/console.ts";
 import { DevicesTab } from "./ui/devices.ts";
 import { $, clear, h } from "./ui/dom.ts";
 import { Home } from "./ui/home.ts";
-import { MfWasm } from "./wasm/mf-wasm.ts";
 import { createEditor } from "./ui/editor.ts";
 import { renderTopology } from "./ui/topology.ts";
 import { copyText } from "./util/clipboard.ts";
 import { download, errorMessage, formatBytes, toHex } from "./util/format.ts";
-import type { BuildArtifacts, BuildReport, StepId, WorkerMessage, WorkerRequest } from "./worker/protocol.ts";
 
 const MATTER_TEST_VENDOR_ID = 0xfff1;
 const support = detectSupport();
@@ -64,16 +65,11 @@ const state = {
     evalMs: undefined as number | undefined,
     key: undefined as ProjectKey | undefined,
     building: false,
-    buildId: 0,
-    steps: new Map<StepId, StepState>(),
-    log: [] as { level: string; text: string }[],
-    report: undefined as BuildReport | undefined,
-    artifacts: undefined as BuildArtifacts | undefined,
+    steps: [] as readonly Step[],
+    log: [] as string[],
+    built: undefined as Built | undefined,
+    /** Name and target of what `built` was made from. */
     builtFor: undefined as string | undefined,
-    /** What the built fctry.bin was made from. */
-    fctry: undefined as { publicKey: Uint8Array; passcode: number; discriminator: number; name: string } | undefined,
-    /** Target of the in-flight build / of the artifacts in `artifacts` (the flash chip check uses it). */
-    buildTarget: undefined as TargetId | undefined,
     builtTarget: undefined as TargetId | undefined,
     error: undefined as string | undefined,
     flash: { busy: false, progress: 0, status: "" },
@@ -89,7 +85,7 @@ if (!TARGETS.some(t => t.id === state.target)) {
 }
 
 /* ---------------------------------------------------------------------------------------------------------------- */
-/* server: Home Assistant, or `matterforge serve`; the public site has none                                          */
+/* mode: with a server (Home Assistant, or `matterforge serve`), it has the files and builds; else, all is in this tab */
 
 const linkToken = tokenFromHash(location.hash);
 if (linkToken) {
@@ -100,16 +96,26 @@ const homeAssistant = homeAssistantHost();
 const serverToken = store.get("serverToken") ?? "";
 const fabric = new FabricClient(homeAssistant?.send ?? serverToken);
 const projects = new ProjectsClient(fabric);
-/** With a server that keeps projects, the editor has their files instead of templates. */
-const withProjects = !!homeAssistant || (!!serverToken && (await projects.list().then(() => true, () => false)));
+async function hasServer(): Promise<boolean> {
+    if (homeAssistant) {
+        return true;
+    }
+    if (!serverToken && !["localhost", "127.0.0.1"].includes(location.hostname)) {
+        return false;
+    }
+    return projects.list().then(
+        () => true,
+        // Without the token, the page says so
+        err => err instanceof FabricError && err.kind !== "offline",
+    );
+}
+const serverMode = await hasServer();
 let project: OpenProject | undefined;
 /** The project has no target yet: the board and radio in its source decide. */
 let chooseTarget = false;
-/** A device that gets the running build. */
-let sendTo: { build: number; node: number } | undefined;
 /** What the signing key is kept under. */
 const keyName = () => project?.name ?? state.ir?.name;
-if (withProjects) {
+if (serverMode) {
     keepKeysOn(projects);
 }
 
@@ -123,7 +129,7 @@ let evalSeq = 0;
 const editor = createEditor(
     $("#editor"),
     source => {
-        if (withProjects) {
+        if (serverMode) {
             project?.edited();
         } else {
             store.set(`source.${state.templateId}`, source);
@@ -177,60 +183,23 @@ function loadTemplate(id: string, fresh = false) {
 }
 
 /* ---------------------------------------------------------------------------------------------------------------- */
-/* build worker                                                                                                      */
+/* building                                                                                                          */
 
-const worker = new Worker(new URL("./worker/build.worker.ts", import.meta.url), { type: "module", name: "matterforge-build" });
-const send = (req: WorkerRequest) => worker.postMessage(req);
-
-worker.onmessage = (ev: MessageEvent<WorkerMessage>) => {
-    const msg = ev.data;
-    if (msg.type === "sdk") {
-        if (msg.target === state.target) {
-            state.sdkStatus =
-                msg.state === "missing" && msg.bytes === undefined
-                    ? `SDK ${msg.target} not packaged`
-                    : `SDK ${msg.target} ${msg.state === "cached" ? "cached" : msg.state}${msg.bytes ? ` (${formatBytes(msg.bytes)})` : ""}`;
-            renderHeader();
-        }
-        return;
-    }
-    if (msg.id !== state.buildId) {
-        return;
-    }
-    if (msg.type === "step") {
-        state.steps.set(msg.step, { status: msg.status, detail: msg.detail, ms: msg.ms, progress: msg.progress });
-    } else if (msg.type === "log") {
-        state.log.push({ level: msg.level, text: msg.text });
-    } else if (msg.type === "done") {
-        state.building = false;
-        state.error = msg.ok ? undefined : msg.error;
-        state.report = msg.report;
-        state.artifacts = msg.artifacts;
-        if (msg.ok) {
-            state.builtFor = state.ir?.name;
-            state.builtTarget = state.buildTarget;
-            const r = msg.report!;
-            sconsole.note(
-                `build ok: firmware.bin ${r.firmwareBytes !== undefined ? formatBytes(r.firmwareBytes) : "—"}` +
-                    `${r.headroomBytes !== undefined ? ` (${formatBytes(r.headroomBytes)} headroom)` : ""}, link ${r.linkMs?.toFixed(0) ?? "—"} ms, total ${(r.totalMs / 1000).toFixed(2)} s`,
-            );
-        }
-        if (sendTo?.build === msg.id && msg.ok) {
-            showHome();
-            devices.send(sendTo.node);
-        }
-        sendTo = undefined;
-        renderFlashTab();
-        renderHeader();
-    }
-    renderBuildTab();
-};
-worker.onerror = ev => {
-    state.building = false;
-    state.error = `build worker crashed: ${ev.message}`;
-    renderBuildTab();
-    renderHeader();
-};
+const server = new ServerBuilder(fabric);
+const wasm = serverMode
+    ? undefined
+    : new WasmBuilder({
+          log: text => {
+              state.log.push(text);
+              renderBuildTab();
+          },
+          sdk: (target, text) => {
+              if (target === state.target) {
+                  state.sdkStatus = text;
+                  renderHeader();
+              }
+          },
+      });
 
 async function ensureKey(): Promise<ProjectKey> {
     const name = keyName()!;
@@ -245,48 +214,56 @@ async function ensureKey(): Promise<ProjectKey> {
 }
 
 async function startBuild() {
-    if (state.building) {
-        return;
-    }
-    if (!state.ir) {
-        selectTab("topology");
+    // The server evaluates the file itself, and can import more than this page
+    if (state.building || (!state.ir && !project)) {
         return;
     }
     selectTab("build");
-    state.building = true;
-    state.error = undefined;
-    state.report = undefined;
-    state.artifacts = undefined;
-    state.log = [];
-    state.steps = new Map();
-    state.buildId++;
-    state.buildTarget = state.target;
+    await runBuild(async show => {
+        if (project) {
+            await project.flush();
+            return server.build(project.name, { target: state.target }, show);
+        }
+        const key = await ensureKey();
+        const productId = parseInt(state.productId, 16);
+        return wasm!.build(
+            {
+                ir: state.ir!,
+                target: state.target,
+                seed: key.seed!,
+                sequence: await nextBundleSeq(key),
+                productId: Number.isFinite(productId) ? productId : undefined,
+                passcode: key.passcode,
+                discriminator: key.discriminator,
+            },
+            show,
+        );
+    });
+}
+
+/** Shows a build as it goes, and keeps its result for flashing. */
+async function runBuild(build: (show: (steps: readonly Step[]) => void) => Promise<Built | undefined>) {
+    const builtFor = project?.name ?? state.ir?.name;
+    const target = state.target;
+    Object.assign(state, { building: true, error: undefined, built: undefined, builtFor: undefined, log: [], steps: [] });
     renderBuildTab();
     renderHeader();
     try {
-        const key = await ensureKey();
-        const bundleSeq = await nextBundleSeq(key);
-        state.fctry = { publicKey: key.publicKey, passcode: key.passcode, discriminator: key.discriminator, name: state.ir.displayName };
-        const productId = state.productId ? parseInt(state.productId, 16) : undefined;
-        send({
-            type: "build",
-            id: state.buildId,
-            ir: state.ir,
-            target: state.target,
-            signingSeed: key.seed,
-            publicKey: key.publicKey,
-            bundleSeq,
-            productId: Number.isFinite(productId) ? productId : undefined,
-            vendorId: MATTER_TEST_VENDOR_ID,
-            passcode: key.passcode,
-            discriminator: key.discriminator,
+        const built = await build(steps => {
+            state.steps = steps;
+            renderBuildTab();
         });
+        if (built) {
+            Object.assign(state, { built, builtFor, builtTarget: target });
+            sconsole.note(`built: firmware.bin ${formatBytes(built.report.firmwareBytes)} in ${(built.totalMs / 1000).toFixed(1)} s`);
+        }
     } catch (err) {
-        state.building = false;
         state.error = errorMessage(err);
-        renderBuildTab();
-        renderHeader();
     }
+    state.building = false;
+    renderBuildTab();
+    renderFlashTab();
+    renderHeader();
 }
 
 /* ---------------------------------------------------------------------------------------------------------------- */
@@ -375,61 +352,49 @@ async function connectConsole() {
     }
 }
 
-function artifact(name: string): Uint8Array | undefined {
-    return state.artifacts?.files[name]?.data;
-}
-
 async function flash(kind: "full" | "reset") {
-    if (state.flash.busy) {
+    const { built } = state;
+    if (state.flash.busy || (kind === "full" && !built)) {
         return;
     }
-    const images: FlashImage[] = [];
-    if (kind === "reset") {
-        images.push(nvsEraseImage());
-    } else {
-        if (state.factoryReset) {
-            images.push(nvsEraseImage());
-        }
-        for (const entry of FULL_FLASH_LAYOUT) {
-            const data = artifact(entry.name);
-            if (data) {
-                images.push({ name: entry.name, address: entry.address, data });
-            } else if (entry.required) {
-                sconsole.note(`full flash needs ${entry.name}: build first`, "error");
-                return;
-            } else {
-                sconsole.note(`${entry.name} not built (mf-wasm missing): flashing without it`, "warn");
-            }
-        }
-    }
-    const firmware = images.find(image => image.name === "firmware.bin")?.data;
-    let joins: number | undefined;
-    /** Only the board gets the private key: it is not in the fctry.bin of the build. */
-    const withMembership = async (mac: string): Promise<FlashImage[]> => {
-        const { fctry } = state;
-        const productId = state.report?.productId;
-        if (kind !== "full" || !fctry || productId === undefined || !images.some(image => image.name === "fctry.bin")) {
-            return images;
-        }
-        const membership = await devices.provision(mac, fctry.name);
-        const { mf } = membership ? await MfWasm.load() : {};
-        if (!membership || !mf) {
-            return images;
-        }
-        const data = mf.generateFctry(fctry.publicKey, productId, fctry.passcode, fctry.discriminator, fctry.name, membership.identity);
-        joins = membership.id;
-        return images.map(image => (image.name === "fctry.bin" ? { ...image, data } : image));
-    };
+    let node: number | undefined;
+    state.flash = { busy: true, progress: 0, status: "connecting to the ROM bootloader…" };
     try {
         if (!link.port) {
             await link.choose();
         }
-        state.flash = { busy: true, progress: 0, status: "connecting to the ROM bootloader…" };
         renderFlashTab();
+        const images: FlashImage[] = [];
+        if (kind === "reset" || state.factoryReset) {
+            images.push(nvsEraseImage());
+        }
+        if (kind === "full") {
+            for (const { name, address } of FULL_FLASH_LAYOUT) {
+                const file = builtFile(built, name);
+                if (!file) {
+                    throw new Error(`the build has no ${name}`);
+                }
+                images.push({ name, address, data: await file.data() });
+            }
+        }
+        /** In server mode, the board gets what makes it join the fabric by itself. No other file has that key. */
+        const forBoard = async (mac: string): Promise<FlashImage[]> => {
+            if (kind !== "full" || !project || !built) {
+                return images;
+            }
+            try {
+                const board = await server.prepareBoard(project.name, built, mac);
+                node = board.node;
+                return images.map(image => (image.name === "fctry.bin" ? { ...image, data: board.fctry } : image));
+            } catch (err) {
+                sconsole.note(`the board will not join the MatterForge fabric by itself: ${errorMessage(err)}`, "warn");
+                return images;
+            }
+        };
         const result = await link.exclusive(port =>
             flashImages(
                 port,
-                withMembership,
+                forBoard,
                 {
                     log: line => sconsole.note(`esptool: ${line}`),
                     progress: p => {
@@ -443,11 +408,9 @@ async function flash(kind: "full" | "reset") {
         );
         state.flash = { busy: false, progress: 1, status: `flashed ${formatBytes(result.bytes)} to ${result.chip} in ${(result.ms / 1000).toFixed(1)} s` };
         sconsole.note(state.flash.status);
-        if (joins !== undefined) {
-            if (firmware) {
-                void devices.setFirmware(joins, firmware);
-            }
-            sconsole.note(`pair "${state.fctry?.name}" with Home Assistant or Apple Home: it then also joins the MatterForge fabric by itself`);
+        if (node !== undefined && project && built) {
+            void server.flashed(project.name, built, node).catch(err => sconsole.note(`its first update will not be a delta: ${errorMessage(err)}`, "warn"));
+            sconsole.note("pair the board with Home Assistant or Apple Home: it then also joins the MatterForge fabric by itself");
         }
     } catch (err) {
         state.flash = { busy: false, progress: 0, status: `flash failed: ${errorMessage(err)}` };
@@ -459,26 +422,20 @@ async function flash(kind: "full" | "reset") {
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* devices on Matter                                                                                                 */
 
-const home = withProjects
+const home = serverMode
     ? new Home($("#home-projects"), projects, {
           open: name => void openProject(name),
-          changed: () => devices.render(),
+          changed: () => devices?.render(),
           note: homeNote,
       })
     : undefined;
-const devices = new DevicesTab($(home ? "#home-devices" : "#tab-devices"), {
-    client: fabric,
-    connected: !!homeAssistant || !!serverToken,
-    payload: () => artifact("update.mfot") ?? artifact("update.mffw"),
-    built: () => state.builtFor,
-    note: (text, level) => (home ? homeNote(text, level) : sconsole.note(text, level)),
-    actions: home ? (node, idle) => deviceActions(home, node, idle) : undefined,
-    provisioned: async node => {
-        if (project) {
-            await projects.link(project.name, node);
-        }
-    },
-});
+const devices = home
+    ? new DevicesTab($("#home-devices"), {
+          client: fabric,
+          note: homeNote,
+          actions: (node, idle) => deviceActions(home, node, idle),
+      })
+    : undefined;
 
 function homeNote(text: string, level?: "warn" | "error") {
     sconsole.note(text, level);
@@ -502,7 +459,7 @@ function deviceActions(list: Home, node: FabricNode, idle: boolean): Node[] {
         ];
     }
     return [
-        h("button", { class: "btn small primary", disabled: !idle || state.building, title: "Builds it and sends the update", onclick: () => void updateDeviceOf(runs.name, node.id) }, "Update"),
+        h("button", { class: "btn small primary", disabled: !idle, title: "Builds it and sends the update", onclick: () => void updateDevice(runs.name, node) }, "Update"),
         h("button", { class: "btn small", onclick: () => void openProject(runs.name) }, `Edit ${runs.name}`),
     ];
 }
@@ -513,14 +470,14 @@ function deviceActions(list: Home, node: FabricNode, idle: boolean): Node[] {
 function showHome() {
     document.body.dataset.view = "home";
     history.replaceState(null, "", "#");
-    devices.setVisible(true);
+    devices?.setVisible(true);
     void home?.refresh();
 }
 
 function showEditor(name: string) {
     document.body.dataset.view = "ide";
     history.replaceState(null, "", `#/${name}`);
-    devices.setVisible(false);
+    devices?.setVisible(false);
 }
 
 /** False if something is still to be saved or built. */
@@ -555,8 +512,7 @@ async function openProject(name: string): Promise<boolean> {
         homeNote(errorMessage(err), "error");
         return false;
     }
-    Object.assign(state, { ir: undefined, key: undefined, artifacts: undefined, report: undefined, builtFor: undefined, fctry: undefined, error: undefined, log: [] });
-    state.steps = new Map();
+    Object.assign(state, { ir: undefined, key: undefined, built: undefined, builtFor: undefined, error: undefined, log: [], steps: [] });
     clear($("#home-note"));
     $("#file").textContent = `${name}/device.ts`;
     const known = TARGETS.find(t => t.id === source.target);
@@ -579,18 +535,33 @@ async function openProject(name: string): Promise<boolean> {
     renderKeysTab();
     renderHeader();
     await runEval();
+    // What the server has built before can be flashed, and what it builds now is shown
+    const opened = project;
+    void server.last(name, () => undefined).then(
+        built => {
+            if (built && project === opened && !state.building && !state.built) {
+                Object.assign(state, { built, builtFor: name, builtTarget: state.target });
+                renderBuildTab();
+                renderFlashTab();
+                renderHeader();
+            }
+        },
+        () => undefined, // it failed, and a new one tells why
+    );
     return true;
 }
 
-async function updateDeviceOf(name: string, node: number) {
-    if (!(await openProject(name))) {
-        return;
-    }
-    await runEval();
-    if (state.ir && !state.building) {
-        sendTo = { build: state.buildId + 1, node };
-        await startBuild();
-    }
+/** The server builds and sends it, also if this page is closed. */
+async function updateDevice(name: string, node: FabricNode) {
+    await devices?.work(node, async show => {
+        if (project?.name === name) {
+            await project.flush();
+        }
+        await server.build(name, { node: node.id }, steps => {
+            const step = steps.at(-1);
+            show(step ? `${TITLES[step.step]}${step.detail ? `: ${step.detail}` : "…"}` : "waiting for another build…");
+        });
+    });
 }
 
 /** The plain SDK for the board and radio in the source. */
@@ -608,7 +579,6 @@ function selectTab(tab: string) {
     for (const body of document.querySelectorAll<HTMLElement>(".tab-body")) {
         body.hidden = body.id !== `tab-${tab}`;
     }
-    devices.setVisible(tab === "devices");
 }
 
 function renderHeader() {
@@ -623,14 +593,14 @@ function renderHeader() {
         chips.push(h("span", { class: "badge run" }, "building…"));
     } else if (state.error) {
         chips.push(h("span", { class: "badge bad", title: state.error }, "build failed"));
-    } else if (state.report?.firmwareBytes) {
-        chips.push(h("span", { class: "badge ok" }, `firmware.bin ${formatBytes(state.report.firmwareBytes)}`));
+    } else if (state.built) {
+        chips.push(h("span", { class: "badge ok" }, `firmware.bin ${formatBytes(state.built.report.firmwareBytes)}`));
     }
     if (state.sdkStatus) {
         chips.push(h("span", { class: "badge" }, state.sdkStatus));
     }
     clear(status, chips);
-    ($("#build") as HTMLButtonElement).disabled = state.building || !state.ir;
+    ($("#build") as HTMLButtonElement).disabled = state.building || (!state.ir && !project);
 }
 
 function renderTopologyTab() {
@@ -641,8 +611,6 @@ function renderTopologyTab() {
 }
 
 function renderBuildTab() {
-    const report = state.report;
-    const mf = report?.mfWasm;
     clear(
         $("#tab-build"),
         h(
@@ -651,14 +619,13 @@ function renderBuildTab() {
             h(
                 "div",
                 { class: "build-head" },
-                h("div", null, h("h2", null, state.ir ? `${state.ir.displayName} → ${state.target}` : "Build"), h("div", { class: "dim small" }, "Everything runs in this tab: no server, no toolchain install.")),
-                h("button", { class: "btn primary", disabled: state.building || !state.ir, onclick: () => void startBuild() }, state.building ? "Building…" : "Build"),
+                h("div", null, h("h2", null, state.ir ? `${state.ir.displayName} → ${state.target}` : "Build"), h("div", { class: "dim small" }, serverMode ? "The server builds it. That goes on if you close this page." : "Everything runs in this tab: no server, no toolchain install.")),
+                h("button", { class: "btn primary", disabled: state.building || (!state.ir && !project), onclick: () => void startBuild() }, state.building ? "Building…" : "Build"),
             ),
             state.error ? h("pre", { class: "diag errors" }, state.error) : null,
-            mf && !mf.available ? h("div", { class: "diag warnings" }, h("b", null, "mf-wasm not integrated. "), mf.reason ?? "") : null,
-            state.steps.size || state.building ? renderSteps(state.steps) : h("div", { class: "empty" }, "Press Build (Ctrl/⌘+Enter) to run the in-browser toolchain."),
-            report && state.artifacts ? renderReport(report, state.artifacts) : null,
-            state.log.length ? h("details", { class: "log" }, h("summary", null, `log (${state.log.length})`), h("pre", null, state.log.map(l => l.text).join("\n"))) : null,
+            state.steps.length || state.building ? renderSteps(state.steps) : state.built ? null : h("div", { class: "empty" }, "Press Build (Ctrl/⌘+Enter)."),
+            state.built ? renderReport(state.built, err => sconsole.note(errorMessage(err), "error")) : null,
+            state.log.length ? h("details", { class: "log" }, h("summary", null, `log (${state.log.length})`), h("pre", null, state.log.join("\n"))) : null,
         ),
     );
 }
@@ -676,10 +643,10 @@ function renderFlashProgress() {
 
 function renderFlashTab() {
     const serialHint = webSerialHint(support);
-    const built = !!state.artifacts;
-    const stale = built && state.builtFor !== state.ir?.name;
+    const built = !!state.built;
+    const stale = built && state.builtFor !== (project?.name ?? state.ir?.name);
     const busy = state.flash.busy;
-    const updateOta = artifact("update.ota");
+    const updateOta = builtFile(state.built, "update.ota");
 
     const passcode = state.key?.passcode ?? DEFAULT_MATTER_PASSCODE;
     const discriminator = state.key?.discriminator ?? DEFAULT_MATTER_DISCRIMINATOR;
@@ -801,12 +768,14 @@ function renderFlashTab() {
             h(
                 "div",
                 { class: "dim small" },
-                `Boards that run already, on Wi-Fi or Thread, get updates from the ${home ? "list of devices" : "Devices tab"}.`,
+                home
+                    ? "Boards that run already, on Wi-Fi or Thread, get updates from the list of devices."
+                    : "In server mode, MatterForge updates boards that run already, on Wi-Fi or Thread: install its Home Assistant integration, or run `matterforge serve`. Other Matter apps can take the file below.",
             ),
             h(
                 "div",
                 { class: "flash-actions" },
-                h("button", { class: "btn", disabled: !updateOta, onclick: () => updateOta && download(`${state.ir?.name ?? "device"}-update.ota`, updateOta) }, "Download update.ota"),
+                h("button", { class: "btn", disabled: !updateOta, onclick: () => void updateOta?.data().then(data => download(`${state.builtFor}-update.ota`, data), err => sconsole.note(errorMessage(err), "error")) }, "Download update.ota"),
             ),
             h(
                 "div",
@@ -814,13 +783,15 @@ function renderFlashTab() {
                 "CSA Matter OTA image (0x1BEEF11E) for Home Assistant's Matter Server dashboard or any OTA provider — works for Thread devices. ",
                 "The whole update: only MatterForge itself sends deltas.",
             ),
-            h(
+            serverMode
+                ? null
+                : h(
                 "label",
                 { class: "field" },
                 "Product ID (hex) ",
                 h("input", {
                     value: state.productId,
-                    placeholder: state.report?.productId !== undefined ? state.report.productId.toString(16) : "auto from name",
+                    placeholder: state.built ? state.built.report.productId.toString(16) : "auto from name",
                     size: 8,
                     oninput: (ev: Event) => {
                         state.productId = (ev.target as HTMLInputElement).value.trim();
@@ -835,10 +806,13 @@ function renderFlashTab() {
 
 function renderKeysTab() {
     const key = state.key;
-    const name = state.ir && keyName();
+    const name = keyName();
     const exportBackup = () => {
         if (key) {
-            download(`${key.project}.matterforge-key.json`, JSON.stringify(exportKey(key), null, 2), "application/json");
+            void backupKey(key).then(
+                backup => download(`${key.project}.matterforge-key.json`, JSON.stringify(backup, null, 2), "application/json"),
+                err => sconsole.note(errorMessage(err), "error"),
+            );
         }
     };
     const importBackup = () => {
@@ -881,9 +855,9 @@ function renderKeysTab() {
                 "div",
                 { class: "dim small" },
                 "Signs logic.lbc and the OTA envelopes; the public half goes into fctry.bin. ",
-                withProjects ? `Kept on the server, in ${name ?? "the folder"}/.matterforge — ` : "Stored in this browser's IndexedDB per project — ",
+                serverMode ? `Kept on the server, in ${name ?? "the folder"}/.matterforge — ` : "Stored in this browser's IndexedDB per project — ",
                 h("b", null, "export a backup"),
-                `: ${withProjects ? "without it," : "clearing site data must never lock"} your devices ${withProjects ? "take no more updates" : "out of OTA"}. Backups also import into the CLI (signing_key_hex is the .matterforge/signing.key format).`,
+                `: ${serverMode ? "without it," : "clearing site data must never lock"} your devices ${serverMode ? "take no more updates" : "out of OTA"}. Backups also import into the CLI (signing_key_hex is the .matterforge/signing.key format).`,
             ),
             !name ? h("div", { class: "diag" }, "Fix device.ts first: keys are per device name.") : null,
             key
@@ -940,14 +914,14 @@ function populateSelects() {
 
 function setTarget(id: TargetId, save = true) {
     state.target = id;
-    if (!withProjects) {
+    if (!serverMode) {
         store.set("target", id);
     } else if (save && project) {
         void projects.setTarget(project.name, id).catch(err => sconsole.note(`the target is not saved: ${errorMessage(err)}`, "error"));
     }
     ($("#target") as HTMLSelectElement).value = id;
     state.sdkStatus = "";
-    send({ type: "warmup", target: id });
+    wasm?.warmUp(id);
     renderTopologyTab();
     renderHeader();
 }
@@ -975,8 +949,8 @@ if (homeAssistant) {
     $("#ha-menu").hidden = false;
     $("#ha-menu").onclick = () => homeAssistant.toggleMenu();
 }
-if (withProjects) {
-    for (const id of ["#template-field", "#reset-template", "#devices-tab"]) {
+if (serverMode) {
+    for (const id of ["#template-field", "#reset-template"]) {
         $(id).hidden = true;
     }
     $("#back").hidden = false;
@@ -993,12 +967,9 @@ if (withProjects) {
     renderBuildTab();
     renderFlashTab();
     renderKeysTab();
-    if (linkToken) {
-        selectTab("devices");
-    }
 }
 void ed25519Supported().then(ok => {
-    if (!ok && !withProjects) {
+    if (!ok && !serverMode) {
         sconsole.note("This browser's WebCrypto has no Ed25519: signing keys cannot be generated here (Chrome 137+, Firefox 129+, Safari 17+).", "error");
     }
 });

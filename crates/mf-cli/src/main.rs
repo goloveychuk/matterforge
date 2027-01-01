@@ -1,10 +1,12 @@
 //! `matterforge` — single host binary: TypeScript device DSL → signed `logic.lbc` + custom
 //! ESP32 Matter firmware (compiler-free link), flashing and updates over Matter.
 
+mod builds;
 mod fabric;
 mod ota;
 mod project;
 mod projects;
+mod sdks;
 mod serve;
 
 use std::path::{Path, PathBuf};
@@ -13,12 +15,10 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 
-use mf_bundle::matter_ota::TEST_VENDOR_ID;
 use mf_bundle::{
     check_compat, decode_bundle, verify_bundle, BundleError, MF_LOGIC_HEADER_LEN,
     MF_LOGIC_PARTITION_SIZE, MF_STDLIB_FINGERPRINT,
 };
-use mf_bundle::{MatterOtaOptions, OtaEnvelope, OtaKind, SigningKey};
 use mf_js::{CheckOptions, CheckOutput, SdkSource};
 use project::Project;
 
@@ -65,8 +65,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// `check` + signed logic.lbc, fctry.bin, device_manifest.o, and with an SDK:
-    /// firmware.elf / firmware.bin / firmware.mffw / combo.mfot / update.ota.
+    /// `check` + signed logic.lbc and fctry.bin, and with an SDK: firmware.elf / firmware.bin / combo.mfot / update.ota.
     Build {
         #[command(flatten)]
         target: Target,
@@ -187,7 +186,13 @@ fn run(cmd: Command, source: SdkSource) -> Result<()> {
             sign,
             sdk,
             no_link,
-        } => build(&target, &sign, sdk.as_deref(), no_link, source).map(|_| ()),
+        } => {
+            let logic = build_logic(&target, &sign, source)?;
+            if !no_link {
+                link(&logic, sdk.as_deref())?;
+            }
+            Ok(())
+        }
         Command::Info { lbc, pubkey, key } => info(&lbc, pubkey.as_deref(), key.as_deref()),
         Command::OtaInfo { file, pubkey, key } => {
             ota::ota_info(&file, pubkey.as_deref(), key.as_deref())
@@ -335,188 +340,86 @@ fn summary_json(out: &CheckOutput) -> serde_json::Value {
     })
 }
 
-/// Signed `logic.lbc` plus everything needed to wrap it into OTA envelopes.
-struct LogicArtifacts {
+/// Everything up to linking.
+struct Logic {
     out: CheckOutput,
+    build: mf_build::Build,
     lbc: PathBuf,
-    bytes: Vec<u8>,
-    seq: u64,
-    key: SigningKey,
-}
-
-impl LogicArtifacts {
-    fn product_id(&self) -> u16 {
-        mf_bundle::product_id_for_name(&self.out.ir().name)
-    }
-
-    /// The OTA sequence doubles as the Matter `SoftwareVersion` (u32).
-    fn ota_seq(&self) -> Result<u32> {
-        u32::try_from(self.seq).with_context(|| {
-            format!(
-                "sequence {} does not fit the 32-bit OTA ota_seq / Matter SoftwareVersion",
-                self.seq
-            )
-        })
-    }
-}
-
-/// Linked firmware and its signed envelopes.
-struct FirmwareArtifacts {
-    elf: PathBuf,
-    sdk: mf_linker::SdkManifest,
-    /// `firmware.bin`, `firmware.mffw`, `combo.mfot` (+ bytes) and `update.ota`, when an app
-    /// image could be produced.
-    images: Option<FirmwareImages>,
-}
-
-struct FirmwareImages {
-    firmware: Vec<u8>,
-    combo_bytes: Vec<u8>,
-}
-
-struct BuildResult {
-    logic: LogicArtifacts,
+    fctry: PathBuf,
     code: mf_matter::SetupCode,
-    firmware: Option<FirmwareArtifacts>,
 }
 
-/// `check` + sign `logic.lbc` (no manifest/link).
-fn build_logic(target: &Target, sign: &SignArgs, source: SdkSource) -> Result<LogicArtifacts> {
+fn write(path: PathBuf, data: &[u8]) -> Result<PathBuf> {
+    std::fs::write(&path, data).with_context(|| path.display().to_string())?;
+    Ok(path)
+}
+
+/// `check` + signed `logic.lbc` and `fctry.bin`.
+fn build_logic(target: &Target, sign: &SignArgs, source: SdkSource) -> Result<Logic> {
     let out = check(target, source)?;
     let project = Project::new(&out.project_dir);
     let key = project.signing_key(sign.key.as_deref())?;
-    let seq = match sign.seq {
+    let public_key = mf_bundle::verifying_key_hex(&key.verifying_key());
+    let sequence = match sign.seq {
         Some(s) => s,
         None => project.next_bundle_seq()?,
     };
-    let bytes = out
-        .logic_bundle(seq)
-        .encode_signed(&key)
-        .context("packing logic.lbc")?;
-    let lbc = out.out_dir.join("logic.lbc");
-    std::fs::write(&lbc, &bytes).with_context(|| lbc.display().to_string())?;
-    println!(
-        "logic.lbc   {} ({} bytes, {:.1}% of the 64 KiB slot, seq {seq}, key {}…)",
-        lbc.display(),
-        bytes.len(),
-        bytes.len() as f64 * 100.0 / MF_LOGIC_PARTITION_SIZE as f64,
-        &mf_bundle::verifying_key_hex(&key.verifying_key())[..16]
-    );
-    Ok(LogicArtifacts {
-        out,
-        lbc,
-        bytes,
-        seq,
+    let sequence = u32::try_from(sequence)
+        .with_context(|| format!("the sequence {sequence} does not fit into 32 bits"))?;
+    let (passcode, discriminator) = project.pairing_credentials()?;
+    let request = mf_build::Request {
+        ir: out.ir().clone(),
         key,
-    })
-}
+        sequence,
+        product_id: None,
+        passcode,
+        discriminator,
+    };
+    let bytecode = &out.bytecode;
+    let build = mf_build::Build::new(request, bytecode.bytes.clone(), bytecode.version)?;
 
-fn chip_for_board(board: &str) -> Result<String> {
-    let chip = board
-        .split('-')
-        .next()
-        .unwrap_or(board)
-        .to_ascii_lowercase();
-    match chip.as_str() {
-        "esp32c6" | "esp32c3" | "esp32c5" | "esp32h2" | "esp32p4" | "esp32c2" | "esp32c61" => {
-            Ok(chip)
-        }
-        "" => Ok("esp32c6".into()),
-        other => bail!(
-            "board `{board}`: chip `{other}` is not a RISC-V ESP32 (v1 supports esp32c6/c3/c5/h2)"
-        ),
-    }
-}
-
-/// Wrap a signed payload into a CSA Matter `.ota` (test VID, per-project PID).
-fn write_matter_ota(path: &Path, payload: &[u8], logic: &LogicArtifacts, kind: &str) -> Result<()> {
-    let seq = logic.ota_seq()?;
-    let opts = MatterOtaOptions::new(
-        TEST_VENDOR_ID,
-        logic.product_id(),
-        seq,
-        &format!("{kind}-{seq}"),
-    );
-    let image = mf_bundle::pack_matter_ota(payload, &opts)?;
-    std::fs::write(path, &image).with_context(|| path.display().to_string())?;
+    let lbc = write(out.out_dir.join("logic.lbc"), &build.logic)?;
     println!(
-        "matter ota  {} ({} bytes, VID {:#06x} PID {:#06x} SoftwareVersion {seq}, payload {kind})",
-        path.display(),
-        image.len(),
-        opts.vendor_id,
-        opts.product_id
+        "logic.lbc   {} ({} bytes, {:.1}% of the 64 KiB slot, seq {sequence}, key {}…)",
+        lbc.display(),
+        build.logic.len(),
+        build.logic.len() as f64 * 100.0 / MF_LOGIC_PARTITION_SIZE as f64,
+        &public_key[..16]
     );
-    Ok(())
-}
-
-/// `fctry.bin` (NVS v2): the logic verify key + the project's Matter ProductID, ProductName and pairing code. Returns the
-/// code.
-fn write_fctry(logic: &LogicArtifacts) -> Result<mf_matter::SetupCode> {
-    let pubkey = logic.key.verifying_key().to_bytes();
-    let pid = logic.product_id();
-    let product_name = logic.out.ir().product_name();
-    let (passcode, discriminator) = Project::new(&logic.out.project_dir).pairing_credentials()?;
-    let bytes = mf_bundle::generate_fctry_nvs_with_commissioning(
-        &pubkey,
-        pid,
-        Some(product_name),
-        Some(passcode),
-        Some(discriminator),
-        None,
-    )?;
-    let path = logic.out.out_dir.join("fctry.bin");
-    std::fs::write(&path, &bytes).with_context(|| path.display().to_string())?;
+    let fctry = write(out.out_dir.join("fctry.bin"), &build.fctry)?;
     println!(
-        "fctry       {} ({} bytes NVS v2 @ 0x18000: mf/logic_pubkey, mf/product_id {pid:#06x}, mf/product_name {product_name:?})",
-        path.display(),
-        bytes.len()
+        "fctry       {} (verify key, product {:#06x} {:?}, pairing code)",
+        fctry.display(),
+        build.product_id(),
+        out.ir().product_name()
     );
     let code = mf_matter::setup_code(
-        TEST_VENDOR_ID,
+        mf_build::VENDOR_ID,
         mf_bundle::DEFAULT_MATTER_PRODUCT_ID,
         passcode,
         discriminator,
     )?;
     println!("pairing     {} ({})", code.manual_code, code.qr);
-    Ok(code)
+    Ok(Logic {
+        out,
+        build,
+        lbc,
+        fctry,
+        code,
+    })
 }
 
-fn write_manifest_obj(out: &CheckOutput) -> Result<PathBuf> {
-    let obj_bytes = mf_linker::emit_device_manifest(out.cluster_ids.iter().copied())?;
-    let obj = out.out_dir.join("device_manifest.o");
-    std::fs::write(&obj, &obj_bytes)?;
-    println!(
-        "manifest    {} ({} bytes, clusters: {})",
-        obj.display(),
-        obj_bytes.len(),
-        cluster_names(&out.cluster_ids).join(", ")
-    );
-    Ok(obj)
-}
-
-/// Reject a build that needs a feature `sdk`'s firmware lacks (AC dimmer, linked light outputs) or exceeds its capacities
-/// (bytecode size, device endpoints) before anything is linked or flashed.
-fn check_sdk_limits(out: &CheckOutput, sdk: &mf_linker::SdkManifest) -> Result<()> {
-    sdk.check_features(&out.ir().required_sdk_features())?;
-    sdk.check_limits(out.bytecode.bytes.len(), out.ir().endpoints.len())?;
-    Ok(())
-}
-
-/// Link `firmware.elf` against an SDK and produce `firmware.bin` + signed `firmware.mffw`,
-/// `combo.mfot` and `update.ota`. `Ok(None)` when no SDK is available (and none was requested).
-fn link_and_package(
-    logic: &LogicArtifacts,
-    obj: &Path,
-    sdk: Option<&Path>,
-) -> Result<Option<FirmwareArtifacts>> {
-    let out = &logic.out;
-    let chip = chip_for_board(&out.ir().board)?;
-    let radio = if out.ir().radio.is_empty() {
-        "wifi".to_string()
+/// Links the firmware and writes `firmware.bin`, `combo.mfot` and `update.ota`. `None` if there is no SDK, and none was
+/// asked for.
+fn link(logic: &Logic, sdk: Option<&Path>) -> Result<Option<mf_build::Linked>> {
+    let ir = logic.out.ir();
+    let chip = mf_build::chip_for_board(&ir.board)?;
+    let radio = if ir.radio.is_empty() {
+        "wifi"
     } else {
-        out.ir().radio.clone()
+        &ir.radio
     };
-    let Some(sdk_dir) = mf_linker::resolve_sdk_dir(sdk, &chip, &radio) else {
+    let Some(sdk_dir) = mf_linker::resolve_sdk_dir(sdk, &chip, radio) else {
         if let Some(explicit) = sdk {
             bail!(
                 "no {} in {}",
@@ -527,117 +430,32 @@ fn link_and_package(
         println!("firmware    skipped (no SDK for {chip}-{radio}; pass --sdk <dir> or install one into ~/.matterforge/sdk)");
         return Ok(None);
     };
-    let manifest = mf_linker::SdkManifest::load(&sdk_dir)?;
-    if manifest.chip != chip {
-        bail!(
-            "SDK {} targets {} but the device board is {}",
-            sdk_dir.display(),
-            manifest.chip,
-            out.ir().board
-        );
-    }
-    check_sdk_limits(out, &manifest)?;
-    let elf = out.out_dir.join("firmware.elf");
-    let report = mf_linker::link_firmware(&sdk_dir, obj, &elf)?;
+    let out_dir = &logic.out.out_dir;
+    let linked = mf_build::link(&logic.build, &sdk_dir, None, out_dir)?;
+    let report = &linked.firmware.report;
     println!(
-        "firmware    {} ({} bytes, linked in {:.2?})",
-        report.elf.display(),
-        report.elf_size,
-        report.duration
+        "linked      {} ({} bytes in {:.2?}, clusters: {})",
+        linked.elf.display(),
+        report.elf_bytes,
+        linked.linking,
+        report.clusters.join(", ")
     );
-    let bin = out.out_dir.join("firmware.bin");
-    match mf_linker::elf_to_bin(&manifest, &elf, &bin, None) {
-        Ok(()) => println!(
-            "image       {} ({} bytes)",
-            bin.display(),
-            std::fs::metadata(&bin)?.len()
-        ),
-        Err(e @ mf_linker::LinkerError::ToolNotFound { .. }) => {
-            println!("image       skipped: {e}");
-            return Ok(Some(FirmwareArtifacts {
-                elf,
-                sdk: manifest,
-                images: None,
-            }));
-        }
-        Err(e) => return Err(e.into()),
-    }
-
-    let firmware = std::fs::read(&bin)?;
-    let fw_stdlib_fp = match &manifest.stdlib_fingerprint {
-        Some(fp) => hex::decode(fp.trim())
-            .ok()
-            .and_then(|b| <[u8; 8]>::try_from(b).ok())
-            .with_context(|| format!("SDK stdlib fingerprint `{fp}` is not 8 hex bytes"))?,
-        None => MF_STDLIB_FINGERPRINT,
-    };
-    let envelope = |kind: OtaKind, logic_bytes: Vec<u8>| -> Result<OtaEnvelope> {
-        Ok(OtaEnvelope {
-            kind,
-            ota_seq: logic.ota_seq()?,
-            chip_id: mf_bundle::chip_id_for_name(&chip)
-                .with_context(|| format!("no ESP chip ID for `{chip}`"))?,
-            product_id: logic.product_id(),
-            fw_stdlib_fp,
-            fw_cluster_mask: mf_linker::cluster_mask(out.cluster_ids.iter().copied())?,
-            firmware: firmware.clone(),
-            logic: logic_bytes,
-        })
-    };
-    let mffw = envelope(OtaKind::Firmware, Vec::new())?.encode_signed(&logic.key)?;
-    let mffw_path = out.out_dir.join("firmware.mffw");
-    std::fs::write(&mffw_path, &mffw)?;
-    let combo_bytes = envelope(OtaKind::Combo, logic.bytes.clone())?.encode_signed(&logic.key)?;
-    let combo = out.out_dir.join("combo.mfot");
-    std::fs::write(&combo, &combo_bytes)?;
+    let image = write(out_dir.join("firmware.bin"), &linked.firmware.image)?;
     println!(
-        "ota         {} ({} bytes MFFW), {} ({} bytes MFOT, cluster mask {:#05x})",
-        mffw_path.display(),
-        mffw.len(),
-        combo.display(),
-        combo_bytes.len(),
-        mf_linker::cluster_mask(out.cluster_ids.iter().copied())?
+        "firmware    {} ({} bytes, {} free in the slot)",
+        image.display(),
+        report.firmware_bytes,
+        report.ota_slot_bytes - report.firmware_bytes
     );
-    write_matter_ota(&out.out_dir.join("update.ota"), &combo_bytes, logic, "MFOT")?;
-    Ok(Some(FirmwareArtifacts {
-        elf,
-        sdk: manifest,
-        images: Some(FirmwareImages {
-            firmware,
-            combo_bytes,
-        }),
-    }))
-}
-
-fn build(
-    target: &Target,
-    sign: &SignArgs,
-    sdk: Option<&Path>,
-    no_link: bool,
-    source: SdkSource,
-) -> Result<BuildResult> {
-    let logic = build_logic(target, sign, source)?;
-    let code = write_fctry(&logic)?;
-    let obj = write_manifest_obj(&logic.out)?;
-    let firmware = if no_link {
-        None
-    } else {
-        link_and_package(&logic, &obj, sdk)?
-    };
-    Ok(BuildResult {
-        logic,
-        code,
-        firmware,
-    })
-}
-
-/// Firmware + logic for an update.
-fn firmware_images(logic: &LogicArtifacts, sdk: Option<&Path>) -> Result<FirmwareImages> {
-    let obj = write_manifest_obj(&logic.out)?;
-    let firmware = link_and_package(logic, &obj, sdk)?;
-    firmware.and_then(|f| f.images).context(
-        "no firmware image could be built: pass --sdk <dir> (or install the SDK into ~/.matterforge/sdk)",
-    )
+    let update = write(out_dir.join("combo.mfot"), &linked.firmware.update)?;
+    let ota = write(out_dir.join("update.ota"), &linked.firmware.matter_ota)?;
+    println!(
+        "update      {} ({} bytes), for other Matter apps {}",
+        update.display(),
+        linked.firmware.update.len(),
+        ota.display()
+    );
+    Ok(Some(linked))
 }
 
 /// The signed payload of an update over Matter.
@@ -648,7 +466,8 @@ fn matter_payload(
     source: SdkSource,
 ) -> Result<Vec<u8>> {
     let logic = build_logic(target, sign, source)?;
-    Ok(firmware_images(&logic, sdk)?.combo_bytes)
+    let linked = link(&logic, sdk)?.context("an update needs an SDK")?;
+    Ok(linked.firmware.update)
 }
 
 fn info(path: &Path, pubkey: Option<&str>, key: Option<&Path>) -> Result<()> {
@@ -754,22 +573,22 @@ fn flash(target: &Target, sign: &SignArgs, args: FlashArgs, source: SdkSource) -
         erase_nvs: args.factory_reset,
         espflash: None,
     };
-    let res = build(target, sign, args.sdk.as_deref(), false, source)?;
-    let Some(fw) = res.firmware else {
+    let logic = build_logic(target, sign, source)?;
+    let Some(linked) = link(&logic, args.sdk.as_deref())? else {
         bail!("flashing firmware needs a prebuilt SDK (--sdk <dir>)");
     };
-    let fctry = res.logic.out.out_dir.join("fctry.bin");
-    mf_linker::flash_device(&fw.sdk, &fw.elf, Some(&res.logic.lbc), Some(&fctry), &opts)?;
+    let (lbc, fctry) = (&logic.lbc, &logic.fctry);
+    mf_linker::flash_device(&linked.sdk, &linked.elf, Some(lbc), Some(fctry), &opts)?;
     println!(
         "flashed     {} + {} + {} ({})",
-        fw.elf.display(),
+        linked.elf.display(),
         fctry.display(),
-        res.logic.lbc.display(),
-        res.logic.out.ir().name
+        lbc.display(),
+        logic.out.ir().name
     );
     println!(
         "pair it with Home Assistant or Apple Home, code {}",
-        res.code.manual_code
+        logic.code.manual_code
     );
     Ok(())
 }

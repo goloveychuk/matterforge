@@ -1,31 +1,16 @@
-//! Target-independent implementations behind the `#[wasm_bindgen]` exports (unit-tested natively).
+//! What is behind the `#[wasm_bindgen]` exports, so that it can be tested natively.
 
 use std::path::{Path, PathBuf};
 
-use mf_bundle::{MatterOtaOptions, OtaEnvelope, OtaKind, MF_STDLIB_FINGERPRINT};
+use mf_build::{Firmware, Request};
 use mf_js::{DeviceBuildIR, MemoryModules};
+use mf_linker::SdkManifest;
 
 pub type Result<T> = std::result::Result<T, String>;
 
 fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
-
-pub fn stdlib_fingerprint() -> String {
-    hex::encode(MF_STDLIB_FINGERPRINT)
-}
-
-/// `(secret seed hex, public key hex)` from 32 bytes of caller entropy.
-pub fn generate_keypair(seed: &[u8]) -> Result<(String, String)> {
-    let key = mf_bundle::keypair_from_seed(seed).map_err(err)?;
-    Ok((
-        mf_bundle::signing_key_to_hex(&key),
-        mf_bundle::verifying_key_hex(&key.verifying_key()),
-    ))
-}
-
-fn parse_ir(ir_json: &str) -> Result<DeviceBuildIR> {
-    serde_json::from_str(ir_json).map_err(|e| format!("invalid DeviceBuildIR JSON: {e}"))
+    // With the causes of an anyhow error
+    format!("{e:#}")
 }
 
 /// Deepest directory containing every module path (the project root for root-relative imports).
@@ -48,182 +33,93 @@ fn common_root(paths: &[&str]) -> PathBuf {
     root
 }
 
-/// `device_modules_json` is `{ "<absolute path>": "<source>", … }` (or `{ "<specifier>": { "path",
-/// "source" } }`) — the project files the IR's `deviceModules[].resolvedPath` (and their relative
-/// imports) point at.
-pub fn generate_runtime_es5(ir_json: &str, device_modules_json: &str) -> Result<String> {
-    let ir = parse_ir(ir_json)?;
-    let modules = MemoryModules::from_json(device_modules_json).map_err(err)?;
-    let root = common_root(&modules.paths().collect::<Vec<_>>());
-    let modules = modules.with_root(root);
-    Ok(mf_js::generate_runtime(&ir, &modules).map_err(err)?.es5)
+/// A build as it moves through its stages.
+pub struct Build {
+    request: Option<Request>,
+    ir: DeviceBuildIR,
+    build: Option<mf_build::Build>,
+    sdk: Option<SdkManifest>,
+    firmware: Option<Firmware>,
 }
 
-pub fn pack_logic_bundle(
-    ir_json: &str,
-    bytecode: &[u8],
-    secret_key_hex: &str,
-    bundle_seq: u32,
-    bc_version: u16,
-) -> Result<Vec<u8>> {
-    let ir = parse_ir(ir_json)?;
-    let key = mf_bundle::parse_signing_key(secret_key_hex).map_err(err)?;
-    let bundle =
-        mf_js::logic_bundle_for_ir(&ir, bytecode.to_vec(), u64::from(bundle_seq), bc_version)
-            .map_err(err)?;
-    if bundle.bytecode.len() < 2
-        || u16::from_le_bytes([bundle.bytecode[0], bundle.bytecode[1]])
-            != mf_bundle::JS_BYTECODE_MAGIC
-    {
-        return Err(
-            "bytecode must start with JS_BYTECODE_MAGIC 0xacfb (mquickjs -m32 output)".into(),
-        );
-    }
-    bundle.encode_signed(&key).map_err(err)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn pack_ota_envelope(
-    kind: &str,
-    fw_bin: &[u8],
-    logic_lbc: &[u8],
-    secret_key_hex: &str,
-    ota_seq: u32,
-    chip_id: u16,
-    product_id: u16,
-    cluster_mask: u32,
-) -> Result<Vec<u8>> {
-    let kind = OtaKind::parse(kind)
-        .ok_or_else(|| format!("unknown OTA envelope kind `{kind}` (expected MFFW or MFOT)"))?;
-    let key = mf_bundle::parse_signing_key(secret_key_hex).map_err(err)?;
-    let envelope = OtaEnvelope {
-        kind,
-        ota_seq,
-        chip_id,
-        product_id,
-        fw_stdlib_fp: MF_STDLIB_FINGERPRINT,
-        fw_cluster_mask: cluster_mask,
-        firmware: fw_bin.to_vec(),
-        logic: match kind {
-            OtaKind::Firmware => Vec::new(),
-            OtaKind::Combo => logic_lbc.to_vec(),
-        },
-    };
-    if kind == OtaKind::Firmware && !logic_lbc.is_empty() {
-        return Err(
-            "MFFW envelopes carry no logic bundle; pass an empty logic_lbc or use MFOT".into(),
-        );
-    }
-    envelope.encode_signed(&key).map_err(err)
-}
-
-pub fn wrap_matter_ota(
-    payload: &[u8],
-    vendor_id: u16,
-    product_id: u16,
-    sw_ver: u32,
-    sw_ver_str: &str,
-) -> Result<Vec<u8>> {
-    let opts = MatterOtaOptions::new(vendor_id, product_id, sw_ver, sw_ver_str);
-    mf_bundle::pack_matter_ota(payload, &opts).map_err(err)
-}
-
-/// Cluster list as JSON: numbers (`6`), hex / decimal strings (`"0x0006"`) or slugs (`"on_off"`).
-pub fn parse_clusters(clusters_json: &str) -> Result<Vec<u32>> {
-    let items: Vec<serde_json::Value> = serde_json::from_str(clusters_json)
-        .map_err(|e| format!("clusters must be a JSON array: {e}"))?;
-    items
-        .iter()
-        .map(|v| match v {
-            serde_json::Value::Number(n) => n
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or_else(|| format!("invalid cluster id {n}")),
-            serde_json::Value::String(s) => {
-                let s = s.trim();
-                if let Some(c) = mf_linker::cluster_by_slug(s) {
-                    return Ok(c.id);
-                }
-                match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-                    Some(h) => u32::from_str_radix(h, 16).ok(),
-                    None => s.parse().ok(),
-                }
-                .ok_or_else(|| format!("unknown cluster `{s}`"))
-            }
-            other => Err(format!("invalid cluster entry {other}")),
+impl Build {
+    pub fn new(
+        ir_json: &str,
+        seed: &[u8],
+        sequence: u32,
+        product_id: Option<u16>,
+        passcode: u32,
+        discriminator: u16,
+    ) -> Result<Self> {
+        let ir: DeviceBuildIR = serde_json::from_str(ir_json)
+            .map_err(|e| format!("invalid DeviceBuildIR JSON: {e}"))?;
+        Ok(Self {
+            request: Some(Request {
+                ir: ir.clone(),
+                key: mf_bundle::keypair_from_seed(seed).map_err(err)?,
+                sequence,
+                product_id,
+                passcode,
+                discriminator,
+            }),
+            ir,
+            build: None,
+            sdk: None,
+            firmware: None,
         })
-        .collect()
-}
-
-pub fn emit_device_manifest(cluster_ids: &[u32]) -> Result<Vec<u8>> {
-    mf_linker::emit_device_manifest(cluster_ids.iter().copied()).map_err(err)
-}
-
-pub fn cluster_mask(cluster_ids: &[u32]) -> Result<u32> {
-    mf_linker::cluster_mask(cluster_ids.iter().copied()).map_err(err)
-}
-
-/// `chip` is a chip name (`"esp32c6"`, with `flash_size` defaulting to `"4mb"`) or a whole
-/// `sdk-manifest.json` (`chip` + `flash.flashSize/flashMode/flashFreq` are used).
-pub fn elf_to_esp32_bin(
-    elf: &[u8],
-    chip: &str,
-    flash_size: Option<&str>,
-    flash_mode: Option<&str>,
-    flash_freq: Option<&str>,
-) -> Result<Vec<u8>> {
-    if chip.trim_start().starts_with('{') {
-        let sdk: mf_linker::SdkManifest =
-            serde_json::from_str(chip).map_err(|e| format!("invalid sdk-manifest.json: {e}"))?;
-        return mf_linker::elf_to_esp_bin(
-            elf,
-            &sdk.chip,
-            flash_size.unwrap_or(&sdk.flash.flash_size),
-            flash_mode.or(sdk.flash.flash_mode.as_deref()),
-            flash_freq.or(sdk.flash.flash_freq.as_deref()),
-        )
-        .map_err(err);
     }
-    mf_linker::elf_to_esp_bin(
-        elf,
-        chip,
-        flash_size.unwrap_or("4mb"),
-        flash_mode,
-        flash_freq,
-    )
-    .map_err(err)
-}
 
-pub fn parse_pubkey_hex(pubkey_hex: &str) -> Result<[u8; 32]> {
-    let vk = mf_bundle::parse_verifying_key(pubkey_hex).map_err(err)?;
-    Ok(vk.to_bytes())
-}
+    /// `modules_json`: `{ "<specifier>": { "path", "source" } }` or `{ "<path>": "<source>" }`, the files that
+    /// `deviceModules[].resolvedPath` of the IR and their imports name.
+    pub fn runtime(&self, modules_json: &str) -> Result<String> {
+        let modules = MemoryModules::from_json(modules_json).map_err(err)?;
+        let root = common_root(&modules.paths().collect::<Vec<_>>());
+        mf_build::runtime(&self.ir, &modules.with_root(root)).map_err(err)
+    }
 
-pub fn generate_fctry_nvs(
-    pubkey: &[u8; 32],
-    product_id: u16,
-    passcode: Option<u32>,
-    discriminator: Option<u16>,
-    product_name: Option<&str>,
-    fabric: Option<&[u8]>,
-) -> Result<Vec<u8>> {
-    mf_bundle::generate_fctry_nvs_with_commissioning(
-        pubkey,
-        product_id,
-        product_name,
-        passcode,
-        discriminator,
-        fabric,
-    )
-    .map_err(err)
+    pub fn logic(&mut self, bytecode: Vec<u8>, version: u16) -> Result<()> {
+        let request = self.request.take().ok_or("the logic is built already")?;
+        self.build = Some(mf_build::Build::new(request, bytecode, version).map_err(err)?);
+        Ok(())
+    }
+
+    fn built(&self) -> Result<&mf_build::Build> {
+        self.build.as_ref().ok_or("the logic comes first".into())
+    }
+
+    pub fn link_object(&mut self, sdk_manifest: &str) -> Result<Vec<u8>> {
+        let sdk = SdkManifest::parse(sdk_manifest).map_err(err)?;
+        let object = self.built()?.link_object(&sdk).map_err(err)?;
+        self.sdk = Some(sdk);
+        Ok(object)
+    }
+
+    /// Returns the report, as JSON.
+    pub fn finish(&mut self, elf: &[u8]) -> Result<String> {
+        let sdk = self.sdk.as_ref().ok_or("linking comes first")?;
+        let firmware = self.built()?.finish(sdk, elf).map_err(err)?;
+        let report = serde_json::to_string(&firmware.report).map_err(err)?;
+        self.firmware = Some(firmware);
+        Ok(report)
+    }
+
+    /// One of the files that were built, by its name.
+    pub fn file(&self, name: &str) -> Option<Vec<u8>> {
+        let build = self.build.as_ref();
+        let firmware = self.firmware.as_ref();
+        match name {
+            "logic.lbc" => build.map(|b| b.logic.clone()),
+            "fctry.bin" => build.map(|b| b.fctry.clone()),
+            "firmware.bin" => firmware.map(|f| f.image.clone()),
+            "update.ota" => firmware.map(|f| f.matter_ota.clone()),
+            _ => None,
+        }
+    }
 }
 
 pub fn public_key_from_seed(seed: &[u8]) -> Result<Vec<u8>> {
-    Ok(mf_bundle::keypair_from_seed(seed)
-        .map_err(err)?
-        .verifying_key()
-        .to_bytes()
-        .to_vec())
+    let key = mf_bundle::keypair_from_seed(seed).map_err(err)?;
+    Ok(key.verifying_key().to_bytes().to_vec())
 }
 
 #[cfg(test)]
@@ -232,12 +128,8 @@ mod tests {
 
     const SEED: [u8; 32] = [42; 32];
 
-    fn keys() -> (String, String) {
-        generate_keypair(&SEED).unwrap()
-    }
-
-    fn ir_json() -> String {
-        serde_json::json!({
+    fn build() -> Build {
+        let ir = serde_json::json!({
             "schemaVersion": 1,
             "name": "browser-demo",
             "board": "esp32c6-devkitc-1",
@@ -256,41 +148,25 @@ mod tests {
                 "env": { "light": { "__mf_ep": 1 } },
                 "source": "(ctx, env) => { env.light.toggle(); }"
             }]
-        })
-        .to_string()
-    }
-
-    fn modules_json() -> String {
-        serde_json::json!({
-            "/proj/blink.device.ts": "import { half } from \"./lib/math\";\nexport default function main(ctx: any) { return { poll() { return half(4); } }; }\n",
-            "/proj/lib/math.ts": "export const half = (n: number): number => n / 2;\n"
-        })
-        .to_string()
+        });
+        Build::new(&ir.to_string(), &SEED, 77, None, 20_202_021, 3840).unwrap()
     }
 
     #[test]
-    fn keypair_is_deterministic_from_seed() {
-        let (sk, pk) = keys();
-        assert_eq!(sk, hex::encode(SEED));
-        assert_eq!(pk.len(), 64);
-        assert!(generate_keypair(&[1; 31]).is_err());
-    }
-
-    #[test]
-    fn generates_es5_runtime_from_in_memory_modules() {
-        let es5 = generate_runtime_es5(&ir_json(), &modules_json()).unwrap();
+    fn bundles_modules_from_memory() {
+        let blink = "import { half } from \"./lib/math\";\nexport default function main(ctx: any) { return { poll() { return half(4); } }; }\n";
+        let math = "export const half = (n: number): number => n / 2;\n";
+        let files =
+            serde_json::json!({ "/proj/blink.device.ts": blink, "/proj/lib/math.ts": math });
+        let es5 = build().runtime(&files.to_string()).unwrap();
         assert!(es5.contains("globalThis.__mf_init"));
         assert!(!es5.contains("=>"), "arrow survived downleveling");
-        let objs = serde_json::json!({
-            "./blink.device": { "path": "/proj/blink.device.ts", "source": serde_json::from_str::<serde_json::Value>(&modules_json()).unwrap()["/proj/blink.device.ts"] },
-            "/proj/lib/math.ts": serde_json::from_str::<serde_json::Value>(&modules_json()).unwrap()["/proj/lib/math.ts"],
+        let named = serde_json::json!({
+            "./blink.device": { "path": "/proj/blink.device.ts", "source": blink },
+            "/proj/lib/math.ts": math,
         });
-        assert_eq!(
-            generate_runtime_es5(&ir_json(), &objs.to_string()).unwrap(),
-            es5
-        );
-        assert!(generate_runtime_es5(&ir_json(), "{}").is_err());
-        assert!(generate_runtime_es5("{", &modules_json()).is_err());
+        assert_eq!(build().runtime(&named.to_string()).unwrap(), es5);
+        assert!(build().runtime("{}").is_err());
         assert_eq!(
             common_root(&["/proj/a.ts", "/proj/lib/b.ts"]),
             PathBuf::from("/proj")
@@ -298,56 +174,30 @@ mod tests {
     }
 
     #[test]
-    fn packs_logic_and_ota_envelopes_that_verify() {
-        let (sk, pk) = keys();
-        let vk = mf_bundle::parse_verifying_key(&pk).unwrap();
-        let mut bc = mf_bundle::JS_BYTECODE_MAGIC.to_le_bytes().to_vec();
-        bc.extend_from_slice(&[1, 0, 0, 0, 0, 0, 9, 9]);
-        let lbc = pack_logic_bundle(&ir_json(), &bc, &sk, 77, 1).unwrap();
-        mf_bundle::verify_bundle(&lbc, &vk).unwrap();
-        let d = mf_bundle::decode_bundle(&lbc).unwrap();
-        assert_eq!(d.header.bundle_seq, 77);
-        assert_eq!(d.bundle.routes.routes.len(), 2, "lambda + output binding");
-        assert!(pack_logic_bundle(&ir_json(), &[0, 0], &sk, 1, 1).is_err());
+    fn stages_only_work_in_order() {
+        let mut build = build();
+        let sdk = r#"{ "chip": "esp32c6", "radio": "wifi" }"#;
+        assert!(build.link_object(sdk).is_err());
+        assert!(build.file("logic.lbc").is_none());
+        let mut bytecode = mf_bundle::JS_BYTECODE_MAGIC.to_le_bytes().to_vec();
+        bytecode.extend_from_slice(&[1, 0, 0, 0, 0, 0, 9, 9]);
+        build.logic(bytecode, 1).unwrap();
+        assert!(build.finish(b"").is_err());
 
-        let mut fw = vec![0u8; 64];
-        fw[..4].copy_from_slice(&[0xE9, 1, 2, 0x20]);
-        fw[12] = 0x0D;
-        let mask = cluster_mask(&parse_clusters(r#"["on_off"]"#).unwrap()).unwrap();
-        assert_eq!(mask, 0b1000);
-        let mfot = pack_ota_envelope("MFOT", &fw, &lbc, &sk, 78, 0x000D, 0x8123, mask).unwrap();
-        mf_bundle::verify_envelope(&mfot, &vk).unwrap();
-        let mffw = pack_ota_envelope("mffw", &fw, &[], &sk, 79, 0x000D, 0x8123, mask).unwrap();
-        assert_eq!(&mffw[..4], b"MFFW");
-        assert!(pack_ota_envelope("MFFW", &fw, &lbc, &sk, 1, 13, 1, 0).is_err());
-        assert!(pack_ota_envelope("zip", &fw, &lbc, &sk, 1, 13, 1, 0).is_err());
-
-        let ota = wrap_matter_ota(&mfot, 0xFFF1, 0x8123, 78, "MFOT-78").unwrap();
-        assert_eq!(mf_bundle::parse_matter_ota(&ota).unwrap().payload, mfot);
-    }
-
-    #[test]
-    fn manifest_fctry_and_cluster_parsing() {
-        let ids = parse_clusters(r#"[6, "0x0402", "relative_humidity_measurement"]"#).unwrap();
-        assert_eq!(ids, [0x0006, 0x0402, 0x0405]);
-        let obj = emit_device_manifest(&ids).unwrap();
-        assert_eq!(&obj[..4], b"\x7fELF");
-        assert_eq!(obj, mf_linker::emit_device_manifest(ids).unwrap());
-        assert!(parse_clusters(r#"["warp_drive"]"#).is_err());
-        assert!(emit_device_manifest(&[0x1234]).is_err());
-        let (_, pk) = keys();
-        let pubkey = parse_pubkey_hex(&pk).unwrap();
-        assert_eq!(public_key_from_seed(&SEED).unwrap(), pubkey);
-        let fctry = generate_fctry_nvs(&pubkey, 0x8123, None, None, None, None).unwrap();
-        assert_eq!(fctry.len(), 0x6000);
-        assert_eq!(mf_bundle::parse_nvs(&fctry).unwrap().len(), 2);
-        let named =
-            generate_fctry_nvs(&pubkey, 0x8123, None, None, Some("Smart Plug"), None).unwrap();
-        assert_eq!(mf_bundle::parse_nvs(&named).unwrap().len(), 3);
-        assert!(parse_pubkey_hex("abcd").is_err());
-        assert!(
-            elf_to_esp32_bin(b"not an elf", r#"{ "chip": "esp32c6" }"#, None, None, None).is_err()
+        let key = mf_bundle::keypair_from_seed(&SEED).unwrap().verifying_key();
+        let logic = build.file("logic.lbc").unwrap();
+        mf_bundle::verify_bundle(&logic, &key).unwrap();
+        let logic = mf_bundle::decode_bundle(&logic).unwrap();
+        assert_eq!(logic.header.bundle_seq, 77);
+        assert_eq!(
+            logic.bundle.routes.routes.len(),
+            2,
+            "lambda + output binding"
         );
-        assert!(elf_to_esp32_bin(b"", r#"{ "chip": "#, None, None, None).is_err());
+        assert_eq!(public_key_from_seed(&SEED).unwrap(), key.to_bytes());
+
+        assert!(build.link_object(sdk).unwrap().starts_with(b"\x7fELF"));
+        assert!(build.finish(b"not an elf").is_err());
+        assert!(build.file("firmware.bin").is_none());
     }
 }

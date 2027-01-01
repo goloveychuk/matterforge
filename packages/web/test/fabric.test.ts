@@ -20,7 +20,7 @@ test("a missing server, a missing token and a failed request are told apart", as
         assert.ok(err instanceof FabricError);
         return [err.kind, err.message];
     };
-    const offline = "matterforge serve is not running";
+    const offline = "the MatterForge server is not running";
     // GitHub Pages, and a page that a static host serves for every path
     assert.deepEqual(await kindOf(() => new Response("<html>", { status: 404, headers: { "Content-Type": "text/html" } })), ["offline", offline]);
     assert.deepEqual(await kindOf(() => new Response("<html>", { headers: { "Content-Type": "text/html" } })), ["offline", offline]);

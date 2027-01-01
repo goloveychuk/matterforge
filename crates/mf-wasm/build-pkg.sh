@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds crates/mf-wasm/pkg/ (wasm-bindgen `--target web` ES module + mf_wasm_bg.wasm) for packages/web:
 #
-#   crates/mf-wasm/build-pkg.sh            # then: node crates/mf-wasm/tests/smoke.mjs
+#   crates/mf-wasm/build-pkg.sh
 #
 # Uses `wasm-bindgen` from PATH when it matches the crate's pinned version, else puts that exact wasm-bindgen into
 # target/tools/bin/ (never globally): the prebuilt binary of the upstream GitHub release when one exists for this

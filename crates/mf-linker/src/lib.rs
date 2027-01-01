@@ -3,7 +3,7 @@
 //! * [`emit_device_manifest`] — pure-Rust ELF32 RISC-V `device_manifest.o` emitter.
 //! * [`elf_to_esp_bin`] — pure-Rust `firmware.elf` → ESP app image (`espflash` library).
 //! * [`SdkManifest`] / [`link_firmware`] — prebuilt SDK loader and `riscv32-esp-elf-ld @link.rsp` runner.
-//! * [`elf_to_bin`] / [`flash_device`] / [`monitor`] — embedded `espflash` library
+//! * [`flash_device`] / [`monitor`] — embedded `espflash` library
 //!   (an external `espflash` CLI can be forced via [`FlashOptions::espflash`] / `$MATTERFORGE_ESPFLASH`).
 //!
 //! Everything that spawns processes or touches serial ports is behind the default `native` feature;
@@ -16,11 +16,12 @@ mod image;
 mod sdk;
 
 pub use elf::{
-    emit_device_manifest, manifest_clusters, EF_RISCV_RVC, EM_RISCV, ENTRY_SIZE, R_RISCV_32,
-    SEC_COUNT, SEC_MANIFEST, SEC_MANIFEST_RELA, SEC_STR, SYM_CLUSTERS, SYM_COUNT,
+    elf_sizes, emit_device_manifest, manifest_clusters, ElfSizes, EF_RISCV_RVC, EM_RISCV,
+    ENTRY_SIZE, R_RISCV_32, SEC_COUNT, SEC_MANIFEST, SEC_MANIFEST_RELA, SEC_STR, SYM_CLUSTERS,
+    SYM_COUNT,
 };
 #[cfg(feature = "native")]
-pub use flash::{elf_to_bin, espflash_path, flash_device, monitor, FlashOptions};
+pub use flash::{espflash_path, flash_device, monitor, FlashOptions};
 pub use image::{elf_to_esp_bin, flash_settings, parse_chip};
 #[cfg(feature = "native")]
 pub use sdk::link_firmware;

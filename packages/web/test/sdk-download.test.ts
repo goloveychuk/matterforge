@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { gzipSync } from "node:zlib";
-import { downloadArchive } from "../src/worker/sdk-download.ts";
+import { downloadArchive } from "../src/build/sdk-download.ts";
 
 const archive = gzipSync("an SDK");
 const pin = {

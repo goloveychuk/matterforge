@@ -1,6 +1,6 @@
 /**
  * Typed bridge to mquickjs.wasm (`mf_mqjs_compile_32`): strict ES5 → canonical `base_addr == 0` 32-bit
- * MicroQuickJS bytecode, byte-identical to `matterforge check` (crates/mf-js `JS_PrepareBytecode64to32`).
+ * MicroQuickJS bytecode, with the same content as from `matterforge check` (crates/mf-js `JS_PrepareBytecode64to32`).
  */
 
 import { instantiateFrom, type EmscriptenFactory } from "./emscripten.ts";

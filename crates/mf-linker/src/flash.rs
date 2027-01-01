@@ -1,4 +1,4 @@
-//! Serial flashing, monitoring and SDK-aware `firmware.bin` generation (`native` feature).
+//! Serial flashing and monitoring (`native` feature).
 //!
 //! Uses the embedded `espflash` 4.x **library** (no external tools needed). An external `espflash`
 //! CLI can still be forced with [`FlashOptions::espflash`] / `$MATTERFORGE_ESPFLASH`, which is also
@@ -18,8 +18,7 @@ use serialport::{SerialPortType, UsbPortInfo};
 
 use crate::image::{self, esp_err, flash_settings, image_bytes, parse_chip};
 use crate::{
-    run_interactive, run_tool, LinkerError, SdkManifest, FCTRY_OFFSET, LOGIC_A_OFFSET, NVS_OFFSET,
-    NVS_SIZE,
+    run_interactive, LinkerError, SdkManifest, FCTRY_OFFSET, LOGIC_A_OFFSET, NVS_OFFSET, NVS_SIZE,
 };
 
 /// USB vendor IDs of common ESP32 serial bridges (Espressif USB-Serial-JTAG, CP210x, CH34x, FTDI).
@@ -60,42 +59,6 @@ fn app_image<'a>(sdk: &SdkManifest, elf: &'a [u8]) -> Result<IdfBootloaderFormat
     // The SDK's partition table is never handed to espflash: esp-idf-part 0.6 panics parsing the
     // custom data subtype (0x41) of logic_a/logic_b. flash_device writes the SDK files verbatim.
     image::app_image(elf, chip, settings, None, None, None)
-}
-
-/// `firmware.elf` → ESP app image `firmware.bin` (what `espflash save-image` produces).
-pub fn elf_to_bin(
-    sdk: &SdkManifest,
-    elf: &Path,
-    bin: &Path,
-    espflash: Option<&Path>,
-) -> Result<(), LinkerError> {
-    if let Some(cli) = espflash_path(espflash) {
-        let mut cmd = Command::new(cli);
-        cmd.arg("save-image")
-            .arg("--chip")
-            .arg(&sdk.chip)
-            .arg("--flash-size")
-            .arg(&sdk.flash.flash_size);
-        if let Some(m) = &sdk.flash.flash_mode {
-            cmd.arg("--flash-mode").arg(m);
-        }
-        if let Some(f) = &sdk.flash.flash_freq {
-            cmd.arg("--flash-freq").arg(f);
-        }
-        cmd.arg(elf).arg(bin);
-        run_tool(&mut cmd)?;
-        if !bin.is_file() {
-            return Err(LinkerError::Sdk(format!(
-                "espflash did not produce {}",
-                bin.display()
-            )));
-        }
-        return Ok(());
-    }
-    let data = std::fs::read(elf)?;
-    let image = app_image(sdk, &data)?;
-    std::fs::write(bin, image_bytes(image))?;
-    Ok(())
 }
 
 struct Progress {

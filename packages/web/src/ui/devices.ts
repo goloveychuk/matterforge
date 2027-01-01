@@ -1,4 +1,4 @@
-/** The Devices tab: devices on MatterForge's own Matter fabric, through `matterforge serve`. */
+/** Server mode: the devices on MatterForge's own Matter fabric. */
 
 import { describeApps, describePush, FabricClient, FabricError, type FabricNode, type NodeStatus, type PairingWindow } from "../ota/fabric.ts";
 import { copyText } from "../util/clipboard.ts";
@@ -10,16 +10,8 @@ const PAIRING_MINUTES = 15;
 
 export interface DevicesDeps {
     client: FabricClient;
-    /** Whether the page has access to a server at all. */
-    connected: boolean;
-    /** With projects: what can be done with a device, instead of sending the last build. */
-    actions?(node: FabricNode, idle: boolean): Node[];
-    /** A device was made for a board that is being flashed. */
-    provisioned?(node: number): Promise<void>;
-    /** What the last build can send, if anything. */
-    payload(): Uint8Array | undefined;
-    /** The device of the last build. */
-    built(): string | undefined;
+    /** What can be done with a device, besides what is here. */
+    actions(node: FabricNode, idle: boolean): Node[];
     note(text: string, level?: "warn" | "error"): void;
 }
 
@@ -65,30 +57,6 @@ export class DevicesTab {
         this.#nodes = await this.#client.nodes();
     }
 
-    /** What makes a board that is about to be flashed join by itself later, if the server is there to give it. */
-    async provision(mac: string, name: string): Promise<{ id: number; identity: Uint8Array } | undefined> {
-        if (!this.#deps.connected) {
-            return undefined;
-        }
-        try {
-            const made = await this.#client.provision(mac, name);
-            await this.#deps.provisioned?.(made.id);
-            return made;
-        } catch (err) {
-            this.#deps.note(`"${name}" will not join the MatterForge fabric by itself: ${errorMessage(err)}`, "warn");
-            return undefined;
-        }
-    }
-
-    /** After flashing it over USB. */
-    async setFirmware(id: number, firmware: Uint8Array) {
-        try {
-            await this.#client.setFirmware(id, firmware);
-        } catch (err) {
-            this.#deps.note(`the first update of the device will not be a delta: ${errorMessage(err)}`, "warn");
-        }
-    }
-
     async #poll() {
         try {
             await this.#load();
@@ -114,7 +82,7 @@ export class DevicesTab {
     }
 
     #snapshot(): string {
-        return JSON.stringify([this.#nodes, this.#problem?.message, this.#deps.payload()?.length, this.#deps.built()]);
+        return JSON.stringify([this.#nodes, this.#problem?.message]);
     }
 
     /** The countdown of open pairing windows. */
@@ -189,24 +157,18 @@ export class DevicesTab {
         void this.#poll();
     }
 
-    #update(node: FabricNode) {
-        const payload = this.#deps.payload();
-        if (!payload) {
-            return;
-        }
-        void this.#run(node, "announcing the update…", async card => {
-            await this.#client.push(node.id, payload);
+    /** Shows `work` on the card of a device, with what it tells. */
+    work(node: FabricNode, work: (show: (text: string) => void) => Promise<void>): Promise<void> {
+        return this.#run(node, "starting…", async card => {
+            await work(text => {
+                if (card.busy !== text) {
+                    card.busy = text;
+                    this.render();
+                }
+            });
             card.status = undefined; // another version soon
             await this.#load();
         });
-    }
-
-    /** Sends the last build, once it is there. */
-    send(id: number) {
-        const node = this.#nodes.find(n => n.id === id);
-        if (node) {
-            this.#update(node);
-        }
     }
 
     #remove(node: FabricNode) {
@@ -238,26 +200,13 @@ export class DevicesTab {
     }
 
     #renderProblem(problem: FabricError) {
-        if (problem.kind === "failed") {
-            return h("div", { class: "diag errors" }, problem.message);
-        }
-        return [
-            h("h2", null, "Devices on Matter"),
-            h(
-                "div",
-                { class: "diag" },
-                problem.kind === "locked"
-                    ? "This page has no access yet: open the link that `matterforge serve` printed."
-                    : "Updates over Matter, also for Thread devices, need a small server on your computer. Run `matterforge serve` and open the link it prints.",
-            ),
-            h("div", { class: "dim small" }, "Signing keys belong to the address of the page. If yours are on another one, export them there and import them in the Signing key tab."),
-        ];
+        const text = problem.kind === "locked" ? "This page has no access: open the link that `matterforge serve` printed." : problem.message;
+        return h("div", { class: "diag errors" }, text);
     }
 
     #renderDevices() {
-        const built = this.#deps.built();
         return [
-            h("h2", null, this.#deps.actions ? "Add a board that runs already" : "Add a device"),
+            h("h2", null, "Add a board that runs already"),
             h(
                 "form",
                 {
@@ -272,8 +221,7 @@ export class DevicesTab {
                 h("button", { class: "btn small", disabled: this.#pairing }, this.#pairing ? "Pairing…" : "Pair"),
             ),
             h("div", { class: "dim small" }, "Pair it with Home Assistant or Apple Home first. Then use “Share device” there and enter the code here."),
-            h("h2", null, this.#deps.actions ? "On the MatterForge fabric" : "Devices"),
-            this.#deps.actions ? null : h("div", { class: "dim small" }, this.#deps.payload() ? `Update sends the last build, "${built}": only what changed, if the server knows what the device runs.` : "Build first to send an update."),
+            h("h2", null, "On the MatterForge fabric"),
             this.#nodes.map(node => this.#renderNode(node)),
             this.#nodes.length ? null : h("div", { class: "empty" }, "No devices yet."),
         ];
@@ -328,8 +276,7 @@ export class DevicesTab {
             h(
                 "div",
                 { class: "flash-actions" },
-                this.#deps.actions?.(node, idle) ??
-                    h("button", { class: "btn small primary", disabled: !idle || !this.#deps.payload(), onclick: () => this.#update(node) }, "Update"),
+                this.#deps.actions(node, idle),
                 card.window
                     ? null
                     : h(

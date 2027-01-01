@@ -4,6 +4,7 @@ members = [
     "crates/mf-bundle",
     "crates/mf-linker",
     "crates/mf-js",
+    "crates/mf-build",
     "crates/mf-matter",
     "crates/mf-cli",
     "crates/mf-wasm",
@@ -20,6 +21,7 @@ rust-version = "1.92"
 mf-bundle = { path = "crates/mf-bundle" }
 mf-linker = { path = "crates/mf-linker", default-features = false }
 mf-js = { path = "crates/mf-js", default-features = false }
+mf-build = { path = "crates/mf-build" }
 mf-matter = { path = "crates/mf-matter" }
 
 anyhow = "1"
@@ -54,7 +56,6 @@ crc32fast = "1.4"
 espflash = { version = "4.7", default-features = false }
 serialport = { version = "4.7", default-features = false }
 wasm-bindgen = "=0.2.130"
-js-sys = "0.3"
 
 [profile.release]
 opt-level = 3

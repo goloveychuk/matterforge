@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::{Context, Ctx, Function, Module, Object, Promise, Runtime, Value};
@@ -12,6 +13,9 @@ use crate::ir::DeviceBuildIR;
 use crate::resolve::{ModuleId, ModuleResolver, SdkSource, PRELUDE};
 use crate::transform::{strip_typescript, SourceLang};
 use crate::JsError;
+
+/// Much more than any device takes: an endless loop must not hang a server.
+const TIME_LIMIT: Duration = Duration::from_secs(30);
 
 /// Output of evaluating `device.ts` on the host.
 #[derive(Debug, Clone)]
@@ -153,6 +157,8 @@ pub fn evaluate_device(device_ts: &Path, source: SdkSource) -> Result<HostEvalua
 
     let rt = Runtime::new().map_err(|e| JsError::Other(format!("rquickjs runtime: {e}")))?;
     rt.set_memory_limit(512 << 20);
+    let start = Instant::now();
+    rt.set_interrupt_handler(Some(Box::new(move || start.elapsed() > TIME_LIMIT)));
     rt.set_max_stack_size(4 << 20);
     rt.set_loader(HostResolver(shared.clone()), HostLoader(shared.clone()));
     let ctx = Context::full(&rt).map_err(|e| JsError::Other(format!("rquickjs context: {e}")))?;

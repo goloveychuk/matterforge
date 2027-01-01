@@ -1,46 +1,39 @@
 /** Step-by-step build progress, size report and artifact downloads. */
 
-import type { BuildArtifacts, BuildReport, StepId, StepStatus } from "../worker/protocol.ts";
+import type { Built, Step, StepId } from "../build/builder.ts";
 import { download, formatBytes } from "../util/format.ts";
 import { h } from "./dom.ts";
 
-export const STEPS: readonly { id: StepId; title: string; tool: string }[] = [
-    { id: "runtime", title: "IR → ES5 runtime", tool: "mf-wasm (swc)" },
-    { id: "bytecode", title: "ES5 → 32-bit bytecode", tool: "mquickjs.wasm" },
-    { id: "logic", title: "Signed logic.lbc", tool: "mf-wasm (Ed25519)" },
-    { id: "fctry", title: "fctry.bin (verify key)", tool: "mf-wasm (NVS)" },
-    { id: "sdk", title: "Prebuilt SDK", tool: "OPFS / IndexedDB cache" },
-    { id: "manifest", title: "device_manifest.o", tool: "ELF32 RISC-V emitter" },
-    { id: "link", title: "Link + cluster treeshaking", tool: "ld.wasm @link.rsp" },
-    { id: "image", title: "firmware.bin", tool: "elf_to_esp32_bin" },
-    { id: "ota", title: "Matter OTA images", tool: "mf-wasm (0x1BEEF11E)" },
-];
+export const TITLES: Record<StepId, string> = {
+    runtime: "device.ts → ES5 runtime",
+    bytecode: "ES5 → 32-bit bytecode (mquickjs)",
+    logic: "Signed logic.lbc and factory data",
+    sdk: "Firmware SDK",
+    link: "Link the clusters it needs (GNU ld)",
+    image: "firmware.bin and signed update",
+    send: "Update the device",
+};
+const ORDER: readonly StepId[] = ["runtime", "bytecode", "logic", "sdk", "link", "image"];
+const ICON = { pending: "○", running: "◌", done: "✓", failed: "✗" };
 
-export interface StepState {
-    status: StepStatus;
-    detail?: string;
-    ms?: number;
-    progress?: number;
-}
-
-const ICON: Record<StepStatus, string> = { pending: "○", running: "◌", done: "✓", skipped: "–", failed: "✗" };
-
-export function renderSteps(steps: Map<StepId, StepState>): HTMLElement {
+export function renderSteps(steps: readonly Step[]): HTMLElement {
+    const shown = [...ORDER, ...steps.map(s => s.step).filter(id => !ORDER.includes(id))];
     return h(
         "ol",
         { class: "steps" },
-        STEPS.map(s => {
-            const st = steps.get(s.id) ?? { status: "pending" as const };
+        shown.map(id => {
+            const step = steps.find(s => s.step === id);
+            const status = step?.status ?? "pending";
             return h(
                 "li",
-                { class: `step ${st.status}` },
-                h("span", { class: "icon" }, ICON[st.status]),
+                { class: `step ${status}` },
+                h("span", { class: "icon" }, ICON[status]),
                 h(
                     "div",
                     { class: "step-body" },
-                    h("div", { class: "step-title" }, h("b", null, s.title), h("span", { class: "dim small" }, ` ${s.tool}`), st.ms !== undefined ? h("span", { class: "ms" }, `${st.ms.toFixed(0)} ms`) : null),
-                    st.detail ? h("div", { class: "step-detail" }, st.detail) : null,
-                    st.status === "running" && st.progress !== undefined ? h("progress", { max: 1, value: st.progress }) : null,
+                    h("div", { class: "step-title" }, h("b", null, TITLES[id]), step?.ms !== undefined ? h("span", { class: "ms" }, `${step.ms.toFixed(0)} ms`) : null),
+                    step?.detail ? h("div", { class: "step-detail" }, step.detail) : null,
+                    step?.status === "running" && step.progress !== undefined ? h("progress", { max: 1, value: step.progress }) : null,
                 ),
             );
         }),
@@ -58,31 +51,28 @@ function meter(label: string, used: number, capacity: number, extra?: string) {
     );
 }
 
-export function renderReport(report: BuildReport, artifacts: BuildArtifacts): HTMLElement {
-    const files = Object.entries(artifacts.files).sort(([, a], [, b]) => (a.offset ?? 1e9) - (b.offset ?? 1e9));
+export function renderReport({ report, files, totalMs }: Built, failed: (err: unknown) => void): HTMLElement {
+    const sorted = [...files].sort((a, b) => (a.offset ?? 1e9) - (b.offset ?? 1e9));
     return h(
         "div",
         { class: "report" },
         h(
             "div",
             { class: "kpis" },
-            kpi("firmware.bin", report.firmwareBytes !== undefined ? formatBytes(report.firmwareBytes) : "—"),
-            kpi("headroom", report.headroomBytes !== undefined ? formatBytes(report.headroomBytes) : "—"),
-            kpi("logic.lbc", report.logicBytes !== undefined ? formatBytes(report.logicBytes) : "—"),
-            kpi("link", report.linkMs !== undefined ? `${report.linkMs.toFixed(0)} ms` : "—"),
-            kpi("clusters", `${report.clustersLinked.length} / 12`),
-            kpi("total", `${(report.totalMs / 1000).toFixed(2)} s`),
+            kpi("firmware.bin", formatBytes(report.firmwareBytes)),
+            kpi("headroom", formatBytes(report.otaSlotBytes - report.firmwareBytes)),
+            kpi("logic.lbc", formatBytes(report.logicBytes)),
+            kpi("clusters", `${report.clusters.length} / 12`),
+            kpi("total", `${(totalMs / 1000).toFixed(2)} s`),
         ),
-        report.firmwareBytes !== undefined ? meter("ota_0 slot (1,920 KiB)", report.firmwareBytes, report.otaSlotBytes, `${report.sdkVersion}`) : null,
-        report.logicBytes !== undefined ? meter("logic_a slot (64 KiB)", report.logicBytes, report.logicSlotBytes, report.bytecodeBytes ? `bytecode ${formatBytes(report.bytecodeBytes)}` : undefined) : null,
-        report.flashCode !== undefined
-            ? h(
-                  "div",
-                  { class: "dim small mono" },
-                  `flash code ${formatBytes(report.flashCode)} · flash rodata ${formatBytes(report.flashData ?? 0)} · RAM data ${formatBytes(report.ramData ?? 0)} · bss ${formatBytes(report.ramBss ?? 0)}`,
-              )
-            : null,
-        report.wrappersKept ? h("div", { class: "dim small" }, `linked cluster wrappers: ${report.wrappersKept.join(", ") || "none"}`) : null,
+        meter("ota_0 slot", report.firmwareBytes, report.otaSlotBytes, `${report.sdk} · ESP-IDF ${report.idfVersion} · esp_matter ${report.espMatterVersion}`),
+        meter("logic_a slot", report.logicBytes, report.logicSlotBytes, `bytecode ${formatBytes(report.bytecodeBytes)}`),
+        h(
+            "div",
+            { class: "dim small mono" },
+            `flash code ${formatBytes(report.flashCode)} · flash rodata ${formatBytes(report.flashData)} · RAM data ${formatBytes(report.ramData)} · bss ${formatBytes(report.ramBss)}`,
+        ),
+        h("div", { class: "dim small" }, `linked clusters: ${report.clusters.join(", ") || "none"}`),
         h(
             "table",
             { class: "grid artifacts" },
@@ -90,14 +80,14 @@ export function renderReport(report: BuildReport, artifacts: BuildArtifacts): HT
             h(
                 "tbody",
                 null,
-                files.map(([name, f]) =>
+                sorted.map(file =>
                     h(
                         "tr",
                         null,
-                        h("td", { class: "mono" }, name),
-                        h("td", { class: "mono dim" }, f.offset !== undefined ? `0x${f.offset.toString(16).toUpperCase()}` : ""),
-                        h("td", { class: "mono" }, formatBytes(f.data.length)),
-                        h("td", null, h("button", { class: "btn small", onclick: () => download(name, f.data) }, "↓")),
+                        h("td", { class: "mono" }, file.name),
+                        h("td", { class: "mono dim" }, file.offset !== undefined ? `0x${file.offset.toString(16).toUpperCase()}` : ""),
+                        h("td", { class: "mono" }, formatBytes(file.bytes)),
+                        h("td", null, h("button", { class: "btn small", onclick: () => void file.data().then(data => download(file.name, data), failed) }, "↓")),
                     ),
                 ),
             ),

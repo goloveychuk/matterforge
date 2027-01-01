@@ -7,6 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, ensure, Context, Result};
+use mf_bundle::SigningKey;
 use mf_matter::NodeId;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -20,6 +21,15 @@ const TARGET_FILE: &str = "target";
 const NODES_FILE: &str = ".devices.json";
 /// Removed projects: they have the signing key, without which their devices take no more updates.
 const TRASH: &str = ".trash";
+
+pub struct BuildInputs {
+    pub device: PathBuf,
+    pub target: Option<String>,
+    pub key: SigningKey,
+    pub sequence: u32,
+    pub passcode: u32,
+    pub discriminator: u16,
+}
 
 pub struct Projects {
     dir: PathBuf,
@@ -45,14 +55,37 @@ impl Projects {
             (Method::Get, [name]) => self.read(name),
             (Method::Put, [name]) => self.write(name, body),
             (Method::Delete, [name]) => self.remove(name),
-            (Method::Get, [name, "key"]) => self.key(name),
+            (Method::Get, [name, "key"]) => self.key(name, false),
+            (Method::Get, [name, "key", "backup"]) => self.key(name, true),
             (Method::Put, [name, "key"]) => self.set_key(name, body),
             (Method::Post, [name, "key"]) => self.new_key(name),
-            (Method::Post, [name, "sequence"]) => self.next_sequence(name),
             (Method::Put, [name, "target"]) => self.set_target(name, body),
-            (Method::Put, [name, "nodes", node]) => self.link(name, node.parse().ok()?),
+            (Method::Put, [name, "nodes", node]) => self.link_locked(name, node.parse().ok()?),
             _ => return None,
         })
+    }
+
+    /// What a build of this project is made from. Takes a new sequence.
+    pub fn build_inputs(&self, name: &str) -> Result<BuildInputs> {
+        let _guard = self.guard();
+        let dir = self.find(name)?;
+        let project = Project::new(&dir);
+        let key = self.signing_key(&project)?;
+        let (passcode, discriminator) = project.pairing_credentials()?;
+        Ok(BuildInputs {
+            device: dir.join(SOURCE),
+            target: self.target(name),
+            key,
+            sequence: project.next_bundle_seq()?.try_into()?,
+            passcode,
+            discriminator,
+        })
+    }
+
+    /// A device that runs this project.
+    pub fn link(&self, name: &str, node: NodeId) -> Result<Value> {
+        let _guard = self.guard();
+        self.link_locked(name, node)
     }
 
     /// For a device that left the fabric.
@@ -147,51 +180,67 @@ impl Projects {
         Ok(json!({}))
     }
 
-    /// The same JSON as the backup that the web IDE exports.
-    fn key(&self, name: &str) -> Result<Value> {
+    /// Makes one if there is none.
+    fn signing_key(&self, project: &Project) -> Result<SigningKey> {
+        let path = project.state_dir().join(KEY_FILE);
+        if path.is_file() {
+            project.signing_key(None)
+        } else {
+            project::write_new_key(&path)
+        }
+    }
+
+    /// With the `secret`, it is the backup that the web IDE exports.
+    fn key(&self, name: &str, secret: bool) -> Result<Value> {
         let dir = self.find(name)?;
         let project = Project::new(&dir);
         let path = project.state_dir().join(KEY_FILE);
-        let key = if path.is_file() {
-            project.signing_key(None)?
-        } else {
-            project::write_new_key(&path)?
-        };
+        let key = self.signing_key(&project)?;
         let (passcode, discriminator) = project.pairing_credentials()?;
         let sequence = std::fs::read_to_string(project.state_dir().join(SEQ_FILE));
         let sequence = sequence.ok().and_then(|s| s.trim().parse::<u64>().ok());
         let created = path.metadata()?.modified()?.duration_since(UNIX_EPOCH)?;
-        Ok(json!({
+        let mut json = json!({
             "format": "matterforge-signing-key",
             "version": 1,
             "project": name,
             "created_at": created.as_millis() as u64,
-            "signing_key_hex": mf_bundle::signing_key_to_hex(&key),
             "public_key_hex": mf_bundle::verifying_key_hex(&key.verifying_key()),
             "last_bundle_seq": sequence.unwrap_or(0),
             "passcode": passcode,
             "discriminator": discriminator,
-        }))
+        });
+        if secret {
+            json["signing_key_hex"] = json!(mf_bundle::signing_key_to_hex(&key));
+        }
+        Ok(json)
     }
 
     fn new_key(&self, name: &str) -> Result<Value> {
         let path = self.find(name)?.join(STATE_DIR).join(KEY_FILE);
         self.keep_old_key(&path)?;
         project::write_new_key(&path)?;
-        self.key(name)
+        self.key(name, false)
     }
 
-    /// Takes the key, pairing code and sequence of a backup.
+    /// Takes what there is of the key, pairing code and sequence in a backup.
     fn set_key(&self, name: &str, body: &[u8]) -> Result<Value> {
         let body: Value = serde_json::from_slice(body).context("expected JSON")?;
-        let seed = text(&body, "signing_key_hex")?;
-        let key = mf_bundle::parse_signing_key(seed).context("not a signing key")?;
         let dir = self.find(name)?;
         let project = Project::new(&dir);
-        let path = project.state_dir().join(KEY_FILE);
-        if project.signing_key(None).ok().map(|k| k.to_bytes()) != Some(key.to_bytes()) {
-            self.keep_old_key(&path)?;
-            project::write_key(&path, &key)?;
+        if let Some(seed) = body["signing_key_hex"].as_str() {
+            let key = mf_bundle::parse_signing_key(seed).context("not a signing key")?;
+            let public_key = mf_bundle::verifying_key_hex(&key.verifying_key());
+            let expected = body["public_key_hex"].as_str();
+            ensure!(
+                expected.is_none_or(|e| e.eq_ignore_ascii_case(&public_key)),
+                "the backup is damaged: its two halves do not belong together"
+            );
+            let path = project.state_dir().join(KEY_FILE);
+            if project.signing_key(None).ok().map(|k| k.to_bytes()) != Some(key.to_bytes()) {
+                self.keep_old_key(&path)?;
+                project::write_key(&path, &key)?;
+            }
         }
         if let (Some(passcode), Some(discriminator)) =
             (body["passcode"].as_u64(), body["discriminator"].as_u64())
@@ -199,13 +248,17 @@ impl Projects {
             project.set_pairing_credentials(passcode.try_into()?, discriminator.try_into()?)?;
         }
         let sequence = body["last_bundle_seq"].as_u64().unwrap_or(0);
-        if sequence > self.key(name)?["last_bundle_seq"].as_u64().unwrap_or(0) {
+        if sequence
+            > self.key(name, false)?["last_bundle_seq"]
+                .as_u64()
+                .unwrap_or(0)
+        {
             replace(
                 &project.state_dir().join(SEQ_FILE),
                 &format!("{sequence}\n"),
             )?;
         }
-        self.key(name)
+        self.key(name, false)
     }
 
     fn keep_old_key(&self, path: &Path) -> Result<()> {
@@ -213,11 +266,6 @@ impl Projects {
             std::fs::rename(path, path.with_extension(format!("key.{}", now())))?;
         }
         Ok(())
-    }
-
-    fn next_sequence(&self, name: &str) -> Result<Value> {
-        let sequence = Project::new(&self.find(name)?).next_bundle_seq()?;
-        Ok(json!({ "sequence": sequence }))
     }
 
     fn target(&self, name: &str) -> Option<String> {
@@ -240,7 +288,7 @@ impl Projects {
         replace(&state.join(TARGET_FILE), &format!("{target}\n"))
     }
 
-    fn link(&self, name: &str, node: NodeId) -> Result<Value> {
+    fn link_locked(&self, name: &str, node: NodeId) -> Result<Value> {
         self.find(name)?;
         let mut nodes = self.nodes()?;
         nodes.insert(node, name.to_string());
@@ -371,9 +419,9 @@ mod tests {
         let s = Scratch::new("keys");
         let made = json!({ "name": "lamp", "source": "" });
         s.call(Method::Post, "", made).unwrap();
-        let first = s.call(Method::Get, "lamp/key", Value::Null).unwrap();
+        let first = s.call(Method::Get, "lamp/key/backup", Value::Null).unwrap();
         assert_eq!(
-            s.call(Method::Get, "lamp/key", Value::Null).unwrap(),
+            s.call(Method::Get, "lamp/key/backup", Value::Null).unwrap(),
             first,
             "stays"
         );
@@ -385,8 +433,16 @@ mod tests {
         let restored = s.call(Method::Put, "lamp/key", backup.clone()).unwrap();
         assert_eq!(restored["public_key_hex"], first["public_key_hex"]);
         assert_eq!(restored["passcode"], first["passcode"]);
-        let next = s.call(Method::Post, "lamp/sequence", Value::Null).unwrap();
-        assert_eq!(next["sequence"], 4_000_000_001u64);
+        let shown = s.call(Method::Get, "lamp/key", Value::Null).unwrap();
+        assert!(shown["signing_key_hex"].is_null(), "only in a backup");
+        let inputs = s.0.build_inputs("lamp").unwrap();
+        assert_eq!(inputs.sequence, 4_000_000_001);
+        assert_eq!(
+            mf_bundle::signing_key_to_hex(&inputs.key),
+            first["signing_key_hex"]
+        );
+        backup["public_key_hex"] = second["public_key_hex"].clone();
+        assert!(s.call(Method::Put, "lamp/key", backup.clone()).is_err());
 
         s.call(Method::Put, "lamp/nodes/7", Value::Null).unwrap();
         let list = s.call(Method::Get, "", Value::Null).unwrap();

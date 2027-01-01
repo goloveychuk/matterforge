@@ -4,8 +4,7 @@
  */
 
 import pins from "../../public/sdks/index.json?pins";
-import type { SdkLimits, SdkVmLimits } from "../toolchain/limits.ts";
-import { gunzip, untar } from "../toolchain/tar.ts";
+import { gunzip, untar } from "./tar.ts";
 import { downloadArchive } from "./sdk-download.ts";
 
 export const sdkPin = (target: string): SdkPin | undefined => pins.find(pin => pin.target === target);
@@ -141,24 +140,8 @@ export interface LoadedSdk {
     entry: SdkPin;
     files: Map<string, Uint8Array>;
     source: "memory" | CacheBackend | "network";
-    manifest: SdkManifest;
-}
-
-export interface SdkManifest {
-    sdk: string;
-    chip: "esp32c6" | "esp32h2";
-    radio: string;
-    idf_version: string;
-    esp_matter_version: string;
-    ota_slot_bytes: number;
-    manifest_placeholder: string;
-    /** Absent in SDKs packaged before the firmware exported its capacities. */
-    vm?: SdkVmLimits;
-    limits?: SdkLimits;
-    features?: string[];
-    elf2image: { chip: string; args: string[] };
-    flash: { files: Record<string, string>; settings: { flash_mode: string; flash_size: string; flash_freq: string } };
-    cluster_wrappers: { slug: string; cluster_id: number; symbol: string }[];
+    /** sdk-manifest.json, which mf-wasm reads. */
+    manifestJson: string;
 }
 
 const memory = new Map<string, LoadedSdk>();
@@ -184,8 +167,8 @@ export async function loadSdk(entry: SdkPin, onProgress: (done: number, total: n
     if (!files.has("link.rsp") || !manifestBytes) {
         throw new Error(`sdks/${entry.file} is not a MatterForge SDK (no link.rsp / sdk-manifest.json)`);
     }
-    const manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as SdkManifest;
-    const loaded: LoadedSdk = { entry, files, source, manifest };
+    const manifestJson = new TextDecoder().decode(manifestBytes);
+    const loaded: LoadedSdk = { entry, files, source, manifestJson };
     memory.clear(); // ~90 MB unpacked: keep one target in memory
     memory.set(entry.target, loaded);
     return loaded;

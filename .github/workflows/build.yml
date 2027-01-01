@@ -277,14 +277,22 @@ jobs:
           path: ${{ env.MF_CACHE_DIR }}/ha
           key: ha-server-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'scripts/build-ha-server.sh') }}
           restore-keys: ha-server-${{ matrix.arch }}-
-      - name: Build matterforge
+      # Its source is pinned in the script
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.MF_CACHE_DIR }}/ld
+          key: ld-${{ matrix.arch }}-${{ hashFiles('scripts/build-ld.sh') }}
+      - name: Build matterforge and its linker
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           scripts/build-ha-server.sh ha-bin "$ARCH"
-          sudo chown -R "$(id -u):$(id -g)" "$MF_CACHE_DIR" ha-bin
+          scripts/build-ld.sh "$ARCH-linux"
+          sudo chown -R "$(id -u):$(id -g)" "$MF_CACHE_DIR" ha-bin dist/ld
+          cp "dist/ld/ld-$ARCH-linux" dist/ld/LICENSE-BINUTILS.txt ha-bin/
           docker run --rm -v "$PWD/ha-bin":/b:ro alpine:3 "/b/matterforge-$ARCH" --version
+          docker run --rm -v "$PWD/ha-bin":/b:ro alpine:3 "/b/ld-$ARCH-linux" --version
       - uses: actions/upload-artifact@v7
         with:
           name: ha-bin-${{ matrix.arch }}
@@ -313,14 +321,6 @@ jobs:
         with:
           name: web-sdks
           path: packages/web/public/sdks
-      - uses: actions/download-artifact@v8
-        with:
-          name: wasm-tools
-          path: packages/web/public/wasm
-      - uses: actions/download-artifact@v8
-        with:
-          name: mf-wasm-pkg
-          path: crates/mf-wasm/pkg
       - uses: actions/setup-node@v7
         with:
           node-version: 24

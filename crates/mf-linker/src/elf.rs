@@ -347,3 +347,52 @@ pub fn emit_device_manifest<I: IntoIterator<Item = u32>>(
     out[..52].copy_from_slice(&eh);
     Ok(out)
 }
+
+/// What a linked `firmware.elf` takes of flash and RAM.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElfSizes {
+    pub flash_code: u32,
+    /// Read-only data.
+    pub flash_data: u32,
+    /// Copied from flash at boot.
+    pub ram_data: u32,
+    /// Zero at boot.
+    pub ram_bss: u32,
+}
+
+pub fn elf_sizes(elf: &[u8]) -> Result<ElfSizes, LinkerError> {
+    const NOBITS: u32 = 8;
+    const ALLOC: u32 = 0x2;
+    const EXECUTABLE: u32 = 0x4;
+    /// Cached flash of the ESP32-C6 and H2.
+    const FLASH: std::ops::Range<u32> = 0x4200_0000..0x4400_0000;
+
+    let bytes = |at: usize, len: usize| {
+        at.checked_add(len)
+            .and_then(|end| elf.get(at..end))
+            .ok_or_else(|| LinkerError::Sdk("ld made a damaged ELF file".into()))
+    };
+    let u16_at = |at: usize| bytes(at, 2).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])));
+    let u32_at = |at: usize| bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let table = u32_at(0x20)? as usize;
+    let (entry, count) = (u16_at(0x2E)?, u16_at(0x30)?);
+    let mut sizes = ElfSizes::default();
+    for section in (0..count).map(|i| table.saturating_add(i * entry)) {
+        let field = |i: usize| u32_at(section.saturating_add(i * 4));
+        let (kind, flags, addr, size) = (field(1)?, field(2)?, field(3)?, field(5)?);
+        if flags & ALLOC == 0 {
+            continue;
+        }
+        let total = match (FLASH.contains(&addr), kind == NOBITS) {
+            // Only reserves addresses
+            (true, true) => continue,
+            (true, false) if flags & EXECUTABLE != 0 => &mut sizes.flash_code,
+            (true, false) => &mut sizes.flash_data,
+            (false, true) => &mut sizes.ram_bss,
+            (false, false) => &mut sizes.ram_data,
+        };
+        *total = total.saturating_add(size);
+    }
+    Ok(sizes)
+}

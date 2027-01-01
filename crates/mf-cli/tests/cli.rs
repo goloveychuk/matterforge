@@ -105,18 +105,13 @@ fn build_sign_and_info() {
         .args(["build", "--no-link", "--seq", "42"])
         .output()
         .unwrap());
-    assert!(
-        out.contains("logic.lbc") && out.contains("device_manifest.o"),
-        "{out}"
-    );
+    assert!(out.contains("logic.lbc"), "{out}");
     let build = dir.join(".matterforge/build");
     let lbc = build.join("logic.lbc");
     let bytes = std::fs::read(&lbc).unwrap();
     assert_eq!(&bytes[..4], b"MTLG");
     let decoded = mf_bundle::decode_bundle(&bytes).unwrap();
     assert_eq!(decoded.header.bundle_seq, 42);
-    let obj = std::fs::read(build.join("device_manifest.o")).unwrap();
-    assert_eq!(&obj[..4], b"\x7fELF");
 
     // fctry.bin: NVS v2 with the verify key, the per-project Matter ProductID, the ProductName and a pairing code.
     let fctry = std::fs::read(build.join("fctry.bin")).unwrap();
@@ -305,11 +300,6 @@ fn build_links_firmware_elf_and_bin_with_sdk() {
     let key = mf_bundle::load_signing_key(&dir.join(".matterforge/signing.key")).unwrap();
     let vk = key.verifying_key();
     let lbc = std::fs::read(build.join("logic.lbc")).unwrap();
-    let mffw = std::fs::read(build.join("firmware.mffw")).unwrap();
-    mf_bundle::verify_envelope(&mffw, &vk).unwrap();
-    let d = mf_bundle::decode_envelope(&mffw).unwrap();
-    assert_eq!(d.header.kind, mf_bundle::OtaKind::Firmware);
-    assert_eq!(d.firmware, fw);
     let combo = std::fs::read(build.join("combo.mfot")).unwrap();
     mf_bundle::verify_envelope(&combo, &vk).unwrap();
     let d = mf_bundle::decode_envelope(&combo).unwrap();
@@ -365,7 +355,7 @@ fn build_links_firmware_elf_and_bin_with_sdk() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("targets esp32c3"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is for the esp32c3"));
 }
 
 #[test]

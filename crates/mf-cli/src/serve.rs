@@ -1,5 +1,5 @@
-//! `matterforge serve`: the web IDE and its Devices tab on this computer. The browser builds and signs; this only hands
-//! finished updates to the [`Fabric`] and opens pairing windows.
+//! `matterforge serve`: the server mode of the web IDE. It keeps the devices' sources and keys, builds their firmware and
+//! sends it over Matter. The page edits, shows, and flashes over USB, which only a browser can.
 //!
 //! Whoever can use the API controls the devices. So it listens on the loopback interface only, answers only to loopback
 //! names (a foreign name that resolves to 127.0.0.1 is an attack), only to pages it served itself, and needs a token.
@@ -17,10 +17,11 @@ use mf_matter::{Fabric, Node, NodeId, PushId, PushState};
 use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server};
 
+use crate::builds::Builds;
 use crate::projects::Projects;
+use crate::sdks::Sdks;
 
-/// Firmware and logic together fill at most a 1,920 KiB and a 64 KiB slot.
-const MAX_BODY: u64 = 4 << 20;
+const MAX_BODY: u64 = 1 << 20;
 const TOKEN_FILE: &str = "serve-token";
 const DEFAULT_WEB: &str = "packages/web/dist";
 
@@ -34,9 +35,23 @@ pub struct ServeArgs {
     /// Where the keys of the fabric are kept (default: $MATTERFORGE_HOME/fabric or ~/.matterforge/fabric).
     #[arg(long)]
     fabric_dir: Option<PathBuf>,
-    /// Edit the devices in this directory, one folder with a device.ts each, instead of templates kept by the browser.
+    /// The devices: one folder with a device.ts each (default: the current directory).
+    #[arg(long, default_value = ".")]
+    projects: PathBuf,
+    /// The firmware SDKs to download, with their SHA-256 (default: use those in ~/.matterforge/sdk and ./dist/sdks).
     #[arg(long)]
-    projects: Option<PathBuf>,
+    sdks: Option<PathBuf>,
+    /// GNU ld for riscv32-esp-elf, made by scripts/build-ld.sh (default: $MATTERFORGE_LD, then
+    /// ~/.matterforge/bin/riscv32-esp-elf-ld).
+    #[arg(long)]
+    ld: Option<PathBuf>,
+    /// The directory with the sdk and drivers packages that device.ts imports (default: that of the web IDE, then
+    /// what is above the devices).
+    #[arg(long)]
+    packages: Option<PathBuf>,
+    /// For what can be made again: SDKs and builds (default: ~/.matterforge/cache).
+    #[arg(long)]
+    cache: Option<PathBuf>,
     /// Stop when standard input closes, so that the server never outlives the program that started it.
     #[arg(long)]
     exit_with_stdin: bool,
@@ -61,13 +76,27 @@ pub fn run(args: ServeArgs) -> Result<()> {
             std::process::exit(0);
         });
     }
-    let projects = args.projects.as_deref().map(Projects::open).transpose()?;
+    let packages = args.packages.or_else(|| {
+        let beside = web.as_deref()?.ancestors().nth(2)?;
+        beside.join("sdk/src").is_dir().then(|| beside.into())
+    });
+    if let Some(packages) = packages {
+        // Before there are other threads. mf-js reads it
+        std::env::set_var("MATTERFORGE_PACKAGES", std::fs::canonicalize(packages)?);
+    }
+    let cache = match args.cache {
+        Some(cache) => cache,
+        None => crate::fabric::home()?.join("cache"),
+    };
+    let projects = Projects::open(&args.projects)?;
+    let builds = Builds::new(Sdks::open(args.sdks.as_deref(), &cache)?, args.ld, &cache);
     let fabric = Fabric::open(&dir)?;
     let token = token(&dir)?;
     let server = Server::http((Ipv4Addr::LOCALHOST, args.port))
         .map_err(|e| anyhow!("listening on port {}: {e}", args.port))?;
 
     println!("fabric      {}", dir.display());
+    println!("devices     {}", args.projects.display());
     if web.is_some() {
         println!("open        http://localhost:{}/#token={token}", args.port);
     } else {
@@ -81,6 +110,7 @@ pub fn run(args: ServeArgs) -> Result<()> {
         token,
         web,
         projects,
+        builds,
         pushes: Mutex::default(),
     });
     for request in server.incoming_requests() {
@@ -118,7 +148,8 @@ struct Api {
     fabric: Fabric,
     token: String,
     web: Option<PathBuf>,
-    projects: Option<Projects>,
+    projects: Projects,
+    builds: Builds,
     /// The last push to each device, for pages that are opened later.
     pushes: Mutex<HashMap<NodeId, PushId>>,
 }
@@ -153,7 +184,7 @@ impl Reply {
 }
 
 impl Api {
-    fn serve(&self, mut request: Request) {
+    fn serve(self: &Arc<Self>, mut request: Request) {
         let header = |name: &'static str| {
             let found = request.headers().iter().find(|h| h.field.equiv(name));
             found.map(|h| h.value.as_str().to_string())
@@ -183,7 +214,7 @@ impl Api {
         let _ = request.respond(response);
     }
 
-    fn answer(&self, call: &Call, body: &mut dyn Read) -> Reply {
+    fn answer(self: &Arc<Self>, call: &Call, body: &mut dyn Read) -> Reply {
         let Some(host) = call.host.filter(|host| is_loopback(host)) else {
             return Reply::error(403, "open this page as http://localhost");
         };
@@ -205,6 +236,23 @@ impl Api {
             Err(e) => return Reply::error(400, e),
         }
         let forget = call.url.ends_with("?forget=1");
+        if let (Method::Get, ["projects", project, "build", id, name]) =
+            (call.method, &route.split('/').collect::<Vec<_>>()[..])
+        {
+            let file = id
+                .parse()
+                .ok()
+                .and_then(|id| self.builds.file(project, id, name));
+            return match file {
+                Some(Ok(body)) => Reply {
+                    status: 200,
+                    content_type: "application/octet-stream",
+                    body,
+                },
+                Some(Err(e)) => Reply::error(502, format!("{e:#}")),
+                None => Reply::error(404, "that build is gone: build it again"),
+            };
+        }
         match self.route(call.method, route, forget, bytes) {
             Some(Ok(value)) => Reply::json(200, &value),
             Some(Err(e)) => Reply::error(502, format!("{e:#}")),
@@ -213,7 +261,7 @@ impl Api {
     }
 
     fn route(
-        &self,
+        self: &Arc<Self>,
         method: &Method,
         route: &str,
         forget: bool,
@@ -228,10 +276,20 @@ impl Api {
                     _ => None,
                 }
             }
-            ["projects", ref rest @ ..] => {
-                return self.projects.as_ref()?.route(method, rest, &body);
+            ["projects", project, "build"] => {
+                return match method {
+                    Method::Get => Some(Ok(json!(self.builds.last(project)))),
+                    Method::Post => Some(self.build(project, &body)),
+                    _ => None,
+                }
             }
-            ["provision"] if *method == Method::Post => return Some(self.provision(&body)),
+            ["projects", project, "flash"] if *method == Method::Post => {
+                return Some(self.flash(project, &body))
+            }
+            ["projects", project, "flashed"] if *method == Method::Post => {
+                return Some(self.flashed(project, &body))
+            }
+            ["projects", ref rest @ ..] => return self.projects.route(method, rest, &body),
             ["nodes", id] => (id.parse().ok()?, ""),
             ["nodes", id, action] => (id.parse().ok()?, action),
             _ => return None,
@@ -239,9 +297,6 @@ impl Api {
         Some(match (method, action) {
             (Method::Get, "") => self.status(id),
             (Method::Delete, "") => self.remove(id, forget),
-            (Method::Post, "push") => self.push(id, body),
-            // What was flashed over USB, for a delta next time
-            (Method::Post, "firmware") => self.fabric.set_firmware(id, &body).map(|()| json!({})),
             (Method::Post, "pairing") => self.open_pairing(id, &body),
             (Method::Delete, "pairing") => self.fabric.close_pairing(id).map(|()| json!({})),
             _ => return None,
@@ -276,9 +331,7 @@ impl Api {
         } else {
             self.fabric.remove(id)?;
         }
-        if let Some(projects) = &self.projects {
-            projects.unlink(id)?;
-        }
+        self.projects.unlink(id)?;
         Ok(json!({}))
     }
 
@@ -290,13 +343,56 @@ impl Api {
         Ok(json!({ "id": node.id, "name": node.name }))
     }
 
-    /// For a board that is about to be flashed.
-    fn provision(&self, body: &[u8]) -> Result<Value> {
+    /// Starts a build. With a `node`, the device gets it as an update.
+    fn build(self: &Arc<Self>, project: &str, body: &[u8]) -> Result<Value> {
+        let body: Value = serde_json::from_slice(body).context("expected JSON")?;
+        let target = body["target"].as_str().map(str::to_string);
+        let node = body["node"].as_u64();
+        let id = self.builds.start(project)?;
+        let (api, project) = (self.clone(), project.to_string());
+        let run = move || {
+            let send = |update: Vec<u8>| -> Result<()> {
+                let node = node.context("no device")?;
+                let push = api.fabric.push(node, update)?;
+                let mut pushes = api.pushes.lock().unwrap_or_else(|e| e.into_inner());
+                pushes.insert(node, push);
+                Ok(())
+            };
+            let send: Option<&dyn Fn(Vec<u8>) -> Result<()>> =
+                if node.is_some() { Some(&send) } else { None };
+            api.builds
+                .run(&api.projects, &project, target.as_deref(), send);
+        };
+        std::thread::Builder::new()
+            .name("build".into())
+            // Parsing and QuickJS need more than the default of 2 MB
+            .stack_size(16 << 20)
+            .spawn(run)?;
+        Ok(json!({ "id": id }))
+    }
+
+    /// Makes a board that is about to be flashed a device of the fabric. Its factory data has the key for that, which
+    /// is not kept here.
+    fn flash(&self, project: &str, body: &[u8]) -> Result<Value> {
         let body: Value = serde_json::from_slice(body).context("expected JSON")?;
         let mac = body["mac"].as_str().context("`mac` is missing")?;
-        let name = body["name"].as_str().context("`name` is missing")?;
-        let made = self.fabric.provision(mac, name)?;
-        Ok(json!({ "id": made.id, "identity": hex::encode(made.identity) }))
+        let build = body["build"].as_u64().context("`build` is missing")?;
+        let build = self.builds.built(project, build)?;
+        let made = self.fabric.provision(mac, build.product_name())?;
+        self.projects.link(project, made.id)?;
+        let fctry = build.fctry_for(&made.identity)?;
+        Ok(json!({ "node": made.id, "fctry": hex::encode(fctry) }))
+    }
+
+    /// Notes what a board got over USB, for a delta next time.
+    fn flashed(&self, project: &str, body: &[u8]) -> Result<Value> {
+        let body: Value = serde_json::from_slice(body).context("expected JSON")?;
+        let node = body["node"].as_u64().context("`node` is missing")?;
+        let build = body["build"].as_u64().context("`build` is missing")?;
+        let firmware = self.builds.file(project, build, "firmware.bin");
+        let firmware = firmware.context("that build is gone")??;
+        self.fabric.set_firmware(node, &firmware)?;
+        Ok(json!({}))
     }
 
     fn status(&self, id: NodeId) -> Result<Value> {
@@ -320,13 +416,6 @@ impl Api {
             "updating": status.updating,
             "apps": apps,
         }))
-    }
-
-    fn push(&self, id: NodeId, payload: Vec<u8>) -> Result<Value> {
-        let push = self.fabric.push(id, payload)?;
-        let mut pushes = self.pushes.lock().unwrap_or_else(|e| e.into_inner());
-        pushes.insert(id, push);
-        Ok(json!({ "id": push }))
     }
 
     fn open_pairing(&self, id: NodeId, body: &[u8]) -> Result<Value> {
@@ -421,7 +510,8 @@ mod tests {
             fabric,
             token: token(&keys).unwrap(),
             web: Some(web),
-            projects: None,
+            projects: Projects::open(&dir.join("projects")).unwrap(),
+            builds: Builds::new(Sdks::open(None, dir).unwrap(), None, dir),
             pushes: Mutex::default(),
         }
     }
@@ -431,7 +521,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mf-serve-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let api = api(&dir);
+        let api = Arc::new(api(&dir));
         let auth = format!("Bearer {}", api.token);
         let get = |url: &str, host: &str, origin: Option<&str>, authorization: Option<&str>| {
             let call = Call {

@@ -11,11 +11,10 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-hex.workspace = true
 serde_json.workspace = true
 mf-bundle.workspace = true
 # Pure-Rust subsets only: no serial ports / processes, no rquickjs / C mquickjs.
 mf-linker.workspace = true
 mf-js.workspace = true
+mf-build.workspace = true
 wasm-bindgen.workspace = true
-js-sys.workspace = true

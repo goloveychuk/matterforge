@@ -1,9 +1,10 @@
 /** The start page with a server that keeps projects: every device.ts, and what its devices run. */
 
+import { browserDevices, moveToServer, type BrowserDevice } from "../browser-devices.ts";
 import { projectName, type ProjectInfo, type ProjectsClient } from "../projects.ts";
 import { targetById, TARGETS } from "../targets.ts";
 import { TEMPLATES } from "../templates/index.ts";
-import { errorMessage } from "../util/format.ts";
+import { download, errorMessage } from "../util/format.ts";
 import { clear, h } from "./dom.ts";
 
 export interface HomeDeps {
@@ -21,12 +22,17 @@ export class Home {
     readonly #template = h("select", { "aria-label": "Template" }, TEMPLATES.map(t => h("option", { value: t.id, title: t.description }, t.title)));
     projects: readonly ProjectInfo[] = [];
     #error = "";
+    #inBrowser: BrowserDevice[] = [];
 
     constructor(root: HTMLElement, client: ProjectsClient, deps: HomeDeps) {
         this.#root = root;
         this.#client = client;
         this.#deps = deps;
         this.#render();
+        void browserDevices().then(found => {
+            this.#inBrowser = found;
+            this.#render();
+        });
     }
 
     async refresh(): Promise<void> {
@@ -73,6 +79,43 @@ export class Home {
         await this.refresh();
     }
 
+    async #move(device: BrowserDevice) {
+        try {
+            const name = await moveToServer(device, this.#client);
+            this.#inBrowser = this.#inBrowser.filter(d => d !== device);
+            this.#deps.note(`"${name}" and its signing key are on the server now`);
+        } catch (err) {
+            this.#error = errorMessage(err);
+        }
+        await this.refresh();
+    }
+
+    #renderInBrowser() {
+        return [
+            h("h2", null, "Still in this browser"),
+            h("div", { class: "dim small" }, "The server now keeps devices and signing keys. Without its key, a board takes no more updates."),
+            this.#inBrowser.map(device =>
+                h(
+                    "div",
+                    { class: "device" },
+                    h("div", { class: "device-head" }, h("b", null, device.key.project)),
+                    h(
+                        "div",
+                        { class: "flash-actions" },
+                        device.device
+                            ? h("button", { class: "btn small", onclick: () => void this.#move(device) }, "Move to the server")
+                            : h("span", { class: "small dim" }, "Its device.ts is not here: create the device, and import the key in its Signing key tab."),
+                        h(
+                            "button",
+                            { class: "btn small ghost", onclick: () => download(`${device.key.project}.matterforge-key.json`, JSON.stringify(device.key, null, 2), "application/json") },
+                            "Export key",
+                        ),
+                    ),
+                ),
+            ),
+        ];
+    }
+
     #render() {
         const typing = document.activeElement === this.#title;
         clear(
@@ -102,6 +145,7 @@ export class Home {
                 );
             }),
             this.projects.length || this.#error ? null : h("div", { class: "empty" }, "No devices yet: create the first one below."),
+            this.#inBrowser.length ? this.#renderInBrowser() : null,
             h("h2", null, "New device"),
             h(
                 "form",

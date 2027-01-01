@@ -1,6 +1,6 @@
 /**
  * Node verification of the Emscripten toolchain in public/wasm/ (built by scripts/build-wasm-tools.sh), using the
- * same typed bridges as the browser worker (src/toolchain/*.ts):
+ * same typed bridges as the browser worker (src/build/*.ts):
  *
  *   node scripts/verify-wasm-tools.ts [--sdk esp32c6-wifi | esp32h2-thread-mtd | …] [--native]
  *
@@ -10,22 +10,19 @@
  *    32-bit engine, and — when the host CLI (target/release/matterforge) is built — compiles the living-room runtime
  *    to an image of the same size that behaves like `matterforge check`'s (both are run).
  * 2. ld.wasm links dist/sdks/<sdk> (`ld @link.rsp -o firmware.elf`) with the empty and the all-12-cluster manifest,
- *    reporting link time, ELF/firmware.bin sizes and the `wrap_*` wrappers kept by --gc-sections. With --native, the
- *    same links run with the SDK's native GNU ld inside espressif/idf:v5.5.3: every loadable section must be
- *    byte-identical, esptool must produce the same firmware.bin, and src/toolchain/elf2image.ts must equal esptool.
+ *    reporting link time, sizes and the `wrap_*` wrappers kept by --gc-sections. With --native, the same links run with the
+ *    linker of server builds (dist/ld): every loadable section must be byte-identical, so both modes make the same firmware.
  */
 
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { parseElf32, SHF_ALLOC } from "../src/toolchain/elf.ts";
-import { elf2image, elf2imageOptionsFromArgs, type Elf2ImageOptions } from "../src/toolchain/elf2image.ts";
-import type { EmscriptenFactory } from "../src/toolchain/emscripten.ts";
-import { linkedWrappers, withManifest, WasmLinker, type LdModule } from "../src/toolchain/ld.ts";
-import { BYTECODE_HEADER_LEN, JS_BYTECODE_MAGIC, JS_BYTECODE_VERSION_32, MqjsCompiler, type MqjsModule } from "../src/toolchain/mqjs.ts";
+import { parseElf32, SHF_ALLOC } from "./elf.ts";
+import type { EmscriptenFactory } from "../src/build/emscripten.ts";
+import { linkedWrappers, withManifest, WasmLinker, type LdModule } from "../src/build/ld.ts";
+import { BYTECODE_HEADER_LEN, JS_BYTECODE_MAGIC, JS_BYTECODE_VERSION_32, MqjsCompiler, type MqjsModule } from "../src/build/mqjs.ts";
 
 const web = join(dirname(fileURLToPath(import.meta.url)), "..");
 const root = join(web, "../..");
@@ -43,7 +40,6 @@ function check(ok: boolean, what: string) {
     }
 }
 
-const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
 const kib = (n: number) => `${(n / 1024).toFixed(1)} KiB`;
 
 async function load<M>(name: string): Promise<{ factory: EmscriptenFactory<M>; wasm: WebAssembly.Module }> {
@@ -171,38 +167,17 @@ async function verifyLd() {
         check(wrappers.length === (v.tag === "core" ? 0 : 12), `${v.tag}: ${wrappers.length} cluster wrappers linked (${wrappers.join(", ") || "none"})`);
     }
 
-    const manifest = JSON.parse(new TextDecoder().decode(files.get("sdk-manifest.json"))) as {
-        chip: Elf2ImageOptions["chip"];
-        ota_slot_bytes: number;
-        elf2image: { args: string[] };
-    };
-    for (const [tag, elf] of elfs) {
-        const t0 = performance.now();
-        const bin = await elf2image(elf, elf2imageOptionsFromArgs(manifest.chip, manifest.elf2image.args));
-        console.log(
-            `  ${tag}: firmware.bin ${bin.length} B (${kib(bin.length)}) via TS elf2image in ${(performance.now() - t0).toFixed(0)} ms, ` +
-                `headroom ${manifest.ota_slot_bytes - bin.length} B (${kib(manifest.ota_slot_bytes - bin.length)}) in the 1,920 KiB ota_0 slot`,
-        );
-    }
-
     if (!native) {
-        console.log("  (pass --native to compare with the SDK's native GNU ld + esptool in espressif/idf:v5.5.3)");
+        console.log("  (pass --native to compare with the linker of server builds, scripts/build-ld.sh)");
         return;
     }
-    console.log("  native GNU ld + esptool elf2image (espressif/idf:v5.5.3, linux) on the same SDK:");
-    const e2i = manifest.elf2image.args.join(" ");
-    const script =
-        "set -e; cd /sdk; esptool() { /opt/esp/python_env/idf5.5_py3.12_env/bin/python -m esptool \"$@\" >/dev/null; }; " +
-        "t0=$(date +%s%N); ./bin/riscv32-esp-elf-ld @link.rsp -o /work/native-core.elf; t1=$(date +%s%N); " +
-        'sed "s#^manifest/device_manifest.o\\$#tests/device_manifest_all12.o#" link.rsp > /work/link12.rsp; ' +
-        "./bin/riscv32-esp-elf-ld @/work/link12.rsp -o /work/native-all12.elf; " +
-        'echo "    native ld core link: $(( (t1 - t0) / 1000000 )) ms"; ' +
-        `for t in core all12; do for k in native wasm; do esptool --chip ${manifest.chip} elf2image ${e2i} -o /work/esptool-$k-$t.bin /work/$k-$t.elf; done; done`;
-    execFileSync(
-        "docker",
-        ["run", "--rm", "--network", "none", "--entrypoint", "/bin/bash", "-v", `${sdkDir}:/sdk:ro`, "-v", `${scratch}:/work`, "espressif/idf:v5.5.3", "-c", script],
-        { stdio: "inherit" },
-    );
+    const ld = join(root, "dist/ld", `ld-${process.arch === "arm64" ? "aarch64" : "x86_64"}-${process.platform === "darwin" ? "macos" : "linux"}`);
+    for (const v of variants) {
+        const own = v.overlay.get("link.rsp");
+        const args = join(scratch, `native-${v.tag}.rsp`);
+        writeFileSync(args, own ?? files.get("link.rsp")!);
+        execFileSync(ld, [`@${args}`, "-o", join(scratch, `native-${v.tag}.elf`)], { cwd: sdkDir, stdio: "inherit" });
+    }
     for (const [tag, elf] of elfs) {
         const ref = new Uint8Array(readFileSync(join(scratch, `native-${tag}.elf`)));
         const ours = parseElf32(elf);
@@ -221,14 +196,6 @@ async function verifyLd() {
             e.symbols().map(s => `${s.name}|${s.value}|${s.size}|${s.info}|${s.shndx}`).sort().join("\n");
         check(symKey(ours) === symKey(theirs), `${tag}: identical symbol table contents (${ours.symbols().length} symbols, order aside)`);
 
-        const esptoolWasm = new Uint8Array(readFileSync(join(scratch, `esptool-wasm-${tag}.bin`)));
-        const esptoolNative = new Uint8Array(readFileSync(join(scratch, `esptool-native-${tag}.bin`)));
-        // app_elf_sha256 (0xb0, 32 B) hashes the ELF file itself; checksum + digest follow from it
-        const differing = [...esptoolWasm].filter((b, i) => b !== esptoolNative[i] && !(i >= 0xb0 && i < 0xd0) && i < esptoolWasm.length - 33).length;
-        check(esptoolWasm.length === esptoolNative.length && differing === 0, `${tag}: esptool firmware.bin identical to the native-ld build except app_elf_sha256 (${esptoolWasm.length} B)`);
-
-        const tsImage = await elf2image(elf, elf2imageOptionsFromArgs(manifest.chip, manifest.elf2image.args));
-        check(Buffer.compare(Buffer.from(tsImage), Buffer.from(esptoolWasm)) === 0, `${tag}: TS elf2image == esptool elf2image byte-for-byte (sha256 ${sha256(tsImage).slice(0, 16)})`);
     }
 }
 

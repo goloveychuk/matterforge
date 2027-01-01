@@ -13,16 +13,21 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 hex.workspace = true
 mf-bundle.workspace = true
 mf-linker = { workspace = true, features = ["native"] }
 mf-js = { workspace = true, features = ["host"] }
+mf-build = { workspace = true, features = ["native"] }
 mf-matter.workspace = true
 env_logger = { version = "0.11", default-features = false }
 tiny_http = { version = "0.12", default-features = false }
 getrandom = "0.4"
 sha2.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
 
 [dev-dependencies]
 serde_json.workspace = true

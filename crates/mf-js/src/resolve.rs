@@ -114,7 +114,9 @@ impl ModuleResolver {
                 rest.trim_start_matches('/').to_string(),
             )
         } else {
-            let rest = spec.strip_prefix("@matterforge/drivers/")?;
+            let rest = spec
+                .strip_prefix("@matterforge/drivers/")
+                .or_else(|| spec.strip_prefix("@matterforge/driver-"))?;
             let (name, sub) = rest.split_once('/').unwrap_or((rest, ""));
             (
                 vec![

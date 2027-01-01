@@ -119,17 +119,15 @@ fn links_manifest_with_real_lld_and_resolves_relocations() {
         let obj = dir.join("build/device_manifest.o");
         std::fs::create_dir_all(obj.parent().unwrap()).unwrap();
         std::fs::write(&obj, emit_device_manifest(ids).unwrap()).unwrap();
-        let report = link_firmware(&sdk, &obj, &dir.join("build/firmware.elf")).unwrap();
+        let sdk = SdkManifest::load(&sdk).unwrap();
+        let elf = dir.join("build/firmware.elf");
+        let report = link_firmware(&sdk, None, &obj, &elf).unwrap();
         assert!(report.elf_size > 0);
         check_linked(&report.elf, &ids);
 
-        // Embedded espflash library: ELF -> ESP-IDF app image.
-        let manifest = SdkManifest::load(&sdk).unwrap();
-        let bin = dir.join("build/firmware.bin");
-        elf_to_bin(&manifest, &report.elf, &bin, None).unwrap();
-        let image = std::fs::read(&bin).unwrap();
-        assert_eq!(image[0], 0xE9, "ESP image magic");
-        assert!(image.len() > 24);
+        let missing = Path::new("/nonexistent/ld");
+        assert_ne!(sdk.ld_path(Some(missing)).unwrap(), missing);
+        assert_eq!(sdk.ld_path(Some(&lld)).unwrap(), lld);
     }
 }
 
@@ -145,7 +143,7 @@ fn sdk_manifest_validation() {
     let m = SdkManifest::load(&dir).unwrap();
     assert_eq!(m.radio, "thread");
     assert_eq!(m.flash.app_offset, 0x20000);
-    let err = m.validate().unwrap_err().to_string();
+    let err = m.check_toolchain().unwrap_err().to_string();
     assert!(err.contains("fingerprint"), "{err}");
     assert_eq!(
         resolve_sdk_dir(Some(&dir), "esp32c6", "thread").as_deref(),
@@ -155,7 +153,7 @@ fn sdk_manifest_validation() {
 }
 
 #[test]
-fn elf_to_bin_and_flash_invoke_espflash_cli() {
+fn flash_invokes_espflash_cli() {
     let dir = scratch("espflash");
     let log = dir.join("calls.log");
     let fake = dir.join("espflash");
@@ -193,10 +191,6 @@ fn elf_to_bin_and_flash_invoke_espflash_cli() {
     assert_eq!(sdk.flash.flash_freq.as_deref(), Some("80m"));
     let elf = dir.join("firmware.elf");
     std::fs::write(&elf, b"\x7fELF").unwrap();
-    let bin = dir.join("firmware.bin");
-    elf_to_bin(&sdk, &elf, &bin, Some(&fake)).unwrap();
-    assert_eq!(std::fs::read(&bin).unwrap(), b"\x7fELF");
-
     let logic = dir.join("logic.lbc");
     std::fs::write(&logic, b"MTLG").unwrap();
     let fctry = dir.join("fctry.bin");
@@ -211,28 +205,21 @@ fn elf_to_bin_and_flash_invoke_espflash_cli() {
 
     let calls = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = calls.lines().collect();
-    assert_eq!(lines.len(), 6, "{calls}");
+    assert_eq!(lines.len(), 5, "{calls}");
     assert!(
-        lines[0].starts_with(
-            "save-image --chip esp32c6 --flash-size 4MB --flash-mode dio --flash-freq 80m"
-        ),
+        lines[0].starts_with("flash --chip esp32c6 --port /dev/ttyUSB0"),
         "{}",
         lines[0]
     );
     assert!(
-        lines[1].starts_with("flash --chip esp32c6 --port /dev/ttyUSB0"),
+        lines[0].contains("--bootloader")
+            && lines[0].contains("--partition-table")
+            && lines[0].ends_with("firmware.elf"),
         "{}",
-        lines[1]
-    );
-    assert!(
-        lines[1].contains("--bootloader")
-            && lines[1].contains("--partition-table")
-            && lines[1].ends_with("firmware.elf"),
-        "{}",
-        lines[1]
+        lines[0]
     );
     assert_eq!(
-        lines[2], "erase-region --chip esp32c6 --port /dev/ttyUSB0 0x9000 0xd000",
+        lines[1], "erase-region --chip esp32c6 --port /dev/ttyUSB0 0x9000 0xd000",
         "factory reset"
     );
     let writes = [
@@ -240,7 +227,7 @@ fn elf_to_bin_and_flash_invoke_espflash_cli() {
         ("0x18000", "fctry.bin"),
         ("0x3e0000", "logic.lbc"),
     ];
-    for (line, (offset, file)) in lines[3..].iter().zip(writes) {
+    for (line, (offset, file)) in lines[2..].iter().zip(writes) {
         assert!(
             line.starts_with(&format!(
                 "write-bin --chip esp32c6 --port /dev/ttyUSB0 {offset}"
@@ -339,29 +326,6 @@ fn esp32h2_image_header_matches_esp_idf() {
     }
     // No C6-style 80m aliasing on the H2: the chip has no 80 MHz flash clock
     assert!(elf_to_esp_bin(&elf, "esp32h2", "4mb", None, Some("80m")).is_err());
-}
-
-#[test]
-fn pure_image_matches_sdk_elf_to_bin() {
-    let Some(elf) = linked_elf("pure-vs-sdk") else {
-        eprintln!("rust-lld not found; skipping");
-        return;
-    };
-    let dir = scratch("pure-vs-sdk-sdk");
-    std::fs::write(
-        dir.join(SDK_MANIFEST_FILE),
-        r#"{ "chip": "esp32c6", "flash": { "flashSize": "4mb", "flashMode": "dio", "flashFreq": "80m" } }"#,
-    )
-    .unwrap();
-    let sdk = SdkManifest::load(&dir).unwrap();
-    let elf_path = dir.join("firmware.elf");
-    std::fs::write(&elf_path, &elf).unwrap();
-    let bin = dir.join("firmware.bin");
-    elf_to_bin(&sdk, &elf_path, &bin, None).unwrap();
-    assert_eq!(
-        std::fs::read(&bin).unwrap(),
-        elf_to_esp_bin(&elf, "esp32c6", "4mb", Some("dio"), Some("80m")).unwrap()
-    );
 }
 
 #[test]

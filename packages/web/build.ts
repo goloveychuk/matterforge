@@ -4,6 +4,8 @@
  *
  *   node build.ts                 dist/, for any static host and for `matterforge serve`
  *   node build.ts --out <dir>     the same, elsewhere
+ *   node build.ts --server --out <dir>   only for server mode: without the tools and SDKs, which the server has
+ *   node build.ts --packages <dir>       what device.ts imports, for a server without this repository
  *   node build.ts --serve [port]  development: sources are read again on every reload, /api goes to `matterforge serve`
  *   node build.ts --lock          after changing LIBRARIES: resolves them again and writes vendor.lock.json
  *
@@ -44,7 +46,9 @@ const LIBRARIES: Readonly<Record<string, string>> = {
     "es-module-lexer": "/es-module-lexer@3.0.5/dist/lexer.js?raw",
 };
 
-const ENTRIES = ["packages/web/src/main.ts", "packages/web/src/worker/build.worker.ts", "packages/web/src/dsl/dsl.worker.ts"];
+const ENTRIES = ["packages/web/src/main.ts", "packages/web/src/dsl/dsl.worker.ts"];
+/** Of web only mode. */
+const BUILD_WORKER = "packages/web/src/build/build.worker.ts";
 const STYLES = "packages/web/src/styles.css";
 /** Generated, and missing in a fresh checkout: the IDE then says how to make it. */
 const MF_WASM = ["crates/mf-wasm/pkg/mf_wasm.js", "crates/mf-wasm/pkg/mf_wasm_bg.wasm"];
@@ -250,9 +254,9 @@ async function appFile(name: string): Promise<string | Uint8Array | undefined> {
     return /^packages\/(web|sdk|drivers)\//.test(name) && existsSync(join(REPO, source)) ? compile(source).code : undefined;
 }
 
-async function build(out: string): Promise<void> {
+async function build(out: string, serverOnly: boolean): Promise<void> {
     const files = new Map<string, string | Uint8Array>();
-    const queue = [...ENTRIES];
+    const queue = serverOnly ? [...ENTRIES] : [...ENTRIES, BUILD_WORKER];
     for (let path = queue.shift(); path; path = queue.shift()) {
         const name = outputName(path);
         if (files.has(name)) {
@@ -273,7 +277,7 @@ async function build(out: string): Promise<void> {
         }
     }
     files.set(STYLES, readFileSync(join(REPO, STYLES)));
-    for (const name of MF_WASM) {
+    for (const name of serverOnly ? [] : MF_WASM) {
         const data = await appFile(name);
         if (data) {
             files.set(name, data);
@@ -293,10 +297,23 @@ async function build(out: string): Promise<void> {
         mkdirSync(dirname(file), { recursive: true });
         writeFileSync(file, data);
     }
-    cpSync(join(WEB, "public"), out, { recursive: true, filter: file => !file.endsWith(".gitignore") });
+    if (!serverOnly) {
+        cpSync(join(WEB, "public"), out, { recursive: true, filter: file => !file.endsWith(".gitignore") });
+    }
     writeFileSync(join(out, "index.html"), indexHtml(app));
     const bytes = [...files.values()].reduce((sum, data) => sum + Buffer.byteLength(data), 0);
     console.log(`${relative(process.cwd(), out) || out}: ${files.size} modules, ${(bytes / 1e6).toFixed(1)} MB, ${app}`);
+}
+
+/** The sdk and drivers packages, with the copy of @matter/model that the web IDE has too. */
+async function copyPackages(out: string): Promise<void> {
+    rmSync(out, { recursive: true, force: true });
+    const wanted = (file: string) => !/(^|\/)(node_modules|test|scripts|dist)$|tsconfig[^/]*$/.test(posixPath(file));
+    for (const name of ["sdk", "drivers"]) {
+        cpSync(join(REPO, "packages", name), join(out, name), { recursive: true, filter: wanted });
+    }
+    mkdirSync(join(out, "sdk/dist"));
+    writeFileSync(join(out, "sdk/dist/matter-model.bundle.js"), await vendorModule(locked().libraries["@matter/model"]));
 }
 
 /* ---------------------------------------------------------------------------------------------------------------- */
@@ -356,8 +373,10 @@ const args = process.argv.slice(2);
 const option = (name: string) => (args.includes(name) ? (args[args.indexOf(name) + 1] ?? "") : undefined);
 if (args.includes("--lock")) {
     await lock();
+} else if (args.includes("--packages")) {
+    await copyPackages(resolve(option("--packages")!));
 } else if (args.includes("--serve")) {
     serve(Number(option("--serve")) || 5173);
 } else {
-    await build(resolve(option("--out") ?? join(WEB, "dist")));
+    await build(resolve(option("--out") ?? join(WEB, "dist")), args.includes("--server"));
 }

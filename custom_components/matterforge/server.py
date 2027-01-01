@@ -1,4 +1,4 @@
-"""Runs `matterforge serve`, which holds the Matter fabric and the device projects."""
+"""Runs `matterforge serve`, which holds the Matter fabric and the device projects, and builds their firmware."""
 
 import asyncio
 from collections import deque
@@ -13,7 +13,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 
-from .const import BIN, DOMAIN
+from .const import BIN, DOMAIN, PACKAGES, SDKS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -23,9 +23,11 @@ RESTART_DELAYS = (1, 5, 30, 60)
 MACHINES = {"arm64": "aarch64", "amd64": "x86_64"}
 
 
-def _prepare(storage: Path) -> Path:
+def _prepare(storage: Path) -> tuple[Path, Path]:
     machine = platform.machine().lower()
-    binary = BIN / f"matterforge-{MACHINES.get(machine, machine)}"
+    machine = MACHINES.get(machine, machine)
+    binary = BIN / f"matterforge-{machine}"
+    linker = BIN / f"ld-{machine}"
     if not binary.is_file():
         raise ConfigEntryError(
             translation_domain=DOMAIN,
@@ -33,10 +35,11 @@ def _prepare(storage: Path) -> Path:
             translation_placeholders={"machine": machine},
         )
     # The Marketplace unpacks files without their mode
-    binary.chmod(0o755)
+    for program in (binary, linker):
+        program.chmod(0o755)
     # Has the keys of the fabric
     storage.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return binary
+    return binary, linker
 
 
 def _free_port() -> int:
@@ -54,6 +57,8 @@ class Server:
         self._session = session
         self._fabric = Path(hass.config.path(".storage", DOMAIN, "fabric"))
         self._projects = Path(hass.config.path(DOMAIN))
+        # Backups leave it out
+        self._cache = Path(hass.config.cache_path(DOMAIN))
         self._process: asyncio.subprocess.Process | None = None
         self._log: deque[str] = deque(maxlen=20)
         self._watchdog: asyncio.Task[None] | None = None
@@ -100,7 +105,9 @@ class Server:
             return response.status, response.content_type, await response.read()
 
     async def _start(self) -> None:
-        binary = await self._hass.async_add_executor_job(_prepare, self._fabric.parent)
+        binary, linker = await self._hass.async_add_executor_job(
+            _prepare, self._fabric.parent
+        )
         self._port = _free_port()
         self._log.clear()
         self._process = process = await asyncio.create_subprocess_exec(
@@ -112,6 +119,14 @@ class Server:
             self._fabric,
             "--projects",
             self._projects,
+            "--cache",
+            self._cache,
+            "--ld",
+            linker,
+            "--packages",
+            PACKAGES,
+            "--sdks",
+            SDKS,
             # If Home Assistant is killed, the pipe closes
             "--exit-with-stdin",
             stdin=asyncio.subprocess.PIPE,

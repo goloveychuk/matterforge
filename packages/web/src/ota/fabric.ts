@@ -3,7 +3,7 @@
  * on the same origin, or behind the proxy of `node build.ts --serve`; the public site has none.
  */
 
-import { formatBytes, fromHex } from "../util/format.ts";
+import { formatBytes } from "../util/format.ts";
 
 export interface PushStatus {
     id: number;
@@ -74,39 +74,42 @@ export class FabricClient {
     }
 
     nodes = () => this.call<FabricNode[]>("GET", "nodes");
-    /** Membership of the fabric for a board that is about to be flashed. It has a private key, which the server does not keep. */
-    provision = async (mac: string, name: string) => {
-        const made = await this.call<{ id: number; identity: string }>("POST", "provision", JSON.stringify({ mac, name }));
-        return { id: made.id, identity: fromHex(made.identity) };
-    };
     status = (id: number) => this.call<NodeStatus>("GET", `nodes/${id}`);
     pair = (code: string, name: string) => this.call<{ id: number; name: string }>("POST", "nodes", JSON.stringify({ code, name }));
     /** `forget`: only here, for a device that no longer exists. */
     remove = (id: number, forget = false) => this.call<unknown>("DELETE", `nodes/${id}${forget ? "?forget=1" : ""}`);
-    /** The firmware.bin that a board got over USB, so that its next update can be a delta. */
-    setFirmware = (id: number, firmware: Uint8Array) => this.call<unknown>("POST", `nodes/${id}/firmware`, firmware as Uint8Array<ArrayBuffer>);
-    /** A signed MFOT or MFFW. The server sends it as a delta if it can. */
-    push = (id: number, payload: Uint8Array) => this.call<{ id: number }>("POST", `nodes/${id}/push`, payload as Uint8Array<ArrayBuffer>);
     openPairing = (id: number, minutes: number) => this.call<PairingWindow>("POST", `nodes/${id}/pairing`, JSON.stringify({ minutes }));
     closePairing = (id: number) => this.call<unknown>("DELETE", `nodes/${id}/pairing`);
 
     async call<T>(method: string, path: string, body?: BodyInit): Promise<T> {
-        let res: Response;
-        try {
-            res = await this.#send(path, { method, body, cache: "no-store" });
-        } catch {
-            throw new FabricError("offline", "matterforge serve does not answer");
-        }
+        const res = await this.#request(method, path, body);
         // A static host answers with a page of its own, and the proxy of build.ts with an empty one
         const json = res.headers.get("Content-Type")?.startsWith("application/json");
         if (!json) {
-            throw new FabricError("offline", "matterforge serve is not running");
+            throw new FabricError("offline", "the MatterForge server is not running");
         }
         const value = (await res.json()) as T & { error?: string };
         if (!res.ok) {
             throw new FabricError(res.status === 401 ? "locked" : "failed", value.error ?? `HTTP ${res.status}`);
         }
         return value;
+    }
+
+    /** A file. */
+    async bytes(path: string): Promise<Uint8Array> {
+        const res = await this.#request("GET", path);
+        if (!res.ok) {
+            throw new FabricError("failed", `HTTP ${res.status}: build it again`);
+        }
+        return new Uint8Array(await res.arrayBuffer());
+    }
+
+    async #request(method: string, path: string, body?: BodyInit): Promise<Response> {
+        try {
+            return await this.#send(path, { method, body, cache: "no-store" });
+        } catch {
+            throw new FabricError("offline", "the MatterForge server does not answer");
+        }
     }
 }
 

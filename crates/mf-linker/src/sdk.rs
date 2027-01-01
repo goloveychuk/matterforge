@@ -214,6 +214,12 @@ pub struct SdkManifest {
     pub link_rsp: String,
     #[serde(default)]
     pub flash: FlashLayout,
+    /// The line of `link.rsp` that stands for `device_manifest.o`.
+    #[serde(default, alias = "manifest_placeholder")]
+    pub manifest_placeholder: Option<String>,
+    /// Size of `ota_0` and `ota_1`.
+    #[serde(default, alias = "ota_slot_bytes")]
+    pub ota_slot_bytes: Option<u32>,
     #[serde(default)]
     pub vm: VmLimits,
     #[serde(default)]
@@ -231,15 +237,22 @@ impl SdkManifest {
         let path = sdk_dir.join(SDK_MANIFEST_FILE);
         let text = std::fs::read_to_string(&path)
             .map_err(|e| LinkerError::Sdk(format!("cannot read {}: {e}", path.display())))?;
-        let mut m: SdkManifest = serde_json::from_str(&text)
-            .map_err(|e| LinkerError::Sdk(format!("{}: {e}", path.display())))?;
-        m.flash.normalize()?;
+        let mut m =
+            Self::parse(&text).map_err(|e| LinkerError::Sdk(format!("{}: {e}", path.display())))?;
         m.root = sdk_dir.to_path_buf();
         Ok(m)
     }
 
+    /// The text of a `sdk-manifest.json`, without the files next to it.
+    pub fn parse(text: &str) -> Result<Self, LinkerError> {
+        let mut m: SdkManifest =
+            serde_json::from_str(text).map_err(|e| LinkerError::Sdk(e.to_string()))?;
+        m.flash.normalize()?;
+        Ok(m)
+    }
+
     /// Reject SDKs whose firmware was built against a different mquickjs stdlib.
-    pub fn validate(&self) -> Result<(), LinkerError> {
+    pub fn check_toolchain(&self) -> Result<(), LinkerError> {
         if self.schema_version != 1 {
             return Err(LinkerError::Sdk(format!(
                 "unsupported sdk-manifest schemaVersion {}",
@@ -263,17 +276,11 @@ impl SdkManifest {
                 )));
             }
         }
-        if !self.link_rsp_path().is_file() {
-            return Err(LinkerError::Sdk(format!(
-                "missing {}",
-                self.link_rsp_path().display()
-            )));
-        }
         Ok(())
     }
 
     /// The SDK name for messages: the manifest's `sdk`, else `<chip>-<radio>`.
-    fn display_name(&self) -> String {
+    pub fn name(&self) -> String {
         self.sdk
             .clone()
             .unwrap_or_else(|| format!("{}-{}", self.chip, self.radio))
@@ -291,7 +298,7 @@ impl SdkManifest {
                 return Err(LinkerError::Sdk(format!(
                     "the compiled device logic is {bytecode_len} bytes of JS bytecode, but the {} SDK holds at most \
                      {max} bytes (vm.bytecode_max_bytes): simplify the lambdas or use an SDK with a larger VM",
-                    self.display_name()
+                    self.name()
                 )));
             }
         }
@@ -300,7 +307,7 @@ impl SdkManifest {
                 return Err(LinkerError::Sdk(format!(
                     "the device has {endpoint_count} endpoints, but the {} SDK supports at most {max} device \
                      endpoints (limits.max_device_endpoints): remove endpoints or use an SDK with more",
-                    self.display_name()
+                    self.name()
                 )));
             }
         }
@@ -321,7 +328,7 @@ impl SdkManifest {
             "the device needs {}, but the {} Core SDK does not list it (features in {SDK_MANIFEST_FILE}): this Core SDK \
              is too old for the device and must be updated, or rebuilt with scripts/package-sdk.sh",
             missing.join(" and "),
-            self.display_name()
+            self.name()
         )))
     }
 
@@ -329,19 +336,36 @@ impl SdkManifest {
         self.root.join(&self.link_rsp)
     }
 
-    /// The bundled `ld` if present, else `riscv32-esp-elf-ld` from `PATH`.
+    /// `explicit`, or the first of these that is there: `$MATTERFORGE_LD`, `~/.matterforge/bin/riscv32-esp-elf-ld`, what
+    /// scripts/build-ld.sh made, the one in the SDK, which is for Linux with glibc, and `riscv32-esp-elf-ld` from `PATH`.
     #[cfg(feature = "native")]
-    pub fn ld_path(&self) -> Result<PathBuf, LinkerError> {
-        if let Some(ld) = self.ld.as_deref().or(self.ld_rel_path.as_deref()) {
+    pub fn ld_path(&self, explicit: Option<&Path>) -> Result<PathBuf, LinkerError> {
+        let own = [
+            explicit.map(Path::to_path_buf),
+            std::env::var_os("MATTERFORGE_LD").map(PathBuf::from),
+            home_dir().map(|home| home.join("bin").join(DEFAULT_LD)),
+            Some(PathBuf::from(format!(
+                "dist/ld/ld-{}-{}",
+                std::env::consts::ARCH,
+                std::env::consts::OS
+            ))),
+        ];
+        if let Some(ld) = own.into_iter().flatten().find(|ld| ld.is_file()) {
+            return Ok(ld);
+        }
+        let of_sdk = self.ld.as_deref().or(self.ld_rel_path.as_deref());
+        // The tests have a script there
+        let runs = |p: &Path| cfg!(target_os = "linux") || !is_elf(p);
+        if let Some(ld) = of_sdk {
             let p = self.root.join(ld);
-            if p.is_file() {
+            if p.is_file() && runs(&p) {
                 return Ok(p);
             }
         }
         which(DEFAULT_LD).ok_or_else(|| LinkerError::ToolNotFound {
             tool: DEFAULT_LD.into(),
             hint: format!(
-                "the SDK at {} ships no `ld` and none is on PATH (re-download the SDK or install the ESP RISC-V toolchain)",
+                "build it with scripts/build-ld.sh and copy it to ~/.matterforge/bin (the SDK at {} has none)",
                 self.root.display()
             ),
         })
@@ -354,16 +378,29 @@ impl SdkManifest {
     }
 }
 
+#[cfg(feature = "native")]
+fn is_elf(path: &Path) -> bool {
+    let mut magic = [0; 4];
+    std::fs::File::open(path)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic))
+        .is_ok_and(|()| magic == *b"\x7fELF")
+}
+
 fn hex_lower(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// `$MATTERFORGE_HOME` or `~/.matterforge`.
+fn home_dir() -> Option<PathBuf> {
+    if let Some(h) = std::env::var_os("MATTERFORGE_HOME") {
+        return Some(PathBuf::from(h));
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".matterforge"))
+}
+
 /// `$MATTERFORGE_HOME/sdk` or `~/.matterforge/sdk`.
 pub fn default_sdk_cache_dir() -> Option<PathBuf> {
-    if let Some(h) = std::env::var_os("MATTERFORGE_HOME") {
-        return Some(PathBuf::from(h).join("sdk"));
-    }
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".matterforge").join("sdk"))
+    home_dir().map(|home| home.join("sdk"))
 }
 
 /// Resolve the SDK to link against: explicit `--sdk`, `$MATTERFORGE_SDK`, then the cache
@@ -413,28 +450,39 @@ fn absolute(p: &Path) -> Result<PathBuf, LinkerError> {
 /// (run from the SDK root, so `link.rsp` may use SDK-relative paths).
 #[cfg(feature = "native")]
 pub fn link_firmware(
-    sdk_dir: &Path,
+    sdk: &SdkManifest,
+    ld: Option<&Path>,
     manifest_obj: &Path,
     out_elf: &Path,
 ) -> Result<LinkReport, LinkerError> {
-    let sdk = SdkManifest::load(sdk_dir)?;
-    sdk.validate()?;
-    let ld = sdk.ld_path()?;
+    sdk.check_toolchain()?;
+    let ld = absolute(&sdk.ld_path(ld)?)?;
     let manifest_obj = absolute(manifest_obj)?;
     let out_elf = absolute(out_elf)?;
     if let Some(parent) = out_elf.parent() {
         std::fs::create_dir_all(parent)?;
     }
 
-    let rsp = std::fs::read_to_string(sdk.link_rsp_path())?;
+    let rsp = std::fs::read_to_string(sdk.link_rsp_path()).map_err(|e| {
+        LinkerError::Sdk(format!(
+            "cannot read {}: {e}",
+            sdk.link_rsp_path().display()
+        ))
+    })?;
+    let slot = sdk
+        .manifest_placeholder
+        .as_deref()
+        .unwrap_or(MANIFEST_OBJ_PLACEHOLDER);
     let mut cmd = Command::new(&ld);
     cmd.current_dir(&sdk.root);
-    if rsp.contains(MANIFEST_OBJ_PLACEHOLDER) {
+    if rsp.lines().any(|line| line.trim() == slot) {
+        let object = rsp_quote(&manifest_obj);
+        let lines = rsp.lines().map(|line| match line.trim() == slot {
+            true => object.as_str(),
+            false => line,
+        });
         let resolved = out_elf.with_extension("link.rsp");
-        std::fs::write(
-            &resolved,
-            rsp.replace(MANIFEST_OBJ_PLACEHOLDER, &rsp_quote(&manifest_obj)),
-        )?;
+        std::fs::write(&resolved, lines.collect::<Vec<_>>().join("\n"))?;
         cmd.arg(format!("@{}", resolved.display()));
     } else {
         cmd.arg(&manifest_obj)

@@ -1,0 +1,21 @@
+[package]
+name = "mf-build"
+description = "How MatterForge builds a device: from its IR to signed firmware. The CLI, the server and the browser all use it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# Linking with a GNU ld on this computer. The browser runs ld.wasm itself.
+native = ["mf-linker/native"]
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+mf-bundle.workspace = true
+mf-linker.workspace = true
+mf-js.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

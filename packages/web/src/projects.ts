@@ -1,7 +1,7 @@
 /** Device projects on the server (crates/mf-cli/src/projects.rs): folders with a device.ts, which other editors can change too. */
 
 import type { FabricClient } from "./ota/fabric.ts";
-import type { KeyBackup, KeyServer } from "./storage/keys.ts";
+import type { KeyBackup, KeyServer, PublicKey } from "./storage/keys.ts";
 
 export interface ProjectInfo {
     name: string;
@@ -40,10 +40,10 @@ export class ProjectsClient implements KeyServer {
     setTarget = (name: string, target: string) => this.#call<unknown>("PUT", `/${name}/target`, { target });
     link = (name: string, node: number) => this.#call<unknown>("PUT", `/${name}/nodes/${node}`);
 
-    loadKey = (name: string) => this.#call<KeyBackup>("GET", `/${name}/key`);
-    saveKey = (name: string, key: KeyBackup) => this.#call<KeyBackup>("PUT", `/${name}/key`, key);
-    newKey = (name: string) => this.#call<KeyBackup>("POST", `/${name}/key`);
-    nextSequence = async (name: string) => (await this.#call<{ sequence: number }>("POST", `/${name}/sequence`)).sequence;
+    loadKey = (name: string) => this.#call<PublicKey>("GET", `/${name}/key`);
+    backupKey = (name: string) => this.#call<KeyBackup>("GET", `/${name}/key/backup`);
+    saveKey = (name: string, key: Partial<KeyBackup>) => this.#call<PublicKey>("PUT", `/${name}/key`, key);
+    newKey = (name: string) => this.#call<PublicKey>("POST", `/${name}/key`);
 }
 
 /** Letters, digits and dashes for a folder: "Küche Lamp" → "kuche-lamp". */

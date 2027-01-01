@@ -51,6 +51,24 @@ hit across build directories (all build dirs sit at the same depth, so relative 
 preprocessor-mode fallback keeps hits high even when `sdkconfig.h` changes. All `fragment` variants of a
 profile share one build dir, so toggling `+mqjs` is incremental.
 
+## Two modes
+
+The web IDE works in two modes. Both make the same firmware, with [`crates/mf-build`](crates/mf-build):
+
+| | Web only | Server |
+|---|---|---|
+| Where | the [public site](https://goloveychuk.github.io/matterforge/), or `packages/web/dist` on any static host | Home Assistant, or `matterforge serve` |
+| `device.ts` and signing keys | in the browser | folders on the server |
+| Builds | in the browser: `mf-build` as wasm, `ld.wasm` | on the server: `mf-build`, native GNU ld. They go on when the page is closed |
+| Flashing over USB | yes | yes, from the browser. The board then joins MatterForge's fabric by itself |
+| Updates over Matter | `update.ota` for other apps | yes, as a delta |
+
+On the server, `device.ts` can also import other files of its folder. The live preview in the browser cannot, and shows an
+error for that; the build works.
+
+`mf-build` has all but the two tools that each side runs in its own way, the mquickjs compiler and the linker: code
+generation, limits, signing, `firmware.bin`, updates and the report. The CLI uses it too.
+
 ## Updates
 
 Every update has firmware and logic, signed together. It always goes over Matter, to Wi-Fi as well as Thread devices, and
@@ -67,7 +85,9 @@ that, and restarts.
 - The flash of the device is always written completely, which takes it a moment, and the new firmware is on trial for 30 s.
   If it or its logic fails in that time, both go back together. The next update has to wait for the end of the trial.
 - Home Assistant and other Matter providers send the whole `update.ota`.
-- The CLI needs the SDK's linker, which is for Linux on x86-64. On other computers, update from the web IDE.
+- The CLI and the server need a GNU ld for riscv32-esp-elf. The one in the SDKs only starts on Linux with glibc;
+  `scripts/build-ld.sh aarch64-macos` (or `x86_64-macos`, `aarch64-linux`, `x86_64-linux`) makes one in Docker, which is found in
+  `dist/ld` and, as `riscv32-esp-elf-ld`, in `~/.matterforge/bin`.
 
 ## Updates over Matter (`matterforge fabric`)
 
@@ -93,23 +113,26 @@ matterforge fabric open-pairing 2          # QR code for another app, valid for 
 ### In the browser (`matterforge serve`)
 
 ```sh
-node packages/web/build.ts   # once, and after changes to the web IDE
-matterforge serve            # prints a link: open it
+node packages/web/build.ts                      # once, and after changes to the web IDE
+matterforge serve --projects ~/my-devices       # prints a link: open it. Default: the current directory
 ```
 
-The **Devices** tab of the web IDE pairs devices, sends them the last build, and opens pairing for other apps with a QR code.
-The browser builds and signs; the server only passes updates on. With `node packages/web/build.ts --serve` the tab works too, while
-`matterforge serve` runs on its default port.
+This is the server mode. The page lists the folders in `--projects` that have a `device.ts`, and the devices on the fabric.
+**Update** builds and sends in one click. Each folder is a project like `matterforge init` makes, so other editors and the CLI
+work on the same files. An edit from elsewhere shows up in the browser within seconds; if both sides changed the file, the IDE
+asks. Signing keys are in `<name>/.matterforge` too, and a deleted device moves to `.trash`.
 
 - **The link controls the devices.** The server only listens on this computer and needs the token in the link, which is kept in
   the fabric directory.
-- **Signing keys belong to the address of the page.** To update devices that were flashed from another one (the public site,
-  the development server), export the key there and import it in the Signing key tab.
+- **Devices and keys that an older version left in the browser** show up under "Still in this browser", to be moved to the server.
+  Those of another address, like the public site, are exported there and imported in the Signing key tab.
+- SDKs are taken from `~/.matterforge/sdk/<target>` and `dist/sdks/<target>`, or downloaded with `--sdks <list>`.
 - While the server runs, `matterforge fabric` cannot use the same fabric.
+- Development: `node packages/web/build.ts --serve`, while `matterforge serve` runs on its default port.
 
 ### Devices flashed here join by themselves
 
-A board that is fully flashed from the web IDE while `matterforge serve` runs, on the page that it serves, needs no second
+A board that is fully flashed in server mode needs no second
 code. Pair it with Home Assistant or Apple Home as usual: right after that, it joins the MatterForge fabric too. The server
 does not have to run at that moment.
 
@@ -117,7 +140,7 @@ does not have to run at that moment.
   `fctry` partition of the board: the server does not keep the key, and the `fctry.bin` of a build does not have it.
 - A board that is flashed again stays the same device. One that was paired with a code before gets a new entry; remove the old
   one.
-- **Remove** in the Devices tab erases the key on the board as well. A factory reset does not: the board joins again after it is
+- **Remove** in the list of devices erases the key on the board as well. A factory reset does not: the board joins again after it is
   paired again.
 - **Before you give a board away, remove it here.** Like the keys of every other app, this one is not encrypted in flash.
 - Needs firmware built after 1 January 2027, 19:00. `matterforge flash` does not do this: use a code.
@@ -128,13 +151,6 @@ does not have to run at that moment.
 The code is in [`crates/mf-matter`](crates/mf-matter), on [rs-matter](https://github.com/project-chip/rs-matter). Its tests
 run against a virtual device over the real mDNS of the computer. To try the commands without hardware:
 `cargo run -p mf-matter --example virtual_device`.
-
-### Your own files (`matterforge serve --projects <dir>`)
-
-The web IDE then edits the folders in `<dir>` that have a `device.ts`, instead of templates kept in the browser. Each folder is a
-project like `matterforge init` makes, so other editors and the CLI work on the same files. An edit from elsewhere shows up in
-the browser within seconds; if both sides changed the file, the IDE asks. Signing keys are in `<name>/.matterforge` too, and a
-deleted device moves to `.trash`.
 
 ## Home Assistant
 
@@ -156,13 +172,13 @@ click. Only administrators see it. It needs Home Assistant 2026.11 or newer, on 
 - **USB flashing needs `https://`**: browsers only give pages on `https://` and `localhost` access to USB. Everything else works
   over `http://homeassistant.local:8123`.
 - **Each version is pinned to its firmware SDKs**, by URL and SHA-256. At the first build for a target, Home Assistant downloads
-  the SDK (about 20 MB) from the GitHub release of that version, and keeps it in `/config/.cache`, which backups leave out. New
-  firmware only comes with an update of the integration.
+  the SDK (about 20 MB) from the GitHub release of that version, and keeps it unpacked (80 MB) in `/config/.cache`, which backups
+  leave out. New firmware only comes with an update of the integration.
 - Thread devices need IPv6 in the network of Home Assistant, and a container needs `--network host`.
 
 The integration ([`custom_components/matterforge`](custom_components/matterforge)) runs `matterforge serve` as a child process and
-passes the requests of administrators on to it. [`scripts/package-ha.sh`](scripts/package-ha.sh) makes the zip, with the servers and
-the web IDE in it. Between releases, the SDKs are in the zip too; `MF_SDKS="esp32c6-thread" scripts/package-ha.sh` takes only
+passes the requests of administrators on to it. [`scripts/package-ha.sh`](scripts/package-ha.sh) makes the zip, with the servers,
+their linkers, the web IDE, and the packages that `device.ts` imports. Between releases, the SDKs are in the zip too; `MF_SDKS="esp32c6-thread" scripts/package-ha.sh` takes only
 those that you need.
 
 ## The web IDE without `npm install`
@@ -171,8 +187,8 @@ those that you need.
 their [esm.sh](https://esm.sh) builds, downloaded once and checked against the SHA-256 in
 [`vendor.lock.json`](packages/web/vendor.lock.json), so the built page loads nothing from a CDN. To change a version, edit
 `LIBRARIES` in [`build.ts`](packages/web/build.ts) and run it with `--lock`. The firmware SDKs in `packages/web/public/sdks/` are
-pinned as well: the page has their SHA-256 from the build and refuses all others, so build it again after packaging an SDK. Only type checking needs `npm ci`
-(`npm run typecheck`).
+pinned as well: the page has their SHA-256 from the build and refuses all others, so build it again after packaging an SDK. Only
+type checking needs `npm ci` (`npm run typecheck`).
 
 ## CI / GitHub Pages
 

@@ -8,7 +8,7 @@
  */
 
 import { fromHex, toHex } from "../util/format.ts";
-import { MfWasm } from "../wasm/mf-wasm.ts";
+import { loadMfWasm } from "../wasm/mf-wasm.ts";
 import {
     DEFAULT_MATTER_DISCRIMINATOR,
     DEFAULT_MATTER_PASSCODE,
@@ -18,8 +18,8 @@ import {
 
 export interface ProjectKey {
     project: string;
-    /** 32-byte Ed25519 secret seed. */
-    seed: Uint8Array;
+    /** 32-byte Ed25519 secret seed. In server mode, it stays there. */
+    seed?: Uint8Array;
     publicKey: Uint8Array;
     createdAt: string;
     lastBundleSeq: number;
@@ -43,13 +43,17 @@ export interface KeyBackup {
     discriminator?: number;
 }
 
+/** A backup without the secret. */
+export type PublicKey = Omit<KeyBackup, "signing_key_hex">;
+
 /** Keeps the keys instead of this browser, in the folders of the projects. */
 export interface KeyServer {
     /** Makes a key if the project has none. */
-    loadKey(project: string): Promise<KeyBackup>;
-    saveKey(project: string, key: KeyBackup): Promise<KeyBackup>;
-    newKey(project: string): Promise<KeyBackup>;
-    nextSequence(project: string): Promise<number>;
+    loadKey(project: string): Promise<PublicKey>;
+    backupKey(project: string): Promise<KeyBackup>;
+    /** Takes what there is in `key`. */
+    saveKey(project: string, key: Partial<KeyBackup>): Promise<PublicKey>;
+    newKey(project: string): Promise<PublicKey>;
 }
 
 let server: KeyServer | undefined;
@@ -58,10 +62,9 @@ export function keepKeysOn(keys: KeyServer) {
     server = keys;
 }
 
-function fromServer(project: string, key: KeyBackup): ProjectKey {
+function fromServer(project: string, key: PublicKey): ProjectKey {
     return {
         project,
-        seed: fromHex(key.signing_key_hex),
         publicKey: fromHex(key.public_key_hex),
         createdAt: new Date(key.created_at).toISOString(),
         lastBundleSeq: key.last_bundle_seq,
@@ -110,11 +113,7 @@ export async function publicKeyFromSeed(seed: Uint8Array): Promise<Uint8Array> {
         throw new Error(`an Ed25519 seed is 32 bytes, got ${seed.length}`);
     }
     if (!crypto.subtle) {
-        const { mf, reason } = await MfWasm.load();
-        if (!mf) {
-            throw new Error(reason);
-        }
-        return mf.publicKeyFromSeed(seed);
+        return (await loadMfWasm()).public_key_from_seed(seed);
     }
     const pkcs8 = new Uint8Array(PKCS8_PREFIX.length + 32);
     pkcs8.set(PKCS8_PREFIX);
@@ -197,7 +196,7 @@ export async function useDefaultPairingCredentials(key: ProjectKey): Promise<Pro
 
 export async function saveProjectKey(key: ProjectKey): Promise<void> {
     if (server) {
-        await server.saveKey(key.project, exportKey(key));
+        await server.saveKey(key.project, { passcode: key.passcode, discriminator: key.discriminator });
         return;
     }
     await tx("readwrite", s => s.put(key));
@@ -208,18 +207,25 @@ export async function listProjectKeys(): Promise<ProjectKey[]> {
 }
 
 /** Next strictly monotonic bundle sequence for `project` (persisted before it is used). */
-export async function nextBundleSeq(key: ProjectKey): Promise<bigint> {
-    if (server) {
-        key.lastBundleSeq = await server.nextSequence(key.project);
-        return BigInt(key.lastBundleSeq);
-    }
+export async function nextBundleSeq(key: ProjectKey): Promise<number> {
     const seq = Math.max(key.lastBundleSeq + 1, Math.floor(Date.now() / 1000));
     key.lastBundleSeq = seq;
     await saveProjectKey(key);
-    return BigInt(seq);
+    if (seq > 0xffffffff) {
+        throw new Error(`the sequence ${seq} does not fit into 32 bits`);
+    }
+    return seq;
+}
+
+/** The backup of a key, wherever it is kept. */
+export async function backupKey(key: ProjectKey): Promise<KeyBackup> {
+    return server ? server.backupKey(key.project) : exportKey(key);
 }
 
 export function exportKey(key: ProjectKey): KeyBackup {
+    if (!key.seed) {
+        throw new Error("the secret of this key is on the server");
+    }
     return {
         format: "matterforge-signing-key",
         version: 1,
@@ -246,6 +252,9 @@ export async function importKey(project: string, text: string): Promise<ProjectK
         seedHex = backup.signing_key_hex;
     } else {
         seedHex = trimmed;
+    }
+    if (server) {
+        return fromServer(project, await server.saveKey(project, { ...backup, signing_key_hex: seedHex }));
     }
     const seed = fromHex(seedHex);
     if (seed.length !== 32) {

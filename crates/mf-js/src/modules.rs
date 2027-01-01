@@ -79,6 +79,7 @@ pub(crate) fn is_builtin(spec: &str) -> bool {
     spec == "@matterforge/sdk"
         || spec.starts_with("@matterforge/sdk/")
         || spec.starts_with("@matterforge/drivers/")
+        || spec.starts_with("@matterforge/driver-")
         || spec == "@matter/model"
         || spec == "mf:model"
 }
