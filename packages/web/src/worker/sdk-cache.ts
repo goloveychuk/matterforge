@@ -4,8 +4,11 @@
  * archive's SHA-256 from `/sdks/index.json`, so a re-packaged SDK invalidates the cache.
  */
 
+import { BASE } from "../base.ts";
 import type { SdkLimits, SdkVmLimits } from "../toolchain/limits.ts";
 import { gunzip, untar } from "../toolchain/tar.ts";
+import { toHex } from "../util/format.ts";
+import { sha256 } from "../util/sha256.ts";
 
 export interface SdkIndexEntry {
     target: string;
@@ -76,13 +79,20 @@ export function stripArchiveRoot(raw: Map<string, Uint8Array>, archiveRoot?: str
 const DB_NAME = "matterforge-sdk-cache";
 const STORE = "archives";
 
-function baseUrl(): string {
-    return new URL(import.meta.env.BASE_URL, self.location.origin).href;
-}
+/** For pages that come without SDKs: 150 MB are too much for the Home Assistant integration. */
+const PUBLIC_SITE = "https://goloveychuk.github.io/matterforge/";
+let base = BASE;
 
 export async function fetchSdkIndex(): Promise<SdkIndex | undefined> {
-    const res = await fetch(new URL("sdks/index.json", baseUrl()), { cache: "no-cache" });
-    if (!res.ok) {
+    let res: Response | undefined;
+    for (const site of new Set([base, PUBLIC_SITE])) {
+        res = await fetch(new URL("sdks/index.json", site), { cache: "no-cache" }).catch(() => undefined);
+        if (res?.ok) {
+            base = site;
+            break;
+        }
+    }
+    if (!res?.ok) {
         return undefined;
     }
     try {
@@ -197,15 +207,10 @@ async function writeCachedArchive(entry: SdkIndexEntry, data: Uint8Array): Promi
     }
 }
 
-async function sha256Hex(data: Uint8Array): Promise<string> {
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data as Uint8Array<ArrayBuffer>));
-    return Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
-}
-
 const isGzip = (b: Uint8Array) => b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b;
 
 async function download(entry: SdkIndexEntry, onProgress: (done: number, total: number) => void): Promise<{ data: Uint8Array; gzipped: boolean }> {
-    const res = await fetch(new URL(`sdks/${entry.file}`, baseUrl()));
+    const res = await fetch(new URL(`sdks/${entry.file}`, base));
     if (!res.ok || !res.body) {
         throw new Error(`downloading sdks/${entry.file}: HTTP ${res.status}`);
     }
@@ -240,7 +245,7 @@ async function download(entry: SdkIndexEntry, onProgress: (done: number, total: 
         if (done !== entry.bytes) {
             throw new Error(`sdks/${entry.file}: got ${done} of ${entry.bytes} bytes`);
         }
-        const digest = await sha256Hex(out);
+        const digest = toHex(await sha256(out));
         if (digest !== entry.sha256) {
             throw new Error(`sdks/${entry.file}: SHA-256 mismatch (${digest.slice(0, 16)} != ${entry.sha256.slice(0, 16)})`);
         }

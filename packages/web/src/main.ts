@@ -1,9 +1,10 @@
-import "./styles.css";
 import type { DeviceBuildIR } from "@matterforge/sdk";
 import { DslEvaluator } from "./dsl/client.ts";
 import type { Diagnostic } from "./dsl/evaluate.ts";
-import { tokenFromHash } from "./ota/fabric.ts";
+import { FabricClient, tokenFromHash, type FabricNode } from "./ota/fabric.ts";
+import { homeAssistantHost } from "./ota/host.ts";
 import { deviceStatus, LAN_PUSH_HINT, lanPushAvailable, pushOta, requireFirmwareFeatures } from "./ota/lan-push.ts";
+import { OpenProject, ProjectsClient } from "./projects.ts";
 import { detectSupport, webSerialHint } from "./serial/compat.ts";
 import { flashImages, FULL_FLASH_LAYOUT, nvsEraseImage, type FlashImage } from "./serial/flasher.ts";
 import { SerialLink } from "./serial/link.ts";
@@ -12,6 +13,7 @@ import {
     exportKey,
     generateProjectKey,
     importKey,
+    keepKeysOn,
     loadProjectKey,
     nextBundleSeq,
     regeneratePairingCredentials,
@@ -34,9 +36,11 @@ import { renderReport, renderSteps, type StepState } from "./ui/build-panel.ts";
 import { SerialConsole } from "./ui/console.ts";
 import { DevicesTab } from "./ui/devices.ts";
 import { $, clear, h } from "./ui/dom.ts";
+import { Home } from "./ui/home.ts";
 import { MfWasm } from "./wasm/mf-wasm.ts";
 import { createEditor } from "./ui/editor.ts";
 import { renderTopology } from "./ui/topology.ts";
+import { copyText } from "./util/clipboard.ts";
 import { download, errorMessage, formatBytes, toHex } from "./util/format.ts";
 import type { BuildArtifacts, BuildReport, StepId, WorkerMessage, WorkerRequest } from "./worker/protocol.ts";
 
@@ -87,6 +91,31 @@ if (!TARGETS.some(t => t.id === state.target)) {
 }
 
 /* ---------------------------------------------------------------------------------------------------------------- */
+/* server: Home Assistant, or `matterforge serve`; the public site has none                                          */
+
+const linkToken = tokenFromHash(location.hash);
+if (linkToken) {
+    store.set("serverToken", linkToken);
+    history.replaceState(null, "", location.pathname + location.search); // not into bookmarks and screenshots
+}
+const homeAssistant = homeAssistantHost();
+const serverToken = store.get("serverToken") ?? "";
+const fabric = new FabricClient(homeAssistant?.send ?? serverToken);
+const projects = new ProjectsClient(fabric);
+/** With a server that keeps projects, the editor has their files instead of templates. */
+const withProjects = !!homeAssistant || (!!serverToken && (await projects.list().then(() => true, () => false)));
+let project: OpenProject | undefined;
+/** The project has no target yet: the board and radio in its source decide. */
+let chooseTarget = false;
+/** A device that gets the running build. */
+let sendTo: { build: number; node: number } | undefined;
+/** What the signing key is kept under. */
+const keyName = () => project?.name ?? state.ir?.name;
+if (withProjects) {
+    keepKeysOn(projects);
+}
+
+/* ---------------------------------------------------------------------------------------------------------------- */
 /* editor + live evaluation                                                                                          */
 
 const evaluator = new DslEvaluator();
@@ -96,7 +125,11 @@ let evalSeq = 0;
 const editor = createEditor(
     $("#editor"),
     source => {
-        store.set(`source.${state.templateId}`, source);
+        if (withProjects) {
+            project?.edited();
+        } else {
+            store.set(`source.${state.templateId}`, source);
+        }
         scheduleEval();
     },
     () => void startBuild(),
@@ -108,6 +141,7 @@ function scheduleEval() {
 }
 
 async function runEval() {
+    clearTimeout(evalTimer);
     const seq = ++evalSeq;
     const result = await evaluator.evaluate(editor.getSource());
     if (seq !== evalSeq) {
@@ -118,6 +152,10 @@ async function runEval() {
         state.ir = result.ir;
         state.diagnostics = [];
         state.warnings = result.warnings;
+        if (chooseTarget) {
+            chooseTarget = false;
+            setTarget(defaultTarget(result.ir));
+        }
         void refreshKey();
     } else {
         state.diagnostics = result.diagnostics;
@@ -179,6 +217,11 @@ worker.onmessage = (ev: MessageEvent<WorkerMessage>) => {
                     `${r.headroomBytes !== undefined ? ` (${formatBytes(r.headroomBytes)} headroom)` : ""}, link ${r.linkMs?.toFixed(0) ?? "—"} ms, total ${(r.totalMs / 1000).toFixed(2)} s`,
             );
         }
+        if (sendTo?.build === msg.id && msg.ok) {
+            showHome();
+            devices.send(sendTo.node);
+        }
+        sendTo = undefined;
         renderFlashTab();
         renderHeader();
     }
@@ -192,11 +235,11 @@ worker.onerror = ev => {
 };
 
 async function ensureKey(): Promise<ProjectKey> {
-    const project = state.ir!.name;
-    let key = await loadProjectKey(project);
+    const name = keyName()!;
+    let key = await loadProjectKey(name);
     if (!key) {
-        key = await generateProjectKey(project);
-        sconsole.note(`generated a new Ed25519 signing key for "${project}" — export a backup from the Signing key tab`, "warn");
+        key = await generateProjectKey(name);
+        sconsole.note(`generated a new Ed25519 signing key for "${name}" — export a backup from the Signing key tab`, "warn");
     }
     state.key = key;
     renderKeysTab();
@@ -421,17 +464,144 @@ async function flash(kind: "full" | "logic" | "reset") {
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* devices on Matter                                                                                                 */
 
-const linkToken = tokenFromHash(location.hash);
-if (linkToken) {
-    store.set("serverToken", linkToken);
-    history.replaceState(null, "", location.pathname + location.search); // not into bookmarks and screenshots
-}
-const devices = new DevicesTab($("#tab-devices"), {
-    token: store.get("serverToken") ?? "",
+const home = withProjects
+    ? new Home($("#home-projects"), projects, {
+          open: name => void openProject(name),
+          changed: () => devices.render(),
+          note: homeNote,
+      })
+    : undefined;
+const devices = new DevicesTab($(home ? "#home-devices" : "#tab-devices"), {
+    client: fabric,
+    connected: !!homeAssistant || !!serverToken,
     payload: kind => (kind === "logic" ? artifact("logic.lbc") : (artifact("update.mfot") ?? artifact("update.mffw"))),
     built: () => ({ name: state.builtFor, features: state.report?.requiredFeatures ?? [] }),
-    note: (text, level) => sconsole.note(text, level),
+    note: (text, level) => (home ? homeNote(text, level) : sconsole.note(text, level)),
+    actions: home ? (node, idle) => deviceActions(home, node, idle) : undefined,
+    provisioned: async node => {
+        if (project) {
+            await projects.link(project.name, node);
+        }
+    },
 });
+
+function homeNote(text: string, level?: "warn" | "error") {
+    sconsole.note(text, level);
+    clear($("#home-note"), h("div", { class: level === "error" ? "diag errors" : level === "warn" ? "diag warnings" : "diag" }, text));
+}
+
+function deviceActions(list: Home, node: FabricNode, idle: boolean): Node[] {
+    const runs = list.projects.find(p => p.nodes.includes(node.id));
+    if (!runs) {
+        const link = async (name: string) => {
+            await projects.link(name, node.id).catch(err => homeNote(errorMessage(err), "error"));
+            await list.refresh();
+        };
+        return [
+            h(
+                "select",
+                { "aria-label": `What ${node.name} runs`, onchange: (ev: Event) => void link((ev.target as HTMLSelectElement).value) },
+                h("option", { value: "" }, "Which device.ts does it run?"),
+                list.projects.map(p => h("option", { value: p.name }, p.name)),
+            ),
+        ];
+    }
+    return [
+        h("button", { class: "btn small primary", disabled: !idle || state.building, title: "Builds it and sends the update", onclick: () => void updateDeviceOf(runs.name, node.id) }, "Update"),
+        h("button", { class: "btn small", onclick: () => void openProject(runs.name) }, `Edit ${runs.name}`),
+    ];
+}
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* projects                                                                                                          */
+
+function showHome() {
+    document.body.dataset.view = "home";
+    history.replaceState(null, "", "#");
+    devices.setVisible(true);
+    void home?.refresh();
+}
+
+function showEditor(name: string) {
+    document.body.dataset.view = "ide";
+    history.replaceState(null, "", `#/${name}`);
+    devices.setVisible(false);
+}
+
+/** False if something is still to be saved or built. */
+async function closeProject(): Promise<boolean> {
+    if (state.building) {
+        homeNote("a build is running: wait for it to finish", "warn");
+        return false;
+    }
+    try {
+        await project?.close();
+    } catch (err) {
+        if (!confirm(`device.ts of "${project?.name}" is not saved: ${errorMessage(err)}\n\nDiscard the changes?`)) {
+            return false;
+        }
+    }
+    project = undefined;
+    return true;
+}
+
+async function openProject(name: string): Promise<boolean> {
+    if (project?.name === name) {
+        showEditor(name);
+        return true;
+    }
+    if (!(await closeProject())) {
+        return false;
+    }
+    let source;
+    try {
+        source = await projects.read(name);
+    } catch (err) {
+        homeNote(errorMessage(err), "error");
+        return false;
+    }
+    Object.assign(state, { ir: undefined, key: undefined, artifacts: undefined, report: undefined, builtFor: undefined, fctry: undefined, error: undefined, log: [] });
+    state.steps = new Map();
+    clear($("#home-note"));
+    $("#file").textContent = `${name}/device.ts`;
+    const known = TARGETS.find(t => t.id === source.target);
+    chooseTarget = !known;
+    if (known) {
+        setTarget(known.id, false);
+    }
+    project = new OpenProject(projects, source, {
+        getSource: () => editor.getSource(),
+        setSource: text => editor.setSource(text),
+        keepMine: file => confirm(`${file}/device.ts was also changed elsewhere.\n\nOK keeps your version. Cancel loads the other one; undo brings yours back.`),
+        state: (text, bad) => {
+            $("#save-state").textContent = text;
+            $("#save-state").classList.toggle("bad-text", !!bad);
+        },
+    });
+    showEditor(name);
+    renderBuildTab();
+    renderFlashTab();
+    renderKeysTab();
+    renderHeader();
+    await runEval();
+    return true;
+}
+
+async function updateDeviceOf(name: string, node: number) {
+    if (!(await openProject(name))) {
+        return;
+    }
+    await runEval();
+    if (state.ir && !state.building) {
+        sendTo = { build: state.buildId + 1, node };
+        await startBuild();
+    }
+}
+
+/** The plain SDK for the board and radio in the source. */
+function defaultTarget(ir: DeviceBuildIR): TargetId {
+    return (TARGETS.find(t => ir.board.startsWith(t.chip) && t.radio === ir.radio) ?? TARGETS[0]).id;
+}
 
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* rendering                                                                                                         */
@@ -594,8 +764,8 @@ function renderFlashTab() {
                 h(
                     "div",
                     { class: "qr-meta" },
-                    h("div", { class: "qr-manual-row" }, h("span", { class: "qr-manual" }, manualFormatted), h("button", { class: "btn small ghost", onclick: () => void navigator.clipboard.writeText(manualRaw) }, "Copy")),
-                    h("div", { class: "qr-payload-row" }, h("code", { class: "mono small" }, qrPayload), h("button", { class: "btn small ghost", onclick: () => void navigator.clipboard.writeText(qrPayload) }, "Copy")),
+                    h("div", { class: "qr-manual-row" }, h("span", { class: "qr-manual" }, manualFormatted), h("button", { class: "btn small ghost", onclick: () => void copyText(manualRaw) }, "Copy")),
+                    h("div", { class: "qr-payload-row" }, h("code", { class: "mono small" }, qrPayload), h("button", { class: "btn small ghost", onclick: () => void copyText(qrPayload) }, "Copy")),
                     h(
                         "div",
                         { class: "dim small mono" },
@@ -731,14 +901,14 @@ function renderFlashTab() {
 
 function renderKeysTab() {
     const key = state.key;
-    const project = state.ir?.name;
+    const name = state.ir && keyName();
     const exportBackup = () => {
         if (key) {
             download(`${key.project}.matterforge-key.json`, JSON.stringify(exportKey(key), null, 2), "application/json");
         }
     };
     const importBackup = () => {
-        if (!project) {
+        if (!name) {
             return;
         }
         const input = h("input", { type: "file", accept: ".json,.key,application/json,text/plain" });
@@ -748,8 +918,8 @@ function renderKeysTab() {
                 return;
             }
             try {
-                state.key = await importKey(project, await file.text());
-                sconsole.note(`imported the signing key for "${project}" (public ${toHex(state.key.publicKey).slice(0, 16)}…)`);
+                state.key = await importKey(name, await file.text());
+                sconsole.note(`imported the signing key for "${name}" (public ${toHex(state.key.publicKey).slice(0, 16)}…)`);
             } catch (err) {
                 sconsole.note(`key import failed: ${errorMessage(err)}`, "error");
             }
@@ -758,13 +928,13 @@ function renderKeysTab() {
         input.click();
     };
     const regenerate = async () => {
-        if (!project) {
+        if (!name) {
             return;
         }
-        if (key && !confirm(`Replace the signing key of "${project}"? Devices provisioned with the current public key will reject every new bundle until re-flashed (fctry.bin). Export a backup first.`)) {
+        if (key && !confirm(`Replace the signing key of "${name}"? Devices provisioned with the current public key will reject every new bundle until re-flashed (fctry.bin). Export a backup first.`)) {
             return;
         }
-        state.key = await generateProjectKey(project);
+        state.key = await generateProjectKey(name);
         renderKeysTab();
     };
     clear(
@@ -772,44 +942,45 @@ function renderKeysTab() {
         h(
             "div",
             { class: "keys" },
-            h("h2", null, `Ed25519 signing key${project ? ` · ${project}` : ""}`),
+            h("h2", null, `Ed25519 signing key${name ? ` · ${name}` : ""}`),
             h(
                 "div",
                 { class: "dim small" },
-                "Signs logic.lbc and the OTA envelopes; the public half goes into fctry.bin. Stored in this browser's IndexedDB per project — ",
+                "Signs logic.lbc and the OTA envelopes; the public half goes into fctry.bin. ",
+                withProjects ? `Kept on the server, in ${name ?? "the folder"}/.matterforge — ` : "Stored in this browser's IndexedDB per project — ",
                 h("b", null, "export a backup"),
-                ": clearing site data must never lock your devices out of OTA. Backups also import into the CLI (`signing_key_hex` is the `.matterforge/signing.key` format).",
+                `: ${withProjects ? "without it," : "clearing site data must never lock"} your devices ${withProjects ? "take no more updates" : "out of OTA"}. Backups also import into the CLI (signing_key_hex is the .matterforge/signing.key format).`,
             ),
-            !project ? h("div", { class: "diag" }, "Fix device.ts first: keys are per device name.") : null,
+            !name ? h("div", { class: "diag" }, "Fix device.ts first: keys are per device name.") : null,
             key
                 ? h(
                       "dl",
                       { class: "kv" },
                       h("dt", null, "public key"),
-                      h("dd", { class: "mono" }, toHex(key.publicKey), " ", h("button", { class: "btn small ghost", onclick: () => navigator.clipboard.writeText(toHex(key.publicKey)) }, "copy")),
+                      h("dd", { class: "mono" }, toHex(key.publicKey), " ", h("button", { class: "btn small ghost", onclick: () => copyText(toHex(key.publicKey)) }, "copy")),
                       h("dt", null, "created"),
                       h("dd", null, new Date(key.createdAt).toLocaleString()),
                       h("dt", null, "last bundle_seq"),
                       h("dd", { class: "mono" }, String(key.lastBundleSeq || "—")),
                   )
-                : project
+                : name
                   ? h("div", { class: "diag" }, "No key yet: one is generated on the first build, or import a backup.")
                   : null,
             h(
                 "div",
                 { class: "flash-actions" },
                 h("button", { class: "btn", disabled: !key, onclick: exportBackup }, "Export JSON"),
-                h("button", { class: "btn", disabled: !project, onclick: importBackup }, "Import JSON / signing.key"),
-                h("button", { class: "btn ghost", disabled: !project, onclick: () => void regenerate() }, key ? "Generate new key…" : "Generate key"),
+                h("button", { class: "btn", disabled: !name, onclick: importBackup }, "Import JSON / signing.key"),
+                h("button", { class: "btn ghost", disabled: !name, onclick: () => void regenerate() }, key ? "Generate new key…" : "Generate key"),
             ),
         ),
     );
 }
 
 async function refreshKey() {
-    const project = state.ir?.name;
-    if (project && state.key?.project !== project) {
-        state.key = await loadProjectKey(project).catch(() => undefined);
+    const name = keyName();
+    if (name && state.key?.project !== name) {
+        state.key = await loadProjectKey(name).catch(() => undefined);
         renderKeysTab();
         renderFlashTab();
     }
@@ -833,9 +1004,13 @@ function populateSelects() {
     target.onchange = () => setTarget(target.value as TargetId);
 }
 
-function setTarget(id: TargetId) {
+function setTarget(id: TargetId, save = true) {
     state.target = id;
-    store.set("target", id);
+    if (!withProjects) {
+        store.set("target", id);
+    } else if (save && project) {
+        void projects.setTarget(project.name, id).catch(err => sconsole.note(`the target is not saved: ${errorMessage(err)}`, "error"));
+    }
     ($("#target") as HTMLSelectElement).value = id;
     state.sdkStatus = "";
     send({ type: "warmup", target: id });
@@ -862,16 +1037,34 @@ if (!support.webSerial) {
 }
 
 populateSelects();
-loadTemplate(state.templateId);
-setTarget(state.target);
-renderBuildTab();
-renderFlashTab();
-renderKeysTab();
-if (linkToken) {
-    selectTab("devices");
+if (homeAssistant) {
+    $("#ha-menu").hidden = false;
+    $("#ha-menu").onclick = () => homeAssistant.toggleMenu();
+}
+if (withProjects) {
+    for (const id of ["#template-field", "#reset-template", "#devices-tab"]) {
+        $(id).hidden = true;
+    }
+    $("#back").hidden = false;
+    $("#back").onclick = () => showHome();
+    window.addEventListener("beforeunload", () => void project?.flush().catch(() => undefined));
+    const name = /^#\/([\w.-]+)$/.exec(location.hash)?.[1];
+    showHome();
+    if (name) {
+        await openProject(name);
+    }
+} else {
+    loadTemplate(state.templateId);
+    setTarget(state.target);
+    renderBuildTab();
+    renderFlashTab();
+    renderKeysTab();
+    if (linkToken) {
+        selectTab("devices");
+    }
 }
 void ed25519Supported().then(ok => {
-    if (!ok) {
+    if (!ok && !withProjects) {
         sconsole.note("This browser's WebCrypto has no Ed25519: signing keys cannot be generated here (Chrome 137+, Firefox 129+, Safari 17+).", "error");
     }
 });

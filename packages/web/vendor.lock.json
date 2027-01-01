@@ -1,0 +1,249 @@
+{
+  "libraries": {
+    "@codemirror/autocomplete": "/@codemirror/autocomplete@6.20.4/es2022/autocomplete.mjs",
+    "@codemirror/commands": "/@codemirror/commands@6.11.2/es2022/commands.mjs",
+    "@codemirror/lang-javascript": "/@codemirror/lang-javascript@6.2.5/es2022/lang-javascript.mjs",
+    "@codemirror/language": "/@codemirror/language@6.13.1/es2022/language.mjs",
+    "@codemirror/lint": "/@codemirror/lint@6.9.8/es2022/lint.mjs",
+    "@codemirror/search": "/@codemirror/search@6.7.3/es2022/search.mjs",
+    "@codemirror/state": "/@codemirror/state@6.7.6/es2022/state.mjs",
+    "@codemirror/theme-one-dark": "/@codemirror/theme-one-dark@6.1.3/es2022/theme-one-dark.mjs",
+    "@codemirror/view": "/@codemirror/view@6.44.2/es2022/view.mjs",
+    "@matter/model": "/@matter/model@0.18.1/es2022/model.bundle.mjs",
+    "esptool-js": "/esptool-js@0.7.1/es2022/esptool-js.mjs",
+    "qrcode": "/qrcode@1.5.4/es2022/qrcode.mjs",
+    "sucrase": "/sucrase@3.35.1/es2022/sucrase.bundle.mjs",
+    "es-module-lexer": "/es-module-lexer@3.0.5/dist/lexer.js?raw"
+  },
+  "modules": {
+    "/@codemirror/autocomplete@6.20.4/es2022/autocomplete.mjs": {
+      "sha256": "d29bcae86920cd6e68d115e65d9913599eb49b6fa3e068debc930654c81aed73",
+      "imports": {
+        "/@codemirror/state@^6.0.0?target=es2022": "/@codemirror/state@6.7.6/es2022/state.mjs",
+        "/@codemirror/view@^6.17.0?target=es2022": "/@codemirror/view@6.44.2/es2022/view.mjs",
+        "/@codemirror/language@^6.0.0?target=es2022": "/@codemirror/language@6.13.1/es2022/language.mjs"
+      }
+    },
+    "/@codemirror/commands@6.11.2/es2022/commands.mjs": {
+      "sha256": "89b4d1cbb6e515c6990ef5043bde757701051943133f65551c770fe7bccb3894",
+      "imports": {
+        "/@codemirror/state@^6.7.0?target=es2022": "/@codemirror/state@6.7.6/es2022/state.mjs",
+        "/@codemirror/view@^6.27.0?target=es2022": "/@codemirror/view@6.44.2/es2022/view.mjs",
+        "/@codemirror/language@^6.0.0?target=es2022": "/@codemirror/language@6.13.1/es2022/language.mjs",
+        "/@lezer/common@^1.1.0?target=es2022": "/@lezer/common@1.5.7/es2022/common.mjs"
+      }
+    },
+    "/@codemirror/lang-javascript@6.2.5/es2022/lang-javascript.mjs": {
+      "sha256": "c81acb4f12657c38dfe77603c53623323611542e9ced3fc36861887ecf5b1568",
+      "imports": {
+        "/@lezer/javascript@^1.0.0?target=es2022": "/@lezer/javascript@1.5.8/es2022/javascript.mjs",
+        "/@codemirror/language@^6.6.0?target=es2022": "/@codemirror/language@6.13.1/es2022/language.mjs",
+        "/@codemirror/state@^6.0.0?target=es2022": "/@codemirror/state@6.7.6/es2022/state.mjs",
+        "/@codemirror/view@^6.17.0?target=es2022": "/@codemirror/view@6.44.2/es2022/view.mjs",
+        "/@codemirror/autocomplete@^6.0.0?target=es2022": "/@codemirror/autocomplete@6.20.4/es2022/autocomplete.mjs",
+        "/@lezer/common@^1.0.0?target=es2022": "/@lezer/common@1.5.7/es2022/common.mjs"
+      }
+    },
+    "/@codemirror/language@6.13.1/es2022/language.mjs": {
+      "sha256": "87ece00cb6f489cb910b94ab0dbd11824e5b5763da9f77043d1b73f45b14d73e",
+      "imports": {
+        "/@lezer/common@^1.5.0?target=es2022": "/@lezer/common@1.5.7/es2022/common.mjs",
+        "/@codemirror/state@^6.0.0?target=es2022": "/@codemirror/state@6.7.6/es2022/state.mjs",
+        "/@codemirror/view@^6.23.0?target=es2022": "/@codemirror/view@6.44.2/es2022/view.mjs",
+        "/@lezer/highlight@^1.0.0?target=es2022": "/@lezer/highlight@1.2.5/es2022/highlight.mjs",
+        "/style-mod@^4.0.0?target=es2022": "/style-mod@4.1.5/es2022/style-mod.mjs",
+        "/@codemirror/streamparser@^6.0.0?target=es2022": "/@codemirror/streamparser@6.0.0/es2022/streamparser.mjs"
+      }
+    },
+    "/@codemirror/lint@6.9.8/es2022/lint.mjs": {
+      "sha256": "01f583b674266bfb332e37b13bc59e0144ac205896039ddc76a67e77286a2f0c",
+      "imports": {
+        "/@codemirror/view@^6.42.0?target=es2022": "/@codemirror/view@6.44.2/es2022/view.mjs",
+        "/@codemirror/state@^6.0.0?target=es2022": "/@codemirror/state@6.7.6/es2022/state.mjs",
+        "/crelt@^1.0.5?target=es2022": "/crelt@1.0.7/es2022/crelt.mjs"
+      }
+    },
+    "/@codemirror/search@6.7.3/es2022/search.mjs": {
+      "sha256": "72d791757631c1fe8eb64144cc368bcfa68d7c81465299823e5a9261a5c5f94c",
+      "imports": {
+        "/@codemirror/view@^6.37.0?target=es2022": "/@codemirror/view@6.44.2/es2022/view.mjs",
+        "/@codemirror/state@^6.0.0?target=es2022": "/@codemirror/state@6.7.6/es2022/state.mjs",
+        "/crelt@^1.0.5?target=es2022": "/crelt@1.0.7/es2022/crelt.mjs"
+      }
+    },
+    "/@codemirror/state@6.7.6/es2022/state.mjs": {
+      "sha256": "93b97d1245de655e919599759e1d5ba7645f09c5a29482eca13b2793a84ee093",
+      "imports": {
+        "/@marijn/find-cluster-break@^1.0.0?target=es2022": "/@marijn/find-cluster-break@1.0.4/es2022/find-cluster-break.mjs"
+      }
+    },
+    "/@codemirror/streamparser@6.0.0/es2022/streamparser.mjs": {
+      "sha256": "11954889032ec52e394bd700c0669802df4c6e5d8787d663eef0f27bbcf339f1",
+      "imports": {}
+    },
+    "/@codemirror/theme-one-dark@6.1.3/es2022/theme-one-dark.mjs": {
+      "sha256": "26b42d887c2d6d46bb6ac4aa59dd7fa74a40fe32dedb33bb3b048f5528588cdc",
+      "imports": {
+        "/@codemirror/view@^6.0.0?target=es2022": "/@codemirror/view@6.44.2/es2022/view.mjs",
+        "/@codemirror/language@^6.0.0?target=es2022": "/@codemirror/language@6.13.1/es2022/language.mjs",
+        "/@lezer/highlight@^1.0.0?target=es2022": "/@lezer/highlight@1.2.5/es2022/highlight.mjs"
+      }
+    },
+    "/@codemirror/view@6.44.2/es2022/view.mjs": {
+      "sha256": "536f7444113da016d16325cae17a1484a688c7865262f2691965989c9df69bbc",
+      "imports": {
+        "/@codemirror/state@^6.7.0?target=es2022": "/@codemirror/state@6.7.6/es2022/state.mjs",
+        "/style-mod@^4.1.0?target=es2022": "/style-mod@4.1.5/es2022/style-mod.mjs",
+        "/w3c-keyname@^2.2.4?target=es2022": "/w3c-keyname@2.2.8/es2022/w3c-keyname.mjs",
+        "/crelt@^1.0.6?target=es2022": "/crelt@1.0.7/es2022/crelt.mjs"
+      }
+    },
+    "/@lezer/common@1.5.7/es2022/common.mjs": {
+      "sha256": "c3c7a0e5dd249645838ef79e4a2889c541aa18c9a4e65a4720a8de92628404ca",
+      "imports": {}
+    },
+    "/@lezer/highlight@1.2.5/es2022/highlight.mjs": {
+      "sha256": "521d3c85743b2eed95beaad7ba1bf93d6bfd8fc96d5a38cd197e1b46a7c0dec6",
+      "imports": {
+        "/@lezer/common@^1.3.0?target=es2022": "/@lezer/common@1.5.7/es2022/common.mjs"
+      }
+    },
+    "/@lezer/javascript@1.5.8/es2022/javascript.mjs": {
+      "sha256": "8077490c36543bd24a3285d9a77278c906d16f2167ab4197387625dafe3ccd33",
+      "imports": {
+        "/@lezer/lr@^1.3.0?target=es2022": "/@lezer/lr@1.4.14/es2022/lr.mjs",
+        "/@lezer/highlight@^1.1.3?target=es2022": "/@lezer/highlight@1.2.5/es2022/highlight.mjs"
+      }
+    },
+    "/@lezer/lr@1.4.14/es2022/lr.mjs": {
+      "sha256": "062213cd4a8531b48a56de041a64e3abe4e3ae96849686faab04821f8a6b0a5c",
+      "imports": {
+        "/node/process.mjs": "/node/process.mjs",
+        "/@lezer/common@^1.0.0?target=es2022": "/@lezer/common@1.5.7/es2022/common.mjs"
+      }
+    },
+    "/@marijn/find-cluster-break@1.0.4/es2022/find-cluster-break.mjs": {
+      "sha256": "ee018b336697714f75221a980a3b9951f734f7b2748b0210099badaf4d011795",
+      "imports": {}
+    },
+    "/@matter/model@0.18.1/es2022/model.bundle.mjs": {
+      "sha256": "7db2b8f22827b0868e9e687315a3f2ee45150edc980daed7128efb8e6c55d386",
+      "imports": {}
+    },
+    "/atob-lite@2.0.0/es2022/atob-lite.mjs": {
+      "sha256": "adf0e618538bc1a31e6aced9300ffbc2bb83c214c8d0594f25cebbd482bf8617",
+      "imports": {}
+    },
+    "/crelt@1.0.7/es2022/crelt.mjs": {
+      "sha256": "4bd8ed290f875296a8c9320a0daecf97b4d1ae9a89c6e39d4eb05959767dd9a5",
+      "imports": {}
+    },
+    "/dijkstrajs@1.0.3/es2022/dijkstrajs.mjs": {
+      "sha256": "9b67eef6735999e48f6d65584bda995e13231defe9f1b39061d144caefdc639f",
+      "imports": {}
+    },
+    "/es-module-lexer@3.0.5/dist/lexer.js?raw": {
+      "sha256": "cfe8fe8d54b1f638afb7cc6c6203220933f8a34a24a5dd70f20eff0b78a8dbb9",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/es2022/esptool-js.mjs": {
+      "sha256": "2dd9e6ea84e7fc114d24ab477158b16d83aaf7ff74fc2c93157b3c70e0bea9f4",
+      "imports": {
+        "/pako@^2.1.0?target=es2022": "/pako@2.2.0/es2022/pako.mjs",
+        "/atob-lite@^2.0.0?target=es2022": "/atob-lite@2.0.0/es2022/atob-lite.mjs",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32.json?module",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c2.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c2.json?module",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c3.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c3.json?module",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c5.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c5.json?module",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c6.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c6.json?module",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c61.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c61.json?module",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32h2.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32h2.json?module",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32h4.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32h4.json?module",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32p4-rev1.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32p4-rev1.json?module",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32p4.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32p4.json?module",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32s2.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32s2.json?module",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32s3.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32s3.json?module",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32s31.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32s31.json?module",
+        "/esptool-js@0.7.1/lib/targets/stub_flasher/esp8266.json?module": "/esptool-js@0.7.1/lib/targets/stub_flasher/esp8266.json?module"
+      }
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32.json?module": {
+      "sha256": "013dc9ea822a95cc5b4099a23e53d1a72b8b622d5b3bc9d09ff95a90866e222c",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c2.json?module": {
+      "sha256": "e9f5a796743d077cc168d59ee53bf6ab21d1127bce58bf8b747f9ec5cf9ed1e4",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c3.json?module": {
+      "sha256": "dd5ec6d7a823bc71e05d271b6ba83d2837059229839367f3ae373f3354abe17f",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c5.json?module": {
+      "sha256": "6b38b68c12dece459936852883261dc231b96e9aa8c108c18a25c9a9688f7cb7",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c6.json?module": {
+      "sha256": "c71d145c43c1cce32ea9d73c1f6fea2902829f00f4d0ee6798308ecb7e416d49",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32c61.json?module": {
+      "sha256": "6c7ca37d3254dd5b611fe8aca88110b9022750bc6b7e304ad65667ed9ed48ae2",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32h2.json?module": {
+      "sha256": "eb94f7e394aebfe90274240db4d4c744d0fe0d4b1347c4d4d61da43735bc4c84",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32h4.json?module": {
+      "sha256": "a4c66f9f46836414deeb74aa09511e9c711969bdd48407104db0a3290081a6a6",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32p4-rev1.json?module": {
+      "sha256": "ca2cc5c5373bf4238b17dd5d218fd2848158e92d2354706b47f1dcabe036b810",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32p4.json?module": {
+      "sha256": "ef35f698b11f91d2620879d52b1c0366fcfbc6ad0dfcb8dc34f875f7f326e3d2",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32s2.json?module": {
+      "sha256": "1643d2f9fa9e283ffc3123827136d34b6816fd43cdfc968600475ebafba2bade",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32s3.json?module": {
+      "sha256": "49131752f58ee366d33719baff6f7d2f3f644935613924869bed5e6d164001a1",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp32s31.json?module": {
+      "sha256": "f09ff548e0df3d5a039b77804e6f03d8e6dc59ccbf1e7abe4283a1e09e1a6457",
+      "imports": {}
+    },
+    "/esptool-js@0.7.1/lib/targets/stub_flasher/esp8266.json?module": {
+      "sha256": "24d96bdab8ab2d9a6e9d0511bc9cee5015e2b06736726252bafd8f892f44a55d",
+      "imports": {}
+    },
+    "/pako@2.2.0/es2022/pako.mjs": {
+      "sha256": "d37484edfbb2c2c6e45c32a0093c769f2b98f6a1edfed9e7aa482038aea5b118",
+      "imports": {}
+    },
+    "/qrcode@1.5.4/es2022/qrcode.mjs": {
+      "sha256": "94d939b581005a9027ace8864e4f3c6edffdbb0dcdcaf7a23601956ef925cccc",
+      "imports": {
+        "/dijkstrajs@^1.0.1?target=es2022": "/dijkstrajs@1.0.3/es2022/dijkstrajs.mjs"
+      }
+    },
+    "/style-mod@4.1.5/es2022/style-mod.mjs": {
+      "sha256": "14ab3fcbf15f7b3fc402e92594d1e51bddbe4d69f0f674d699f5ed773e1b5b14",
+      "imports": {}
+    },
+    "/sucrase@3.35.1/es2022/sucrase.bundle.mjs": {
+      "sha256": "b31cd4d8cbefaa032028067d6df0a7547582cff910aef682ec12f78da4ee821a",
+      "imports": {}
+    },
+    "/w3c-keyname@2.2.8/es2022/w3c-keyname.mjs": {
+      "sha256": "99a47c27230eb51799d1b8dc53b17f50b46aae275423c9a19e5a1dbb0cce787a",
+      "imports": {}
+    }
+  }
+}

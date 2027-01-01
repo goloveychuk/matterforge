@@ -1,6 +1,6 @@
 /**
  * Client of `matterforge serve` (crates/mf-cli/src/serve.rs): devices on MatterForge's own Matter fabric. The server is
- * on the same origin, or behind Vite's proxy with `npm run dev`; the public site has none.
+ * on the same origin, or behind the proxy of `node build.ts --serve`; the public site has none.
  */
 
 import { fromHex } from "../util/format.ts";
@@ -57,33 +57,42 @@ export function tokenFromHash(hash: string): string | undefined {
     return /^#token=([0-9a-f]{32})$/.exec(hash)?.[1];
 }
 
-export class FabricClient {
-    readonly #token: string;
+/** Sends a request to the API. `path` is what follows `/api/`. */
+export type Send = (path: string, init: RequestInit) => Promise<Response>;
 
-    constructor(token: string) {
-        this.#token = token;
+const withToken = (token: string): Send => (path, init) => fetch(`/api/${path}`, { ...init, headers: { Authorization: `Bearer ${token}` } });
+
+export class FabricClient {
+    readonly #send: Send;
+
+    /** With the token of the server, or through a page that signs the requests in. */
+    constructor(access: string | Send) {
+        this.#send = typeof access === "string" ? withToken(access) : access;
     }
 
-    nodes = () => this.#call<FabricNode[]>("GET", "nodes");
+    nodes = () => this.call<FabricNode[]>("GET", "nodes");
     /** Membership of the fabric for a board that is about to be flashed. It has a private key, which the server does not keep. */
-    provision = async (mac: string, name: string) => fromHex((await this.#call<{ identity: string }>("POST", "provision", JSON.stringify({ mac, name }))).identity);
-    status = (id: number) => this.#call<NodeStatus>("GET", `nodes/${id}`);
-    pair = (code: string, name: string) => this.#call<{ id: number; name: string }>("POST", "nodes", JSON.stringify({ code, name }));
+    provision = async (mac: string, name: string) => {
+        const made = await this.call<{ id: number; identity: string }>("POST", "provision", JSON.stringify({ mac, name }));
+        return { id: made.id, identity: fromHex(made.identity) };
+    };
+    status = (id: number) => this.call<NodeStatus>("GET", `nodes/${id}`);
+    pair = (code: string, name: string) => this.call<{ id: number; name: string }>("POST", "nodes", JSON.stringify({ code, name }));
     /** `forget`: only here, for a device that no longer exists. */
-    remove = (id: number, forget = false) => this.#call<unknown>("DELETE", `nodes/${id}${forget ? "?forget=1" : ""}`);
+    remove = (id: number, forget = false) => this.call<unknown>("DELETE", `nodes/${id}${forget ? "?forget=1" : ""}`);
     /** A signed MTLG (logic.lbc), MFFW or MFOT. */
-    push = (id: number, payload: Uint8Array) => this.#call<{ id: number }>("POST", `nodes/${id}/push`, payload as Uint8Array<ArrayBuffer>);
-    openPairing = (id: number, minutes: number) => this.#call<PairingWindow>("POST", `nodes/${id}/pairing`, JSON.stringify({ minutes }));
-    closePairing = (id: number) => this.#call<unknown>("DELETE", `nodes/${id}/pairing`);
+    push = (id: number, payload: Uint8Array) => this.call<{ id: number }>("POST", `nodes/${id}/push`, payload as Uint8Array<ArrayBuffer>);
+    openPairing = (id: number, minutes: number) => this.call<PairingWindow>("POST", `nodes/${id}/pairing`, JSON.stringify({ minutes }));
+    closePairing = (id: number) => this.call<unknown>("DELETE", `nodes/${id}/pairing`);
 
-    async #call<T>(method: string, path: string, body?: BodyInit): Promise<T> {
+    async call<T>(method: string, path: string, body?: BodyInit): Promise<T> {
         let res: Response;
         try {
-            res = await fetch(`/api/${path}`, { method, body, cache: "no-store", headers: { Authorization: `Bearer ${this.#token}` } });
+            res = await this.#send(path, { method, body, cache: "no-store" });
         } catch {
             throw new FabricError("offline", "matterforge serve does not answer");
         }
-        // A static host answers with a page of its own, and Vite's proxy with an empty one
+        // A static host answers with a page of its own, and the proxy of build.ts with an empty one
         const json = res.headers.get("Content-Type")?.startsWith("application/json");
         if (!json) {
             throw new FabricError("offline", "matterforge serve is not running");

@@ -17,6 +17,8 @@ use mf_matter::{Fabric, Node, NodeId, PushId, PushState};
 use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server};
 
+use crate::projects::Projects;
+
 /// Firmware and logic together fill at most a 1,920 KiB and a 64 KiB slot.
 const MAX_BODY: u64 = 4 << 20;
 const TOKEN_FILE: &str = "serve-token";
@@ -26,12 +28,18 @@ const DEFAULT_WEB: &str = "packages/web/dist";
 pub struct ServeArgs {
     #[arg(long, default_value_t = 4180)]
     port: u16,
-    /// The built web IDE (default: ./packages/web/dist, from `npm run build` in packages/web).
+    /// The built web IDE (default: ./packages/web/dist, from `node packages/web/build.ts`).
     #[arg(long)]
     web: Option<PathBuf>,
     /// Where the keys of the fabric are kept (default: $MATTERFORGE_HOME/fabric or ~/.matterforge/fabric).
     #[arg(long)]
     fabric_dir: Option<PathBuf>,
+    /// Edit the devices in this directory, one folder with a device.ts each, instead of templates kept by the browser.
+    #[arg(long)]
+    projects: Option<PathBuf>,
+    /// Stop when standard input closes, so that the server never outlives the program that started it.
+    #[arg(long)]
+    exit_with_stdin: bool,
 }
 
 pub fn run(args: ServeArgs) -> Result<()> {
@@ -47,6 +55,13 @@ pub fn run(args: ServeArgs) -> Result<()> {
         Some(web) => Some(web),
         None => Some(PathBuf::from(DEFAULT_WEB)).filter(|web| web.join("index.html").is_file()),
     };
+    if args.exit_with_stdin {
+        std::thread::spawn(|| {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            std::process::exit(0);
+        });
+    }
+    let projects = args.projects.as_deref().map(Projects::open).transpose()?;
     let fabric = Fabric::open(&dir)?;
     let token = token(&dir)?;
     let server = Server::http((Ipv4Addr::LOCALHOST, args.port))
@@ -56,7 +71,7 @@ pub fn run(args: ServeArgs) -> Result<()> {
     if web.is_some() {
         println!("open        http://localhost:{}/#token={token}", args.port);
     } else {
-        println!("web IDE     not built: run `npm run build` in packages/web, or `npm run dev` there and open");
+        println!("web IDE     not built: run `node packages/web/build.ts`, or that with --serve and open");
         println!("            http://localhost:5173/#token={token}");
     }
     println!("Keep that link to yourself: it controls the devices. Ctrl+C stops the server.");
@@ -65,6 +80,7 @@ pub fn run(args: ServeArgs) -> Result<()> {
         fabric,
         token,
         web,
+        projects,
         pushes: Mutex::default(),
     });
     for request in server.incoming_requests() {
@@ -102,6 +118,7 @@ struct Api {
     fabric: Fabric,
     token: String,
     web: Option<PathBuf>,
+    projects: Option<Projects>,
     /// The last push to each device, for pages that are opened later.
     pushes: Mutex<HashMap<NodeId, PushId>>,
 }
@@ -211,6 +228,9 @@ impl Api {
                     _ => None,
                 }
             }
+            ["projects", ref rest @ ..] => {
+                return self.projects.as_ref()?.route(method, rest, &body);
+            }
             ["provision"] if *method == Method::Post => return Some(self.provision(&body)),
             ["nodes", id] => (id.parse().ok()?, ""),
             ["nodes", id, action] => (id.parse().ok()?, action),
@@ -218,8 +238,7 @@ impl Api {
         };
         Some(match (method, action) {
             (Method::Get, "") => self.status(id),
-            (Method::Delete, "") if forget => self.fabric.forget(id).map(|()| json!({})),
-            (Method::Delete, "") => self.fabric.remove(id).map(|()| json!({})),
+            (Method::Delete, "") => self.remove(id, forget),
             (Method::Post, "push") => self.push(id, body),
             (Method::Post, "pairing") => self.open_pairing(id, &body),
             (Method::Delete, "pairing") => self.fabric.close_pairing(id).map(|()| json!({})),
@@ -240,6 +259,18 @@ impl Api {
             json!({ "id": node.id, "name": node.name, "joined": node.joined, "push": push })
         };
         self.fabric.nodes().iter().map(describe).collect()
+    }
+
+    fn remove(&self, id: NodeId, forget: bool) -> Result<Value> {
+        if forget {
+            self.fabric.forget(id)?;
+        } else {
+            self.fabric.remove(id)?;
+        }
+        if let Some(projects) = &self.projects {
+            projects.unlink(id)?;
+        }
+        Ok(json!({}))
     }
 
     fn pair(&self, body: &[u8]) -> Result<Value> {
@@ -309,7 +340,7 @@ impl Api {
         let Some(web) = &self.web else {
             return Reply::error(
                 404,
-                "the web IDE is not built: run `npm run build` in packages/web",
+                "the web IDE is not built: run `node packages/web/build.ts`",
             );
         };
         let relative = match path.trim_start_matches('/') {
@@ -381,6 +412,7 @@ mod tests {
             fabric,
             token: token(&keys).unwrap(),
             web: Some(web),
+            projects: None,
             pushes: Mutex::default(),
         }
     }

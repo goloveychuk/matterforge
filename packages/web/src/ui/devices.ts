@@ -1,6 +1,7 @@
 /** The Devices tab: devices on MatterForge's own Matter fabric, through `matterforge serve`. */
 
 import { describeApps, describePush, FabricClient, FabricError, type FabricNode, type NodeStatus, type PairingWindow } from "../ota/fabric.ts";
+import { copyText } from "../util/clipboard.ts";
 import { errorMessage } from "../util/format.ts";
 import { renderQrSvg } from "../util/matter-qr.ts";
 import { clear, h } from "./dom.ts";
@@ -8,7 +9,13 @@ import { clear, h } from "./dom.ts";
 const PAIRING_MINUTES = 15;
 
 export interface DevicesDeps {
-    token: string;
+    client: FabricClient;
+    /** Whether the page has access to a server at all. */
+    connected: boolean;
+    /** With projects: what can be done with a device, instead of sending the last build. */
+    actions?(node: FabricNode, idle: boolean): Node[];
+    /** A device was made for a board that is being flashed. */
+    provisioned?(node: number): Promise<void>;
     /** What the last build can send, if anything. */
     payload(kind: "logic" | "update"): Uint8Array | undefined;
     /** The device of the last build, and the firmware features its logic cannot run without. */
@@ -42,7 +49,7 @@ export class DevicesTab {
     constructor(root: HTMLElement, deps: DevicesDeps) {
         this.#root = root;
         this.#deps = deps;
-        this.#client = new FabricClient(deps.token);
+        this.#client = deps.client;
         this.render();
     }
 
@@ -60,11 +67,13 @@ export class DevicesTab {
 
     /** What makes a board that is about to be flashed join by itself later, if the server is there to give it. */
     async provision(mac: string, name: string): Promise<Uint8Array | undefined> {
-        if (!this.#deps.token) {
+        if (!this.#deps.connected) {
             return undefined;
         }
         try {
-            return await this.#client.provision(mac, name);
+            const made = await this.#client.provision(mac, name);
+            await this.#deps.provisioned?.(made.id);
+            return made.identity;
         } catch (err) {
             this.#deps.note(`"${name}" will not join the MatterForge fabric by itself: ${errorMessage(err)}`, "warn");
             return undefined;
@@ -189,6 +198,14 @@ export class DevicesTab {
         });
     }
 
+    /** Sends the last build, once it is there. */
+    send(id: number) {
+        const node = this.#nodes.find(n => n.id === id);
+        if (node) {
+            this.#push(node, "update");
+        }
+    }
+
     #remove(node: FabricNode) {
         if (!confirm(`Take "${node.name}" off the MatterForge fabric? It stays in its other apps.`)) {
             return;
@@ -238,7 +255,7 @@ export class DevicesTab {
         const built = this.#deps.built();
         const sendable = this.#deps.payload("logic") || this.#deps.payload("update");
         return [
-            h("h2", null, "Add a device"),
+            h("h2", null, this.#deps.actions ? "Add a board that runs already" : "Add a device"),
             h(
                 "form",
                 {
@@ -253,8 +270,8 @@ export class DevicesTab {
                 h("button", { class: "btn small", disabled: this.#pairing }, this.#pairing ? "Pairing…" : "Pair"),
             ),
             h("div", { class: "dim small" }, "Pair it with Home Assistant or Apple Home first. Then use “Share device” there and enter the code here."),
-            h("h2", null, "Devices"),
-            h("div", { class: "dim small" }, sendable ? `Updates send the last build: "${built.name}".` : "Build first to send an update."),
+            h("h2", null, this.#deps.actions ? "On the MatterForge fabric" : "Devices"),
+            this.#deps.actions ? null : h("div", { class: "dim small" }, sendable ? `Updates send the last build: "${built.name}".` : "Build first to send an update."),
             this.#nodes.map(node => this.#renderNode(node)),
             this.#nodes.length ? null : h("div", { class: "empty" }, "No devices yet."),
         ];
@@ -309,8 +326,10 @@ export class DevicesTab {
             h(
                 "div",
                 { class: "flash-actions" },
-                h("button", { class: "btn small", disabled: !idle || !this.#deps.payload("logic"), onclick: () => this.#push(node, "logic") }, "Push logic"),
-                h("button", { class: "btn small", disabled: !idle || !this.#deps.payload("update"), onclick: () => this.#push(node, "update") }, "Push firmware + logic"),
+                this.#deps.actions?.(node, idle) ?? [
+                    h("button", { class: "btn small", disabled: !idle || !this.#deps.payload("logic"), onclick: () => this.#push(node, "logic") }, "Push logic"),
+                    h("button", { class: "btn small", disabled: !idle || !this.#deps.payload("update"), onclick: () => this.#push(node, "update") }, "Push firmware + logic"),
+                ],
                 card.window
                     ? null
                     : h(
@@ -348,7 +367,7 @@ export class DevicesTab {
                 h(
                     "div",
                     { class: "flash-actions" },
-                    h("button", { class: "btn small ghost", onclick: () => void navigator.clipboard.writeText(window.manualCode) }, "Copy code"),
+                    h("button", { class: "btn small ghost", onclick: () => void copyText(window.manualCode) }, "Copy code"),
                     h(
                         "button",
                         {

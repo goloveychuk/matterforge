@@ -80,6 +80,16 @@ impl Project {
                 break (passcode, u16::from_le_bytes([r[4], r[5]]) & 0x0FFF);
             }
         };
+        self.set_pairing_credentials(passcode, discriminator)?;
+        Ok((passcode, discriminator))
+    }
+
+    pub fn set_pairing_credentials(&self, passcode: u32, discriminator: u16) -> Result<()> {
+        if !mf_bundle::is_valid_matter_passcode(passcode) || discriminator > 0x0FFF {
+            bail!("not a Matter pairing code");
+        }
+        let dir = self.state_dir().join(PAIRING_DIR);
+        let path = dir.join("code");
         std::fs::create_dir_all(&dir)?;
         // Projects from before this file do not ignore it
         std::fs::write(dir.join(".gitignore"), "*\n")?;
@@ -90,7 +100,7 @@ impl Project {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
-        Ok((passcode, discriminator))
+        Ok(())
     }
 
     /// For `info`: look for `.matterforge/signing.key` next to a `logic.lbc` (build dir) or in cwd.
@@ -108,10 +118,15 @@ impl Project {
 /// Generate and persist a new key (hex seed, mode 0600 on Unix).
 pub fn write_new_key(path: &Path) -> Result<SigningKey> {
     let key = mf_bundle::generate_keypair();
+    write_key(path, &key)?;
+    Ok(key)
+}
+
+pub fn write_key(path: &Path, key: &SigningKey) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, format!("{}\n", mf_bundle::signing_key_to_hex(&key)))
+    std::fs::write(path, format!("{}\n", mf_bundle::signing_key_to_hex(key)))
         .with_context(|| path.display().to_string())?;
     #[cfg(unix)]
     {
@@ -122,7 +137,7 @@ pub fn write_new_key(path: &Path) -> Result<SigningKey> {
         path.with_extension("pub"),
         format!("{}\n", mf_bundle::verifying_key_hex(&key.verifying_key())),
     )?;
-    Ok(key)
+    Ok(())
 }
 
 /// Uses the API shared by `packages/sdk` and the SDK embedded in this binary.

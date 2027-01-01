@@ -4,6 +4,7 @@
  */
 
 import { clear, h } from "./dom.ts";
+import { copyText } from "../util/clipboard.ts";
 
 const MAX_LINES = 5000;
 // eslint-disable-next-line no-control-regex
@@ -88,7 +89,7 @@ export class SerialConsole {
                   )
                 : null,
             this.#manual ? h("span", { class: "mono" }, `manual code ${this.#manual}`) : null,
-            this.#qr ? h("button", { class: "btn small", onclick: () => navigator.clipboard.writeText(this.#qr!) }, "copy") : null,
+            this.#qr ? h("button", { class: "btn small", onclick: () => copyText(this.#qr!) }, "copy") : null,
         );
     }
 

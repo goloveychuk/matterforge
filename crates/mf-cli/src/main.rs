@@ -4,6 +4,7 @@
 mod fabric;
 mod ota;
 mod project;
+mod projects;
 mod serve;
 
 use std::path::{Path, PathBuf};

@@ -1,0 +1,18 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "MatterForge",
+        "description": "Adds a MatterForge page to the sidebar, where administrators edit, build and update their ESP32 devices. The sources are kept in the `matterforge` folder of your configuration."
+      }
+    }
+  },
+  "exceptions": {
+    "not_packaged": {
+      "message": "MatterForge has no program for {machine}. It supports aarch64 and x86_64, installed from the Marketplace."
+    },
+    "not_started": {
+      "message": "The MatterForge server did not start: {reason}"
+    }
+  }
+}

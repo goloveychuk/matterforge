@@ -23,6 +23,7 @@ mf-matter.workspace = true
 env_logger = { version = "0.11", default-features = false }
 tiny_http = { version = "0.12", default-features = false }
 getrandom = "0.4"
+sha2.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

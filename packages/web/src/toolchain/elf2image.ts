@@ -7,6 +7,7 @@
  */
 
 import { parseElf32 } from "./elf.ts";
+import { sha256 } from "../util/sha256.ts";
 
 export interface Elf2ImageOptions {
     chip: "esp32c6" | "esp32h2" | "esp32c3";
@@ -180,10 +181,6 @@ class Writer {
     result() {
         return this.buf.slice(0, this.pos);
     }
-}
-
-export async function sha256(data: Uint8Array): Promise<Uint8Array> {
-    return new Uint8Array(await crypto.subtle.digest("SHA-256", data as Uint8Array<ArrayBuffer>));
 }
 
 export async function elf2image(elfBytes: Uint8Array, options: Elf2ImageOptions): Promise<Uint8Array> {

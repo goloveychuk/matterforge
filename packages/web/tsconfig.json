@@ -3,8 +3,8 @@
   "compilerOptions": {
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "types": ["vite/client", "w3c-web-serial", "node"],
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["w3c-web-serial", "node"],
     "allowJs": false,
     "paths": {
       "@matterforge/sdk": ["../sdk/src/index.ts"],
@@ -14,5 +14,5 @@
       "@matterforge/driver-smart-switch": ["../drivers/smart-switch/index.ts"]
     }
   },
-  "include": ["src/**/*.ts", "scripts/**/*.ts", "vite.config.ts"]
+  "include": ["src/**/*.ts", "scripts/**/*.ts", "build.ts"]
 }

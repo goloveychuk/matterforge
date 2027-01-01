@@ -8,6 +8,7 @@
  */
 
 import { fromHex, toHex } from "../util/format.ts";
+import { MfWasm } from "../wasm/mf-wasm.ts";
 import {
     DEFAULT_MATTER_DISCRIMINATOR,
     DEFAULT_MATTER_PASSCODE,
@@ -31,7 +32,8 @@ export interface KeyBackup {
     format: "matterforge-signing-key";
     version: 1;
     project: string;
-    created_at: string;
+    /** ISO 8601, or Unix time in ms. */
+    created_at: string | number;
     /** `.matterforge/signing.key` contents. */
     signing_key_hex: string;
     /** 32-byte verify key provisioned into the `fctry` partition. */
@@ -39,6 +41,33 @@ export interface KeyBackup {
     last_bundle_seq: number;
     passcode?: number;
     discriminator?: number;
+}
+
+/** Keeps the keys instead of this browser, in the folders of the projects. */
+export interface KeyServer {
+    /** Makes a key if the project has none. */
+    loadKey(project: string): Promise<KeyBackup>;
+    saveKey(project: string, key: KeyBackup): Promise<KeyBackup>;
+    newKey(project: string): Promise<KeyBackup>;
+    nextSequence(project: string): Promise<number>;
+}
+
+let server: KeyServer | undefined;
+
+export function keepKeysOn(keys: KeyServer) {
+    server = keys;
+}
+
+function fromServer(project: string, key: KeyBackup): ProjectKey {
+    return {
+        project,
+        seed: fromHex(key.signing_key_hex),
+        publicKey: fromHex(key.public_key_hex),
+        createdAt: new Date(key.created_at).toISOString(),
+        lastBundleSeq: key.last_bundle_seq,
+        passcode: key.passcode ?? DEFAULT_MATTER_PASSCODE,
+        discriminator: key.discriminator ?? DEFAULT_MATTER_DISCRIMINATOR,
+    };
 }
 
 const DB = "matterforge";
@@ -65,7 +94,10 @@ async function tx<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => ID
 // PKCS#8 wrapping of a raw Ed25519 seed (RFC 8410): SEQUENCE { v0, AlgorithmIdentifier id-Ed25519, OCTET STRING { seed } }
 const PKCS8_PREFIX = fromHex("302e020100300506032b657004220420");
 
-export function ed25519Supported(): Promise<boolean> {
+export async function ed25519Supported(): Promise<boolean> {
+    if (!crypto.subtle) {
+        return false;
+    }
     return crypto.subtle
         .generateKey({ name: "Ed25519" }, false, ["sign", "verify"])
         .then(() => true)
@@ -76,6 +108,13 @@ export function ed25519Supported(): Promise<boolean> {
 export async function publicKeyFromSeed(seed: Uint8Array): Promise<Uint8Array> {
     if (seed.length !== 32) {
         throw new Error(`an Ed25519 seed is 32 bytes, got ${seed.length}`);
+    }
+    if (!crypto.subtle) {
+        const { mf, reason } = await MfWasm.load();
+        if (!mf) {
+            throw new Error(reason);
+        }
+        return mf.publicKeyFromSeed(seed);
     }
     const pkcs8 = new Uint8Array(PKCS8_PREFIX.length + 32);
     pkcs8.set(PKCS8_PREFIX);
@@ -90,6 +129,9 @@ export async function publicKeyFromSeed(seed: Uint8Array): Promise<Uint8Array> {
 }
 
 export async function generateProjectKey(project: string): Promise<ProjectKey> {
+    if (server) {
+        return fromServer(project, await server.newKey(project));
+    }
     const seed = crypto.getRandomValues(new Uint8Array(32));
     const { passcode, discriminator } = generateRandomMatterCredentials();
     const key: ProjectKey = {
@@ -106,6 +148,9 @@ export async function generateProjectKey(project: string): Promise<ProjectKey> {
 }
 
 export async function loadProjectKey(project: string): Promise<ProjectKey | undefined> {
+    if (server) {
+        return fromServer(project, await server.loadKey(project));
+    }
     const row = await tx<Partial<ProjectKey> | undefined>("readonly", s => s.get(project) as IDBRequest<Partial<ProjectKey> | undefined>);
     if (!row || !row.seed || !row.publicKey) {
         return undefined;
@@ -151,6 +196,10 @@ export async function useDefaultPairingCredentials(key: ProjectKey): Promise<Pro
 }
 
 export async function saveProjectKey(key: ProjectKey): Promise<void> {
+    if (server) {
+        await server.saveKey(key.project, exportKey(key));
+        return;
+    }
     await tx("readwrite", s => s.put(key));
 }
 
@@ -160,6 +209,10 @@ export async function listProjectKeys(): Promise<ProjectKey[]> {
 
 /** Next strictly monotonic bundle sequence for `project` (persisted before it is used). */
 export async function nextBundleSeq(key: ProjectKey): Promise<bigint> {
+    if (server) {
+        key.lastBundleSeq = await server.nextSequence(key.project);
+        return BigInt(key.lastBundleSeq);
+    }
     const seq = Math.max(key.lastBundleSeq + 1, Math.floor(Date.now() / 1000));
     key.lastBundleSeq = seq;
     await saveProjectKey(key);
@@ -213,7 +266,7 @@ export async function importKey(project: string, text: string): Promise<ProjectK
         project,
         seed,
         publicKey,
-        createdAt: backup.created_at ?? new Date().toISOString(),
+        createdAt: new Date(backup.created_at ?? Date.now()).toISOString(),
         lastBundleSeq: Math.max(backup.last_bundle_seq ?? 0, existing?.lastBundleSeq ?? 0),
         passcode: creds.passcode,
         discriminator: creds.discriminator,

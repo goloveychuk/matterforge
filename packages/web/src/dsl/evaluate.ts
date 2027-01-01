@@ -129,7 +129,7 @@ export async function evaluateDevice(source: string): Promise<EvalResult> {
     try {
         const js = await compile(source);
         moduleUrl = URL.createObjectURL(new Blob([js], { type: "text/javascript" }));
-        const mod = (await import(/* @vite-ignore */ moduleUrl)) as { default?: sdk.DeviceBuildIR };
+        const mod = (await import(moduleUrl)) as { default?: sdk.DeviceBuildIR };
         const ir = mod.default;
         if (!ir || typeof ir !== "object" || ir.schemaVersion !== sdk.IR_SCHEMA_VERSION) {
             throw new UserError("device.ts must `export default defineDevice(...)`");

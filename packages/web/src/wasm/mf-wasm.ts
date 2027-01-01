@@ -1,11 +1,10 @@
 /**
  * Typed bridge to crates/mf-wasm (wasm-bindgen `--target web` output, `mf_wasm.js` + `mf_wasm_bg.wasm`).
  *
- * The module is optional at build time: `import.meta.glob` matches nothing until it is generated, so packages/web
- * builds and runs standalone (IR diagnostics, device_manifest.o, ld.wasm link, elf2image fallbacks) and picks the
+ * The module is optional: without it, packages/web builds and runs standalone (IR diagnostics, device_manifest.o, ld.wasm link, elf2image fallbacks) and picks the
  * full pipeline up as soon as it exists:
  *
- *   npm run wasm:mf          # copies crates/mf-wasm/pkg → src/wasm/ (or builds it with wasm-pack when available)
+ *   crates/mf-wasm/build-pkg.sh
  *
  * Export names are matched case/underscore-insensitively (`elf_to_esp32_bin` == `elfToEsp32Bin`), with a few
  * aliases each, so both snake_case and `js_name` camelCase bindings work. Expected contract (all optional):
@@ -48,13 +47,9 @@ const CANDIDATES = {
 export type MfCapability = keyof typeof CANDIDATES;
 
 export const MF_WASM_INSTRUCTIONS =
-    "crates/mf-wasm is not integrated yet: run `npm run wasm:mf` in packages/web " +
-    "(wasm-pack build crates/mf-wasm --target web, then copy pkg/mf_wasm* to packages/web/src/wasm/) and reload.";
+    "crates/mf-wasm is not built yet: run crates/mf-wasm/build-pkg.sh, build the IDE again and reload.";
 
 const normalize = (name: string) => name.replace(/_/g, "").toLowerCase();
-
-// Generated output, copied into src/wasm/ (preferred) or straight from the crate's wasm-pack pkg/ directory.
-const loaders = import.meta.glob<MfWasmModule>(["./mf_wasm.js", "../../../../crates/mf-wasm/pkg/mf_wasm.js"]);
 
 export interface ExtraModuleSource {
     path: string;
@@ -83,17 +78,13 @@ export class MfWasm {
 
     /** Loads and initializes mf-wasm, or returns undefined (with the reason) when it is not available. */
     static async load(): Promise<{ mf?: MfWasm; reason?: string }> {
-        const entries = Object.entries(loaders).sort(([a], [b]) => (a.startsWith("./") ? -1 : b.startsWith("./") ? 1 : 0));
-        if (!entries.length) {
-            return { reason: MF_WASM_INSTRUCTIONS };
-        }
-        const [path, load] = entries[0];
         try {
-            const mod = await load();
+            // @ts-ignore -- generated
+            const mod = (await import("../../../../crates/mf-wasm/pkg/mf_wasm.js")) as MfWasmModule;
             await mod.default?.();
-            return { mf: new MfWasm(mod, path) };
+            return { mf: new MfWasm(mod, "mf_wasm.js") };
         } catch (err) {
-            return { reason: `loading ${path} failed: ${err instanceof Error ? err.message : String(err)}` };
+            return { reason: `${MF_WASM_INSTRUCTIONS} (${err instanceof Error ? err.message : String(err)})` };
         }
     }
 

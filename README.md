@@ -77,18 +77,18 @@ matterforge fabric open-pairing 2          # QR code for another app, valid for 
 ### In the browser (`matterforge serve`)
 
 ```sh
-(cd packages/web && npm run build)   # once, and after changes to the web IDE
-matterforge serve                    # prints a link: open it
+node packages/web/build.ts   # once, and after changes to the web IDE
+matterforge serve            # prints a link: open it
 ```
 
 The **Devices** tab of the web IDE pairs devices, sends them the last build, and opens pairing for other apps with a QR code.
-The browser builds and signs; the server only passes updates on. With `npm run dev` the tab works too, while
+The browser builds and signs; the server only passes updates on. With `node packages/web/build.ts --serve` the tab works too, while
 `matterforge serve` runs on its default port.
 
 - **The link controls the devices.** The server only listens on this computer and needs the token in the link, which is kept in
   the fabric directory.
 - **Signing keys belong to the address of the page.** To update devices that were flashed from another one (the public site,
-  `npm run dev`), export the key there and import it in the Signing key tab.
+  the development server), export the key there and import it in the Signing key tab.
 - While the server runs, `matterforge fabric` cannot use the same fabric.
 
 ### Devices flashed here join by themselves
@@ -112,6 +112,47 @@ does not have to run at that moment.
 The code is in [`crates/mf-matter`](crates/mf-matter), on [rs-matter](https://github.com/project-chip/rs-matter). Its tests
 run against a virtual device over the real mDNS of the computer. To try the commands without hardware:
 `cargo run -p mf-matter --example virtual_device`.
+
+### Your own files (`matterforge serve --projects <dir>`)
+
+The web IDE then edits the folders in `<dir>` that have a `device.ts`, instead of templates kept in the browser. Each folder is a
+project like `matterforge init` makes, so other editors and the CLI work on the same files. An edit from elsewhere shows up in
+the browser within seconds; if both sides changed the file, the IDE asks. Signing keys are in `<name>/.matterforge` too, and a
+deleted device moves to `.trash`.
+
+## Home Assistant
+
+An integration with a page in the sidebar: the list of devices, an editor for each, and **Update**, which builds and sends in one
+click. Only administrators see it. It needs Home Assistant 2026.11 or newer, on aarch64 or x86_64.
+
+1. **Settings > Marketplace**: add `goloveychuk/matterforge` as a custom repository of the type Integration, and install it.
+2. **Settings > Devices & services > Add integration**: MatterForge.
+
+| | |
+|---|---|
+| Sources and signing keys | `/config/matterforge/<name>/`, in the layout of `matterforge init` |
+| Keys of the Matter fabric | `/config/.storage/matterforge/fabric/` |
+
+- **Backups of Home Assistant include both**, and whoever has them controls the devices.
+- **To keep the devices of `matterforge serve` on a computer**, stop it and the integration, copy the content of
+  `~/.matterforge/fabric` to the directory above, and start the integration. Use a fabric in one place only. Signing keys go in
+  with **Import** in the Signing key tab.
+- **USB flashing needs `https://`**: browsers only give pages on `https://` and `localhost` access to USB. Everything else works
+  over `http://homeassistant.local:8123`.
+- **The browser downloads the firmware SDK** of a target (about 20 MB) from the public site at the first build, and keeps it.
+- Thread devices need IPv6 in the network of Home Assistant, and a container needs `--network host`.
+
+The integration ([`custom_components/matterforge`](custom_components/matterforge)) runs `matterforge serve` as a child process and
+passes the requests of administrators on to it. [`scripts/package-ha.sh`](scripts/package-ha.sh) makes the zip of a release, with
+the servers and the web IDE in it.
+
+## The web IDE without `npm install`
+
+`node packages/web/build.ts` (Node 24) is the whole build: it strips the types and links the modules. Libraries are copies of
+their [esm.sh](https://esm.sh) builds, downloaded once and checked against the SHA-256 in
+[`vendor.lock.json`](packages/web/vendor.lock.json), so the built page loads nothing from a CDN. To change a version, edit
+`LIBRARIES` in [`build.ts`](packages/web/build.ts) and run it with `--lock`. Only type checking needs `npm ci`
+(`npm run typecheck`).
 
 ## CI / GitHub Pages
 

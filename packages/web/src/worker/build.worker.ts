@@ -9,6 +9,7 @@
  * elf2image fall back to the byte-identical TypeScript ports in src/toolchain/.
  */
 
+import { BASE } from "../base.ts";
 import { FLASH, type TargetId } from "../targets.ts";
 import { DEVICE_MODULES } from "../dsl/device-modules.ts";
 import { elfSizeReport, parseElf32 } from "../toolchain/elf.ts";
@@ -33,13 +34,13 @@ const BUILD_TOOLS_HINT = "run `scripts/build-wasm-tools.sh` (Docker emscripten/e
 const SDK_HINT = "run `npm run sdks` (packs dist/sdks/<target> from scripts/package-sdk.sh into public/sdks/)";
 
 function wasmUrl(file: string): string {
-    return new URL(`wasm/${file}`, new URL(import.meta.env.BASE_URL, self.location.origin)).href;
+    return new URL(`wasm/${file}`, BASE).href;
 }
 
 async function loadTool<M>(name: string): Promise<{ factory: EmscriptenFactory<M>; wasm: WebAssembly.Module }> {
     let factory: EmscriptenFactory<M>;
     try {
-        factory = ((await import(/* @vite-ignore */ wasmUrl(`${name}.mjs`))) as { default: EmscriptenFactory<M> }).default;
+        factory = ((await import(wasmUrl(`${name}.mjs`))) as { default: EmscriptenFactory<M> }).default;
     } catch (err) {
         throw new Error(`public/wasm/${name}.mjs is missing: ${BUILD_TOOLS_HINT} (${(err as Error).message})`);
     }
