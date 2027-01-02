@@ -73,6 +73,8 @@ jobs:
       IDF_KEY: ${{ needs.setup.outputs.idf }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true
 
       # Shared by every leg of one MCU; the first leg to finish saves it, the others log "already exists"
       - name: IDF component cache
@@ -140,6 +142,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true
 
       - name: Restore unchanged ld.wasm + mquickjs.wasm
         id: out
@@ -206,6 +210,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -236,6 +242,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true
       - uses: actions/setup-node@v7
         with:
           node-version: 24

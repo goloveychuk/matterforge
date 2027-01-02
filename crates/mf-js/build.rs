@@ -115,7 +115,7 @@ fn build_mquickjs(manifest_dir: &Path, root: &Path) {
     for f in SOURCES.iter().chain(&["mquickjs.h", "mquickjs_priv.h"]) {
         assert!(
             upstream.join(f).exists(),
-            "mquickjs upstream source {} not found (set MATTERFORGE_ROOT to the matterforge checkout)",
+            "{} not found: run `git submodule update --init`",
             upstream.join(f).display()
         );
     }

@@ -10,7 +10,7 @@ Home Assistant or by the `matterforge` command; no compiler or ESP-IDF is needed
 | [`crates`](crates) | the `matterforge` command and server, and the build that the web IDE runs as wasm |
 | [`firmware/core`](firmware/core) | the firmware, on ESP-IDF v5.5.3 and `espressif/esp_matter` 1.6.1 |
 | [`custom_components/matterforge`](custom_components/matterforge) | the Home Assistant integration |
-| [`third_party/mquickjs`](third_party/mquickjs) | unmodified files of [bellard/mquickjs](https://github.com/bellard/mquickjs), which runs the JavaScript on the device |
+| [`third_party/mquickjs`](third_party/mquickjs) | [bellard/mquickjs](https://github.com/bellard/mquickjs) as a git submodule, which runs the JavaScript on the device |
 
 [DESIGN.md](DESIGN.md) has the formats and contracts between them.
 
@@ -174,6 +174,7 @@ type checking needs `npm ci` (`npm run typecheck`).
 ## Building and releases
 
 ```sh
+git submodule update --init      # mquickjs
 npm ci && npm run build          # packages/sdk, which cargo embeds: first
 cargo build --release -p mf-cli  # the matterforge command
 npm test && cargo test --workspace

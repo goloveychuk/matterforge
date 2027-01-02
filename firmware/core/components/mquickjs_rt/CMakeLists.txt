@@ -1,4 +1,4 @@
-# bellard/mquickjs is compiled straight from the pinned copy in third_party/mquickjs with the
+# bellard/mquickjs is compiled straight from the submodule third_party/mquickjs with the
 # shared 32-bit stdlib/atom tables from shared/mquickjs/generated. private_include/mquickjs_atom.h redirects the
 # upstream `#include "mquickjs_atom.h"` to mquickjs_atom_32.h.
 set(upstream "../../../../third_party/mquickjs")
