@@ -1,4 +1,4 @@
-//! Compiles the embedded `bellard/mquickjs` host compiler (`mqjs -m32` equivalent) against the
+//! Compiles the `bellard/mquickjs` host compiler (`mqjs -m32` equivalent) against the
 //! canonical 64-bit MatterForge stdlib tables in `shared/mquickjs/generated/`.
 //!
 //! mquickjs exports the same C API names as QuickJS-NG (`JS_Eval`, `JS_NewContext`, …), which
@@ -6,11 +6,11 @@
 //! reads their global symbols (with the pure-Rust `object` crate); the second pass force-includes a
 //! generated header that renames every one of them to `mfq_<name>`, so both engines coexist.
 //!
-//! Without the `host` feature (pure-Rust codegen only, e.g. `wasm32-unknown-unknown`) nothing is built.
+//! Also embeds `packages/sdk`. Without the `host` feature (codegen only, e.g. `wasm32-unknown-unknown`) that is only the code
+//! for devices, and no C is compiled.
 
 #[cfg(feature = "host")]
 use std::collections::BTreeSet;
-#[cfg(feature = "host")]
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "host")]
@@ -63,24 +63,59 @@ fn exported_symbols(objects: &[PathBuf], strip_underscore: bool) -> BTreeSet<Str
     out
 }
 
-#[cfg(not(feature = "host"))]
-fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
+/// Writes `sdk_files.rs`: path and text of each file, see `src/modules.rs`.
+fn embed_sdk(sdk: &Path) {
+    let mut files = Vec::new();
+    for dir in ["src", "src/drivers", "examples"] {
+        println!("cargo:rerun-if-changed={}", sdk.join(dir).display());
+        for entry in std::fs::read_dir(sdk.join(dir)).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if name.ends_with(".device.ts") || cfg!(feature = "host") && name.ends_with(".ts") {
+                files.push(format!("{dir}/{name}"));
+            }
+        }
+    }
+    if cfg!(feature = "host") {
+        let model = "dist/matter-model.bundle.js";
+        println!("cargo:rerun-if-changed={}", sdk.join(model).display());
+        assert!(
+            sdk.join(model).is_file(),
+            "packages/sdk/{model} is missing: run `npm ci && npm run build`"
+        );
+        files.push(model.into());
+    }
+    files.sort();
+    let mut list = String::from("&[\n");
+    for file in files {
+        let path = sdk.join(&file);
+        list.push_str(&format!("({file:?}, include_str!({path:?})),\n"));
+    }
+    list.push(']');
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    std::fs::write(out.join("sdk_files.rs"), list).unwrap();
 }
 
-#[cfg(feature = "host")]
 fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let root = std::env::var_os("MATTERFORGE_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| manifest_dir.join("../.."));
-    let upstream = root.join("firmware/bench/components/mquickjs/upstream");
+    println!("cargo:rerun-if-env-changed=MATTERFORGE_ROOT");
+    println!("cargo:rerun-if-changed=build.rs");
+    embed_sdk(&root.join("packages/sdk"));
+    #[cfg(feature = "host")]
+    build_mquickjs(&manifest_dir, &root);
+}
+
+#[cfg(feature = "host")]
+fn build_mquickjs(manifest_dir: &Path, root: &Path) {
+    let upstream = root.join("third_party/mquickjs");
     let generated = root.join("shared/mquickjs/generated");
 
     for f in SOURCES.iter().chain(&["mquickjs.h", "mquickjs_priv.h"]) {
         assert!(
             upstream.join(f).exists(),
-            "mquickjs upstream source {} not found (set MATTERFORGE_ROOT to the matterforge checkout)",
+            "{} not found: run `git submodule update --init`",
             upstream.join(f).display()
         );
     }
@@ -97,7 +132,7 @@ fn main() {
     .unwrap();
 
     // Pass 1: discover exported symbols.
-    let objects = base_build(&inc, &upstream, &generated, &manifest_dir).compile_intermediates();
+    let objects = base_build(&inc, &upstream, &generated, manifest_dir).compile_intermediates();
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let symbols = exported_symbols(&objects, matches!(target_os.as_str(), "macos" | "ios"));
     assert!(
@@ -112,12 +147,10 @@ fn main() {
     std::fs::write(&ns_header, header).unwrap();
 
     // Pass 2: the real build with every symbol renamed.
-    let mut build = base_build(&inc, &upstream, &generated, &manifest_dir);
+    let mut build = base_build(&inc, &upstream, &generated, manifest_dir);
     build.flag("-include").flag(ns_header.to_str().unwrap());
     build.compile("mqjs_host");
 
-    println!("cargo:rerun-if-env-changed=MATTERFORGE_ROOT");
-    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/mqjs_host_compile.c");
     for f in SOURCES.iter().chain(&[
         "mquickjs.h",

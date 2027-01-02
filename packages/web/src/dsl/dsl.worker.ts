@@ -1,6 +1,6 @@
 import { evaluateDevice } from "./evaluate.ts";
 
-export interface DslRequest {
+interface DslRequest {
     id: number;
     source: string;
 }

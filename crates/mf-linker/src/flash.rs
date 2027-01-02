@@ -1,25 +1,21 @@
-//! Serial flashing and monitoring (`native` feature).
-//!
-//! Uses the embedded `espflash` 4.x **library** (no external tools needed). An external `espflash`
-//! CLI can still be forced with [`FlashOptions::espflash`] / `$MATTERFORGE_ESPFLASH`, which is also
-//! how the tests exercise the command lines without hardware.
+//! Serial flashing and monitoring, with the `espflash` library.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use espflash::connection::{Connection, ResetAfterOperation, ResetBeforeOperation};
 use espflash::flasher::Flasher;
-use espflash::image_format::idf::IdfBootloaderFormat;
 use espflash::image_format::Segment;
-use espflash::target::{Chip, ProgressCallbacks};
+use espflash::target::ProgressCallbacks;
 use serialport::{SerialPortType, UsbPortInfo};
 
-use crate::image::{self, esp_err, flash_settings, image_bytes, parse_chip};
-use crate::{
-    run_interactive, LinkerError, SdkManifest, FCTRY_OFFSET, LOGIC_A_OFFSET, NVS_OFFSET, NVS_SIZE,
-};
+use crate::image::{esp_err, parse_chip};
+use crate::{elf_to_esp_bin, LinkerError, SdkManifest, FCTRY_OFFSET, LOGIC_A_OFFSET};
+
+/// `nvs` partition (Matter fabrics, Thread dataset, endpoint map): erased by a factory reset.
+const NVS_OFFSET: u32 = 0x9000;
+const NVS_SIZE: u32 = 0xD000;
 
 /// USB vendor IDs of common ESP32 serial bridges (Espressif USB-Serial-JTAG, CP210x, CH34x, FTDI).
 const ESP_USB_VIDS: [u16; 4] = [0x303A, 0x10C4, 0x1A86, 0x0403];
@@ -32,37 +28,9 @@ pub struct FlashOptions {
     /// Factory reset: blank the `nvs` partition, so the device forgets its Matter fabrics and Thread
     /// network (with a fabric present it never re-opens BLE commissioning).
     pub erase_nvs: bool,
-    /// Use this external `espflash` executable instead of the embedded library
-    /// (also settable via `$MATTERFORGE_ESPFLASH`).
-    pub espflash: Option<PathBuf>,
-}
-
-/// External `espflash` CLI override, if any.
-pub fn espflash_path(explicit: Option<&Path>) -> Option<PathBuf> {
-    explicit
-        .map(Path::to_path_buf)
-        .or_else(|| std::env::var_os("MATTERFORGE_ESPFLASH").map(PathBuf::from))
-}
-
-fn chip(sdk: &SdkManifest) -> Result<Chip, LinkerError> {
-    parse_chip(&sdk.chip)
-}
-
-fn app_image<'a>(sdk: &SdkManifest, elf: &'a [u8]) -> Result<IdfBootloaderFormat<'a>, LinkerError> {
-    let chip = chip(sdk)?;
-    let settings = flash_settings(
-        chip,
-        &sdk.flash.flash_size,
-        sdk.flash.flash_mode.as_deref(),
-        sdk.flash.flash_freq.as_deref(),
-    )?;
-    // The SDK's partition table is never handed to espflash: esp-idf-part 0.6 panics parsing the
-    // custom data subtype (0x41) of logic_a/logic_b. flash_device writes the SDK files verbatim.
-    image::app_image(elf, chip, settings, None, None, None)
 }
 
 struct Progress {
-    label: String,
     total: usize,
     last: usize,
 }
@@ -71,7 +39,7 @@ impl ProgressCallbacks for Progress {
     fn init(&mut self, addr: u32, total: usize) {
         self.total = total.max(1);
         self.last = usize::MAX;
-        eprint!("{} @ {addr:#08x}: ", self.label);
+        eprint!("flash @ {addr:#08x}: ");
     }
     fn update(&mut self, current: usize) {
         let pct = current * 100 / self.total;
@@ -157,105 +125,44 @@ fn connect(sdk: &SdkManifest, opts: &FlashOptions) -> Result<Flasher, LinkerErro
         115_200,
     );
     eprintln!("connecting to {} on {name}…", sdk.chip);
-    Flasher::connect(conn, true, true, true, Some(chip(sdk)?), opts.baud).map_err(esp_err)
+    Flasher::connect(
+        conn,
+        true,
+        true,
+        true,
+        Some(parse_chip(&sdk.chip)?),
+        opts.baud,
+    )
+    .map_err(esp_err)
 }
 
-fn cli_connect_args(cmd: &mut Command, sdk: &SdkManifest, opts: &FlashOptions) {
-    cmd.arg("--chip").arg(&sdk.chip);
-    if let Some(port) = &opts.port {
-        cmd.arg("--port").arg(port);
-    }
-    if let Some(baud) = opts.baud {
-        cmd.arg("--baud").arg(baud.to_string());
-    }
-}
-
-/// Data partitions written next to the app: the SDK's `ota_data_initial.bin` (so the bootloader
-/// picks `ota_0` again), `fctry.bin` and the signed `logic.lbc` in `logic_a`.
-fn extra_images(
-    sdk: &SdkManifest,
-    logic: Option<&Path>,
-    fctry: Option<&Path>,
-) -> Vec<(u32, String, PathBuf)> {
-    let mut out = Vec::new();
-    if let (Some(off), Some(p)) = (sdk.flash.ota_data_offset, sdk.file(&sdk.flash.ota_data)) {
-        out.push((off, "otadata".to_string(), p));
-    }
-    if let Some(p) = fctry {
-        out.push((FCTRY_OFFSET, "fctry".to_string(), p.to_path_buf()));
-    }
-    if let Some(p) = logic {
-        out.push((LOGIC_A_OFFSET, "logic.lbc".to_string(), p.to_path_buf()));
-    }
-    out
-}
-
-/// Flash bootloader + partition table + `firmware.elf` + otadata, then optionally `fctry.bin` and
-/// the signed `logic.lbc` into `logic_a`, and optionally attach a serial monitor.
+/// Flash bootloader + partition table + `firmware.elf`, then the SDK's `ota_data_initial.bin` (so the bootloader picks
+/// `ota_0` again), `fctry.bin` and the signed `logic.lbc`, and optionally attach a serial monitor.
 pub fn flash_device(
     sdk: &SdkManifest,
     elf: &Path,
-    logic: Option<&Path>,
-    fctry: Option<&Path>,
+    logic: &Path,
+    fctry: &Path,
     opts: &FlashOptions,
 ) -> Result<(), LinkerError> {
-    let extras = extra_images(sdk, logic, fctry);
-    if let Some(cli) = espflash_path(opts.espflash.as_deref()) {
-        let mut cmd = Command::new(&cli);
-        cmd.arg("flash");
-        cli_connect_args(&mut cmd, sdk, opts);
-        cmd.arg("--flash-size").arg(&sdk.flash.flash_size);
-        if let Some(bl) = sdk.file(&sdk.flash.bootloader) {
-            cmd.arg("--bootloader").arg(bl);
-        }
-        if let Some(pt) = sdk.file(&sdk.flash.partition_table) {
-            cmd.arg("--partition-table").arg(pt);
-        }
-        cmd.arg(elf);
-        run_interactive(&mut cmd)?;
-        if opts.erase_nvs {
-            let mut cmd = Command::new(&cli);
-            cmd.arg("erase-region");
-            cli_connect_args(&mut cmd, sdk, opts);
-            cmd.arg(format!("{NVS_OFFSET:#x}"))
-                .arg(format!("{NVS_SIZE:#x}"));
-            run_interactive(&mut cmd)?;
-        }
-        for (offset, _, path) in &extras {
-            let mut cmd = Command::new(&cli);
-            cmd.arg("write-bin");
-            cli_connect_args(&mut cmd, sdk, opts);
-            cmd.arg(format!("{offset:#x}")).arg(path);
-            run_interactive(&mut cmd)?;
-        }
-        if opts.monitor {
-            monitor(sdk, opts)?;
-        }
-        return Ok(());
-    }
-
-    let data = std::fs::read(elf)?;
-    let image = app_image(sdk, &data)?;
-    let bl = sdk.file(&sdk.flash.bootloader);
-    let pt = sdk.file(&sdk.flash.partition_table);
-    let mut segments: Vec<Segment<'_>> = match (bl, pt) {
-        (Some(bl), Some(pt)) => vec![
-            Segment {
-                addr: sdk.flash.bootloader_offset,
-                data: std::fs::read(bl)?.into(),
-            },
-            Segment {
-                addr: sdk.flash.partition_table_offset,
-                data: std::fs::read(pt)?.into(),
-            },
-            Segment {
-                addr: sdk.flash.app_offset,
-                data: image_bytes(image).into(),
-            },
-        ],
-        // Minimal SDK without its own images: espflash's bootloader + single-app table
-        _ => image.flash_segments().collect(),
+    let layout = &sdk.flash;
+    let of_sdk = |name: &str| -> Result<(u32, PathBuf), LinkerError> {
+        Ok((layout.offset(name)?, sdk.root.join(name)))
     };
+    let read = |(addr, path): (u32, PathBuf)| -> Result<Segment<'_>, LinkerError> {
+        Ok(Segment {
+            addr,
+            data: std::fs::read(path)?.into(),
+        })
+    };
+    let mut segments = vec![
+        read(of_sdk("bootloader.bin")?)?,
+        read(of_sdk("partition-table.bin")?)?,
+        Segment {
+            addr: layout.offset("firmware.bin")?,
+            data: elf_to_esp_bin(&std::fs::read(elf)?, &sdk.chip, &layout.settings)?.into(),
+        },
+    ];
     if opts.erase_nvs {
         eprintln!("nvs -> {NVS_OFFSET:#08x} (factory reset, {NVS_SIZE} bytes of 0xFF)");
         segments.push(Segment {
@@ -263,31 +170,22 @@ pub fn flash_device(
             data: vec![0xFF; NVS_SIZE as usize].into(),
         });
     }
-    for (offset, label, path) in &extras {
-        let mut bytes = std::fs::read(path)?;
+    for (label, file) in [
+        ("otadata", of_sdk("ota_data_initial.bin")?),
+        ("fctry", (FCTRY_OFFSET, fctry.to_path_buf())),
+        ("logic.lbc", (LOGIC_A_OFFSET, logic.to_path_buf())),
+    ] {
+        let mut segment = read(file)?;
+        let bytes = segment.data.to_mut();
         bytes.resize(bytes.len().next_multiple_of(4), 0xFF);
-        eprintln!("{label} -> {offset:#08x} ({} bytes)", bytes.len());
-        segments.push(Segment {
-            addr: *offset,
-            data: bytes.into(),
-        });
+        eprintln!("{label} -> {:#08x} ({} bytes)", segment.addr, bytes.len());
+        segments.push(segment);
     }
     // One flashing session: a second begin after the app's FLASH_DEFL_END fails on USB-Serial-JTAG
     let mut flasher = connect(sdk, opts)?;
     flasher
-        .write_bins_to_flash(
-            &segments,
-            &mut Progress {
-                label: "flash".into(),
-                total: 1,
-                last: 0,
-            },
-        )
+        .write_bins_to_flash(&segments, &mut Progress { total: 1, last: 0 })
         .map_err(esp_err)?;
-    finish(flasher, opts)
-}
-
-fn finish(flasher: Flasher, opts: &FlashOptions) -> Result<(), LinkerError> {
     let mut conn = flasher.into_connection();
     conn.reset().map_err(esp_err)?;
     if opts.monitor {
@@ -312,23 +210,4 @@ fn pump_serial<P: Read>(mut port: P) -> Result<(), LinkerError> {
             Err(e) => return Err(e.into()),
         }
     }
-}
-
-/// Attach a serial monitor (embedded, or `espflash monitor` with an external CLI).
-pub fn monitor(sdk: &SdkManifest, opts: &FlashOptions) -> Result<(), LinkerError> {
-    if let Some(cli) = espflash_path(opts.espflash.as_deref()) {
-        let mut cmd = Command::new(cli);
-        cmd.arg("monitor");
-        if let Some(port) = &opts.port {
-            cmd.arg("--port").arg(port);
-        }
-        return run_interactive(&mut cmd);
-    }
-    let (name, _) = select_port(opts.port.as_deref())?;
-    let _ = sdk;
-    let port = serialport::new(&name, 115_200)
-        .timeout(Duration::from_millis(200))
-        .open()
-        .map_err(|e| LinkerError::Flash(format!("opening {name}: {e}")))?;
-    pump_serial(port)
 }

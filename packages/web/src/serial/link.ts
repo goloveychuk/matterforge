@@ -5,17 +5,17 @@
 
 import { ESPRESSIF_VID, USB_JTAG_SERIAL_PID } from "esptool-js";
 
-/** Espressif USB-Serial/JTAG, CP210x, CH34x, FTDI (same list as crates/mf-linker). */
-export const ESP_USB_FILTERS: SerialPortFilter[] = [
+/** Espressif USB-Serial/JTAG, CP210x, CH34x, FTDI. */
+const ESP_USB_FILTERS: SerialPortFilter[] = [
     { usbVendorId: ESPRESSIF_VID },
     { usbVendorId: 0x10c4 },
     { usbVendorId: 0x1a86 },
     { usbVendorId: 0x0403 },
 ];
 
-export const CONSOLE_BAUD = 115200;
+const CONSOLE_BAUD = 115200;
 
-export interface SerialLinkEvents {
+interface SerialLinkEvents {
     onData(text: string): void;
     onState(state: "disconnected" | "connected" | "monitoring" | "busy", detail?: string): void;
 }
@@ -65,12 +65,11 @@ export class SerialLink {
         return info?.usbVendorId === ESPRESSIF_VID && info.usbProductId === USB_JTAG_SERIAL_PID;
     }
 
-    async choose(): Promise<SerialPort> {
+    async choose(): Promise<void> {
         const port = await navigator.serial.requestPort({ filters: ESP_USB_FILTERS });
         await this.stopMonitor();
         this.port = port;
         this.#events.onState("connected", this.info);
-        return port;
     }
 
     async startMonitor(): Promise<void> {
@@ -156,15 +155,6 @@ export class SerialLink {
                 this.#events.onState("connected", this.info);
             }
         }
-    }
-
-    write(text: string): Promise<void> {
-        const writable = this.port?.writable;
-        if (!writable) {
-            return Promise.resolve();
-        }
-        const writer = writable.getWriter();
-        return writer.write(new TextEncoder().encode(text)).finally(() => writer.releaseLock());
     }
 }
 

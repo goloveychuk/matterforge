@@ -6,7 +6,7 @@
 
 import { formatBytes } from "../util/format.ts";
 
-export interface PushStatus {
+interface PushStatus {
     id: number;
     /** building: only in Home Assistant. */
     state: "building" | "waiting" | "downloading" | "installing" | "checking" | "done" | "rolledBack" | "failed";
@@ -35,7 +35,7 @@ export interface FabricNode {
     twin?: number | null;
 }
 
-export interface PairedApp {
+interface PairedApp {
     vendor: string | null;
     vendorId: number;
     label: string;

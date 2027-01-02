@@ -1,9 +1,7 @@
 //! What is behind the `#[wasm_bindgen]` exports, so that it can be tested natively.
 
-use std::path::{Path, PathBuf};
-
 use mf_build::{Firmware, Request};
-use mf_js::{DeviceBuildIR, MemoryModules};
+use mf_js::{DeviceBuildIR, SdkModules};
 use mf_linker::SdkManifest;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -11,26 +9,6 @@ pub type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     // With the causes of an anyhow error
     format!("{e:#}")
-}
-
-/// Deepest directory containing every module path (the project root for root-relative imports).
-fn common_root(paths: &[&str]) -> PathBuf {
-    let mut iter = paths.iter().filter(|p| p.starts_with('/'));
-    let Some(first) = iter.next() else {
-        return PathBuf::from("/");
-    };
-    let mut root = Path::new(first)
-        .parent()
-        .unwrap_or(Path::new("/"))
-        .to_path_buf();
-    for p in iter {
-        while !Path::new(p).starts_with(&root) {
-            if !root.pop() {
-                return PathBuf::from("/");
-            }
-        }
-    }
-    root
 }
 
 /// A build as it moves through its stages.
@@ -69,12 +47,8 @@ impl Build {
         })
     }
 
-    /// `modules_json`: `{ "<specifier>": { "path", "source" } }` or `{ "<path>": "<source>" }`, the files that
-    /// `deviceModules[].resolvedPath` of the IR and their imports name.
-    pub fn runtime(&self, modules_json: &str) -> Result<String> {
-        let modules = MemoryModules::from_json(modules_json).map_err(err)?;
-        let root = common_root(&modules.paths().collect::<Vec<_>>());
-        mf_build::runtime(&self.ir, &modules.with_root(root)).map_err(err)
+    pub fn runtime(&self) -> Result<String> {
+        mf_build::runtime(&self.ir, &SdkModules).map_err(err)
     }
 
     pub fn logic(&mut self, bytecode: Vec<u8>, version: u16) -> Result<()> {
@@ -132,17 +106,18 @@ mod tests {
         let ir = serde_json::json!({
             "schemaVersion": 1,
             "name": "browser-demo",
-            "board": "esp32c6-devkitc-1",
+            "displayName": "Browser Demo",
+            "board": "esp32c6-devkit",
             "radio": "wifi",
             "buses": [
-                { "id": 1, "kind": "gpio_in", "pin": 9, "pull": "up", "debounceMs": 30 },
-                { "id": 2, "kind": "gpio_out", "pin": 8 }
+                { "id": 1, "kind": "gpio_in", "pin": 9, "pull": "up", "debounceMs": 30, "inverted": true },
+                { "id": 2, "kind": "gpio_out", "pin": 8, "inverted": false, "openDrain": false, "initialLevel": 0 }
             ],
             "endpoints": [{
-                "localId": 1, "slug": "light", "name": "Light", "deviceTypeId": 256,
+                "localId": 1, "slug": "light", "name": "Light", "deviceTypeId": 256, "deviceTypeName": "OnOffLight",
                 "clusters": ["on_off"], "clusterIds": [6], "outputBusId": 2
             }],
-            "deviceModules": [{ "id": 1, "specifier": "./blink.device", "resolvedPath": "/proj/blink.device.ts", "config": {} }],
+            "deviceModules": [{ "id": 1, "specifier": "@matterforge/sdk/drivers/bme280.device", "config": {} }],
             "lambdas": [{
                 "handlerId": 1, "sourceId": 1, "sourceKind": "gpio_click", "param": 0,
                 "env": { "light": { "__mf_ep": 1 } },
@@ -153,31 +128,31 @@ mod tests {
     }
 
     #[test]
-    fn bundles_modules_from_memory() {
-        let blink = "import { half } from \"./lib/math\";\nexport default function main(ctx: any) { return { poll() { return half(4); } }; }\n";
-        let math = "export const half = (n: number): number => n / 2;\n";
-        let files =
-            serde_json::json!({ "/proj/blink.device.ts": blink, "/proj/lib/math.ts": math });
-        let es5 = build().runtime(&files.to_string()).unwrap();
-        assert!(es5.contains("globalThis.__mf_init"));
+    fn the_runtime_has_the_drivers_of_the_sdk() {
+        let es5 = build().runtime().unwrap();
+        assert!(es5.contains("globalThis.__mf_init") && es5.contains("BME280 @0x"));
         assert!(!es5.contains("=>"), "arrow survived downleveling");
-        let named = serde_json::json!({
-            "./blink.device": { "path": "/proj/blink.device.ts", "source": blink },
-            "/proj/lib/math.ts": math,
-        });
-        assert_eq!(build().runtime(&named.to_string()).unwrap(), es5);
-        assert!(build().runtime("{}").is_err());
-        assert_eq!(
-            common_root(&["/proj/a.ts", "/proj/lib/b.ts"]),
-            PathBuf::from("/proj")
-        );
     }
 
     #[test]
     fn stages_only_work_in_order() {
         let mut build = build();
-        let sdk = r#"{ "chip": "esp32c6", "radio": "wifi" }"#;
-        assert!(build.link_object(sdk).is_err());
+        // What scripts/package-sdk.sh writes
+        let sdk = serde_json::json!({
+            "schema": 1, "sdk": "esp32c6-wifi", "chip": "esp32c6", "radio": "wifi",
+            "idf_version": "v5.5.3", "esp_matter_version": "1.6.1", "mquickjs_bc_version": 1,
+            "stdlib_fingerprint": mf_bundle::MF_STDLIB_FINGERPRINT_HEX.trim(), "ota_slot_bytes": 0x1E0000,
+            "link_rsp": "link.rsp", "manifest_placeholder": "manifest/device_manifest.o",
+            "ld_rel_path": "bin/riscv32-esp-elf-ld",
+            "flash": {
+                "settings": { "flash_mode": "dio", "flash_size": "4MB", "flash_freq": "80m" },
+                "files": { "firmware.bin": "0x20000" }
+            },
+            "vm": { "bytecode_max_bytes": 40960 }, "limits": { "max_device_endpoints": 14 },
+            "features": []
+        });
+        let sdk = sdk.to_string();
+        assert!(build.link_object(&sdk).is_err());
         assert!(build.file("logic.lbc").is_none());
         let mut bytecode = mf_bundle::JS_BYTECODE_MAGIC.to_le_bytes().to_vec();
         bytecode.extend_from_slice(&[1, 0, 0, 0, 0, 0, 9, 9]);
@@ -187,16 +162,10 @@ mod tests {
         let key = mf_bundle::keypair_from_seed(&SEED).unwrap().verifying_key();
         let logic = build.file("logic.lbc").unwrap();
         mf_bundle::verify_bundle(&logic, &key).unwrap();
-        let logic = mf_bundle::decode_bundle(&logic).unwrap();
-        assert_eq!(logic.header.bundle_seq, 77);
-        assert_eq!(
-            logic.bundle.routes.routes.len(),
-            2,
-            "lambda + output binding"
-        );
+        assert_eq!(logic[76..84], 77u64.to_le_bytes());
         assert_eq!(public_key_from_seed(&SEED).unwrap(), key.to_bytes());
 
-        assert!(build.link_object(sdk).unwrap().starts_with(b"\x7fELF"));
+        assert!(build.link_object(&sdk).unwrap().starts_with(b"\x7fELF"));
         assert!(build.finish(b"not an elf").is_err());
         assert!(build.file("firmware.bin").is_none());
     }

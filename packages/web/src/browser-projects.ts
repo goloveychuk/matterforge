@@ -1,8 +1,6 @@
-/** Projects in the localStorage of this browser, for the public site and a server that keeps none. */
+/** Web only mode: projects in the localStorage of this browser. */
 
-import { adoptTarget } from "./device-config.ts";
 import type { ProjectInfo, ProjectSource, ProjectStore } from "./projects.ts";
-import type { DeviceTemplate } from "./templates/index.ts";
 
 interface Saved {
     source: string;
@@ -11,16 +9,12 @@ interface Saved {
 
 /** One entry for each project, so that two tabs with different ones never write over each other. */
 const PROJECT = "matterforge.project.";
-const OLD_SOURCE = "matterforge.source.";
-const OLD_TARGET = "matterforge.target";
-const OLD_TEMPLATE = "matterforge.template";
 
 export class BrowserProjects implements ProjectStore {
     readonly #storage: Storage;
 
-    constructor(storage: Storage, templates: readonly Pick<DeviceTemplate, "id" | "source">[]) {
+    constructor(storage: Storage) {
         this.#storage = storage;
-        this.#adoptTemplates(templates);
     }
 
     #load(name: string): Saved | undefined {
@@ -45,30 +39,6 @@ export class BrowserProjects implements ProjectStore {
         return names
             .map(key => ({ name: key.slice(PROJECT.length), ...this.#find(key.slice(PROJECT.length)) }))
             .sort((a, b) => a.name.localeCompare(b.name));
-    }
-
-    /** There were no projects here before, but one source for each template. An old tab that is still open can make them again. */
-    #adoptTemplates(templates: readonly Pick<DeviceTemplate, "id" | "source">[]) {
-        const target = this.#storage.getItem(OLD_TARGET);
-        const shown = this.#storage.getItem(OLD_TEMPLATE);
-        for (const template of templates) {
-            const source = this.#storage.getItem(OLD_SOURCE + template.id);
-            if (source === null) {
-                continue;
-            }
-            // The target was the one of the template, until another was picked for it
-            const adopted = adoptTarget(source, template.id === shown ? target : template.id === "thread-temp" ? "esp32c6-thread-mtd" : null);
-            if (source !== template.source && adopted !== template.source && !this.#all().some(p => p.source === adopted)) {
-                let name = template.id;
-                for (let i = 2; this.#load(name); i++) {
-                    name = `${template.id}-${i}`;
-                }
-                this.#save(name, { source: adopted, modified: Date.now() });
-            }
-            this.#storage.removeItem(OLD_SOURCE + template.id);
-        }
-        this.#storage.removeItem(OLD_TARGET);
-        this.#storage.removeItem(OLD_TEMPLATE);
     }
 
     async list(): Promise<ProjectInfo[]> {

@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { bme280 } from "@matterforge/driver-bme280";
-import { sht4x } from "@matterforge/driver-sht4x";
-import { smartSwitch } from "@matterforge/driver-smart-switch";
 import {
+    type AcDimmerOptions,
+    bme280,
     boards,
     defineDevice,
     defineModule,
+    type DeviceBuilder,
     getBuildWarnings,
     MatterForgeError,
-    type AcDimmerOptions,
-    type DeviceBuilder,
+    sht4x,
+    smartSwitch,
 } from "../src/index.ts";
 import { loadDevice } from "../src/node.ts";
 import { simulate } from "../src/sim.ts";
@@ -54,8 +54,8 @@ describe("GPIO claims", () => {
 
     it("rejects pins the board does not have or reserves", () => {
         assert.throws(
-            () => defineDevice({ name: "flash-pin", board: boards.esp32c3_devkit }, dev => void dev.gpioOut({ pin: 12 as never })),
-            /gpioOut "gpio-out": pin GPIO12 is reserved on ESP32-C3-DevKitM-1 \(SPI flash \(SPIHD\)\)/,
+            () => defineDevice({ name: "flash-pin", board: boards.esp32c6_devkit }, dev => void dev.gpioOut({ pin: 28 as never })),
+            /gpioOut "gpio-out": pin GPIO28 is reserved on ESP32-C6-DevKitC-1 \(SPI flash \(SPIHD\)\)/,
         );
         assert.throws(
             () => defineDevice({ name: "no-pin", board: boards.esp32c6_devkit }, dev => void dev.gpioIn({ pin: 40 as never })),
@@ -83,11 +83,12 @@ describe("GPIO claims", () => {
     it("enforces peripheral counts", () => {
         assert.throws(
             () =>
-                defineDevice({ name: "two-i2c", board: boards.esp32c3_devkit }, dev => {
+                defineDevice({ name: "three-i2c", board: boards.esp32c6_devkit }, dev => {
                     dev.i2c({ sda: 4, scl: 5 });
                     dev.i2c({ sda: 6, scl: 7 });
+                    dev.i2c({ sda: 18, scl: 19 });
                 }),
-            /i2c "i2c" \(at .*\): ESP32-C3-DevKitM-1 has only 1 I2C controller\(s\)/,
+            /i2c "i2c" \(at .*\): ESP32-C6-DevKitC-1 has only 2 I2C controller\(s\)/,
         );
     });
 });
@@ -100,8 +101,8 @@ describe("AC dimmers", () => {
             dimmers.forEach((options, i) => (dev as DeviceBuilder).acDimmer({ label: `d${i + 1}`, ...options }));
         });
 
-    it("lowers examples/dimmer to the DESIGN.md §2.4 bus shape with the defaults filled in", async () => {
-        const { ir, warnings } = await loadDevice(new URL("../../../examples/dimmer/device.ts", import.meta.url).pathname);
+    it("lowers examples/dimmer.ts to the DESIGN.md §2.4 bus shape with the defaults filled in", async () => {
+        const { ir, warnings } = await loadDevice(new URL("../examples/dimmer.ts", import.meta.url).pathname);
         assert.deepEqual(ir.buses, [
             {
                 id: 1,
@@ -150,7 +151,7 @@ describe("AC dimmers", () => {
         assert.throws(() => build(PINS, { ...second, zeroOffsetUs: -50 }), /zeroOffsetUs is -50, but acDimmer "d1" .* has 0/);
     });
 
-    it("rejects values out of range and chips without MCPWM", () => {
+    it("rejects values out of range", () => {
         const bad = (options: Partial<AcDimmerOptions>, message: RegExp) => assert.throws(() => build({ ...PINS, ...options }), message);
         bad({ min: 0.5, max: 0.5 }, /min \(0\.5\) must be below max \(0\.5\)/);
         bad({ min: -0.1 }, /min must be a number in 0\.\.1, got -0\.1/);
@@ -161,10 +162,6 @@ describe("AC dimmers", () => {
         bad({ startBoostMs: 2001 }, /startBoostMs must be an integer in 0\.\.2000/);
         bad({ startBoostPower: 0 }, /startBoostPower must be above 0/);
         assert.equal(build({ ...PINS, min: 0, max: 1 }).buses.length, 1);
-        assert.throws(
-            () => defineDevice({ name: "c3-dimmer", board: boards.esp32c3_devkit }, dev => void dev.acDimmer({ gatePin: 4, zeroCrossPin: 5 })),
-            /ESP32-C3-DevKitM-1 has no MCPWM peripheral, which AC dimmers need/,
-        );
     });
 
     it("warns about a strapping or shared zero-cross pin once, and refuses a reserved one", () => {
@@ -303,7 +300,6 @@ describe("I2C addresses", () => {
     });
 
     it("shares one bus between independent modules through requireI2c", () => {
-        // Two npm modules that each only know the pins they were told about
         const climate = defineModule((dev, o: { sda: number; scl: number }) =>
             dev.use(bme280({ bus: dev.requireI2c({ sda: o.sda, scl: o.scl, freqHz: 400_000 }), id: "climate" })),
         );
@@ -318,8 +314,8 @@ describe("I2C addresses", () => {
         assert.deepEqual(
             ir.deviceModules.map(m => [m.specifier, m.config.busId, m.config.addr]),
             [
-                ["@matterforge/driver-bme280/device", 1, 0x76],
-                ["@matterforge/driver-sht4x/device", 1, 0x44],
+                ["@matterforge/sdk/drivers/bme280.device", 1, 0x76],
+                ["@matterforge/sdk/drivers/sht4x.device", 1, 0x44],
             ],
         );
         assert.deepEqual(getBuildWarnings(ir), [`I2C bus "i2c" clock lowered from 400000 Hz to 100000 Hz`]);

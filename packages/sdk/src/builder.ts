@@ -1,10 +1,9 @@
 /**
- * Option D1 composition builder: `defineDevice`, `defineModule`, `dev.scope`, HAL bus builders and `dev.matter.*`.
- *
- * `device.ts` runs only on the host (rquickjs or Node). Everything here is synchronous plain ES2022 with no Node APIs.
+ * `defineDevice` and what it gives to `setup`. `device.ts` runs only on the host (rquickjs, Node or a browser), so this is
+ * synchronous plain ES2022 without Node APIs.
  */
 
-import { boards, MIN_FLASH_MB, type Board, type GpioOf } from "./boards.ts";
+import { boards, type Board, type GpioOf } from "./boards.ts";
 import { CLUSTERS, type ClusterFeatures, type ClusterSlug, type FeatureMap } from "./clusters.ts";
 import { DEVICE_TYPES, PRIMARY_CLUSTER, type DeviceTypeKey } from "./device-types.ts";
 import { callSite, MatterForgeError, MatterValidationError } from "./errors.ts";
@@ -56,10 +55,6 @@ import {
 import { captureSource, HANDLE, handleInfo, serializeEnv, wrapConversion, type ValueConversion } from "./lambda.ts";
 import { validateMatterIR } from "./validate.ts";
 
-/* ------------------------------------------------------------------------------------------------------------------
- * Public API types
- * ---------------------------------------------------------------------------------------------------------------- */
-
 export interface DeviceMeta<B extends Board> {
     /**
      * Product name shown by controllers (Matter BasicInformation ProductName), 1-32 bytes, e.g. `"Smart Plug"`. The
@@ -67,10 +62,8 @@ export interface DeviceMeta<B extends Board> {
      */
     name: string;
     board: B;
-    /** Selects the SDK with the board's chip; default: the first radio (`"wifi"` on C6/C3, `"thread"` on H2). */
+    /** Selects the SDK with the board's chip; default: the first radio (`"wifi"` on C6, `"thread"` on H2). */
     radio?: B["radios"][number];
-    /** `logic.lbc` bridge_enabled flag. Default `true`. */
-    bridge?: boolean;
 }
 
 export interface DeviceModule<R> {
@@ -173,20 +166,16 @@ export interface UartOptions<P extends number = number> extends BusOptions {
     dataBits?: 5 | 6 | 7 | 8;
     parity?: "none" | "even" | "odd";
     stopBits?: 1 | 2;
-    /** Frame terminator byte for `onFrame`; default `\n`, `-1` for RX idle. */
-    frameDelimiter?: number;
 }
 
 export interface RmtTxOptions<P extends number = number> extends BusOptions {
     pin: P;
-    /** Default 1 MHz (pulse durations in µs). */
-    resolutionHz?: number;
 }
 
+/** An LED strip with the timing of the WS2812. */
 export interface RmtLedOptions<P extends number = number> extends BusOptions {
     pin: P;
     ledCount: number;
-    chipset?: "ws2812" | "sk6812";
     colorOrder?: "GRB" | "RGB";
 }
 
@@ -253,10 +242,7 @@ export interface DeviceBuilder<P extends number = number> {
     gpioIn(options: GpioInOptions<P>): GpioInBus;
     gpioOut(options: GpioOutOptions<P>): GpioOutBus;
     pwm(options: PwmOptions<P>): PwmBus;
-    /**
-     * A leading-edge (TRIAC) AC dimmer. At most 3 per device, all on the same zero-cross pin. Needs a chip with MCPWM
-     * (ESP32-C6, ESP32-H2).
-     */
+    /** A leading-edge (TRIAC) AC dimmer. At most 3 per device, all on the same zero-cross pin. */
     acDimmer(options: AcDimmerOptions<P>): AcDimmerBus;
     adc(options: AdcOptions<P>): AdcBus;
     uart(options: UartOptions<P>): UartBus;
@@ -273,35 +259,12 @@ export interface DeviceBuilder<P extends number = number> {
     warn(message: string): void;
 }
 
-/* ------------------------------------------------------------------------------------------------------------------
- * Module resolution and warnings
- * ---------------------------------------------------------------------------------------------------------------- */
-
-export type ModuleResolver = (specifier: string) => string;
-
-let moduleResolver: ModuleResolver | undefined;
-
-/** Sets how `addDeviceModule` fills `resolvedPath` (the Rust host installs `globalThis.__mf_host.resolve` instead). */
-export function setModuleResolver(resolver: ModuleResolver | undefined) {
-    moduleResolver = resolver;
-}
-
-function resolveModule(specifier: string): string {
-    const host = (globalThis as { __mf_host?: { resolve?: ModuleResolver } }).__mf_host;
-    const resolver = moduleResolver ?? host?.resolve;
-    return resolver ? resolver(specifier) : specifier;
-}
-
 const buildWarnings = new WeakMap<DeviceBuildIR, readonly string[]>();
 
 /** Non-fatal findings of `defineDevice` (strapping pins, console UART pins, lowered I2C clocks, …). */
 export function getBuildWarnings(ir: DeviceBuildIR): readonly string[] {
     return buildWarnings.get(ir) ?? [];
 }
-
-/* ------------------------------------------------------------------------------------------------------------------
- * defineModule / defineDevice
- * ---------------------------------------------------------------------------------------------------------------- */
 
 /**
  * Creates a reusable module factory. Instantiate it with `dev.use(factory(options))`; call `dev.scope()` inside so
@@ -335,7 +298,6 @@ export function defineDevice<B extends Board>(
         displayName: meta.name,
         board: board.id,
         radio: meta.radio ?? board.radios[0],
-        bridge: meta.bridge ?? true,
         buses: build.buses,
         endpoints: build.endpoints,
         deviceModules: build.deviceModules,
@@ -376,18 +338,8 @@ function checkMeta(meta: DeviceMeta<Board>): Board {
             `defineDevice("${meta.name}"): ${board.title} has no ${radio} radio (supported: ${board.radios.join(", ")})`,
         );
     }
-    if (board.flashSizeMb < MIN_FLASH_MB) {
-        throw new MatterForgeError(`defineDevice("${meta.name}"): ${board.title} has ${board.flashSizeMb} MB flash, ${MIN_FLASH_MB} MB required`);
-    }
-    if (meta.bridge !== undefined && typeof meta.bridge !== "boolean") {
-        throw new MatterForgeError(`defineDevice("${meta.name}"): bridge must be a boolean`);
-    }
     return board;
 }
-
-/* ------------------------------------------------------------------------------------------------------------------
- * Build state shared by every scope of one defineDevice() run
- * ---------------------------------------------------------------------------------------------------------------- */
 
 interface Claim {
     owner: string;
@@ -566,10 +518,6 @@ class Build {
     }
 }
 
-/* ------------------------------------------------------------------------------------------------------------------
- * Scoped builder
- * ---------------------------------------------------------------------------------------------------------------- */
-
 class Builder implements DeviceBuilder {
     readonly #build: Build;
     readonly prefix: string;
@@ -615,8 +563,6 @@ class Builder implements DeviceBuilder {
     warn(message: string) {
         this.#build.warnings.push(this.prefix ? `${this.prefix}: ${message}` : message);
     }
-
-    /* -------------------------------------------- HAL buses -------------------------------------------- */
 
     #claim(kind: BusKind, label: string | undefined): Claim & { label: string } {
         const path = this.#path(label ?? kind.replace("_", "-"));
@@ -787,11 +733,6 @@ class Builder implements DeviceBuilder {
     acDimmer(options: AcDimmerOptions): AcDimmerBus {
         const claim = this.#claim("ac_dimmer", options.label);
         const where = describeClaim(claim);
-        if (!this.board.limits.acDimmer) {
-            throw new MatterForgeError(
-                `${where}: ${this.board.title} has no MCPWM peripheral, which AC dimmers need; use an ESP32-C6 or ESP32-H2 board`,
-            );
-        }
         this.#limit(["ac_dimmer"], this.board.limits.acDimmer, "MCPWM outputs for AC dimmers", claim);
 
         const min = checkFraction(options.min ?? 0.08, `${claim.owner}: min`);
@@ -878,7 +819,6 @@ class Builder implements DeviceBuilder {
             dataBits: options.dataBits ?? 8,
             parity: options.parity ?? "none",
             stopBits: options.stopBits ?? 1,
-            frameDelimiter: checkInteger(options.frameDelimiter ?? 10, -1, 255, `${claim.owner}: frameDelimiter`),
         };
         const build = this.#build;
         const where = `${claim.owner}.onFrame()`;
@@ -895,7 +835,6 @@ class Builder implements DeviceBuilder {
             id: this.#build.buses.length + 1,
             kind: "rmt_tx",
             pin: options.pin,
-            resolutionHz: checkInteger(options.resolutionHz ?? 1_000_000, 10_000, 80_000_000, `${claim.owner}: resolutionHz`),
         };
         return this.#addBus<RmtTxBus>(bus, claim, {
             pin: options.pin });
@@ -910,14 +849,11 @@ class Builder implements DeviceBuilder {
             kind: "rmt_led",
             pin: options.pin,
             ledCount: checkInteger(options.ledCount, 1, 1024, `${claim.owner}: ledCount`),
-            chipset: options.chipset ?? "ws2812",
             colorOrder: options.colorOrder ?? "GRB",
         };
         return this.#addBus<RmtLedBus>(bus, claim, {
             pin: options.pin, ledCount: options.ledCount });
     }
-
-    /* -------------------------------------------- Lambdas & modules -------------------------------------------- */
 
     every<E extends Env>(intervalMs: number, env: E, fn: Lambda<E, undefined>): LambdaRef {
         const build = this.#build;
@@ -943,13 +879,10 @@ class Builder implements DeviceBuilder {
         build.deviceModules.push({
             id,
             specifier,
-            resolvedPath: resolveModule(specifier),
             config: toJson(config, `${where}: config`, build.owner) as { [key: string]: JsonValue },
         });
         return { id, specifier };
     }
-
-    /* -------------------------------------------- Matter endpoints -------------------------------------------- */
 
     #endpoint(
         builder: string,

@@ -137,8 +137,6 @@ a {
     color: var(--accent);
 }
 
-/* ---------- pieces ---------- */
-
 .icon {
     width: 22px;
     height: 22px;
@@ -558,8 +556,6 @@ details[open] > summary .icon {
     letter-spacing: 0.02em;
 }
 
-/* ---------- menus, dialogs, messages ---------- */
-
 .menu {
     position: relative;
     flex: none;
@@ -707,8 +703,6 @@ body:has(.device) .toasts {
     background: rgb(128 128 128 / 0.25);
 }
 
-/* ---------- list of devices ---------- */
-
 .bar {
     display: flex;
     align-items: center;
@@ -830,8 +824,6 @@ body:has(.device) .toasts {
 .template:hover {
     border-color: var(--accent);
 }
-
-/* ---------- one device ---------- */
 
 .opening {
     padding: 40vh var(--edge) 0;

@@ -5,7 +5,6 @@
  */
 
 const MAX_LINES = 5000;
-// eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const LEVEL = /^([EWIDV]) \(\d+\) ([\w.-]+):/;
 const QR = /MT:[0-9A-Z.\-]{19,}/;

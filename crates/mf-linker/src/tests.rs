@@ -5,6 +5,7 @@ use object::{
     SectionFlags, SectionKind, SymbolKind, SymbolScope, SymbolSection,
 };
 
+use crate::elf::{EM_RISCV, SEC_COUNT, SEC_MANIFEST, SEC_MANIFEST_RELA, SEC_STR};
 use crate::*;
 
 struct Parsed<'a> {
@@ -299,7 +300,6 @@ fn unknown_cluster_is_rejected() {
 fn registry_is_consistent() {
     assert_eq!(CLUSTERS.len(), 12);
     for c in &CLUSTERS {
-        assert_eq!(cluster_by_slug(c.slug), Some(c));
         assert_eq!(cluster_by_id(c.id), Some(c));
         assert!(c.symbol.starts_with("wrap_"));
     }
@@ -315,6 +315,4 @@ fn cluster_mask_follows_registry_order() {
         cluster_mask([0x1234]),
         Err(LinkerError::UnknownCluster(0x1234))
     ));
-    let slugs: Vec<&str> = clusters_in_mask(0b11000).map(|c| c.slug).collect();
-    assert_eq!(slugs, ["on_off", "level_control"]);
 }

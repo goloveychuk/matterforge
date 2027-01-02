@@ -13,10 +13,7 @@
 mod native;
 
 use anyhow::{bail, ensure, Context, Result};
-use mf_bundle::{
-    MatterOtaOptions, OtaEnvelope, OtaKind, SigningKey, MF_LOGIC_PARTITION_SIZE,
-    MF_STDLIB_FINGERPRINT,
-};
+use mf_bundle::{OtaEnvelope, SigningKey, MF_LOGIC_PARTITION_SIZE, MF_STDLIB_FINGERPRINT};
 use mf_js::{DeviceBuildIR, ModuleSource};
 use mf_linker::SdkManifest;
 use serde::Serialize;
@@ -26,8 +23,6 @@ pub use native::{link, Linked};
 
 /// The CSA's vendor ID for tests, which the example certificates of the firmware are for.
 pub const VENDOR_ID: u16 = mf_bundle::matter_ota::TEST_VENDOR_ID;
-/// `ota_0` and `ota_1`, for SDKs that do not tell.
-const OTA_SLOT_BYTES: u32 = 0x1E_0000;
 
 /// The ES5 script of a device, for the mquickjs compiler.
 pub fn runtime(ir: &DeviceBuildIR, modules: &dyn ModuleSource) -> Result<String> {
@@ -98,11 +93,6 @@ impl Build {
         let logic = mf_js::logic_bundle_for_ir(&request.ir, bytecode, sequence, bytecode_version)?
             .encode_signed(&request.key)
             .context("packing logic.lbc")?;
-        ensure!(
-            logic.len() <= MF_LOGIC_PARTITION_SIZE,
-            "logic.lbc has {} bytes, and its slot on the board {MF_LOGIC_PARTITION_SIZE}",
-            logic.len()
-        );
         let product_id = request
             .product_id
             .unwrap_or_else(|| mf_bundle::product_id_for_name(&request.ir.name));
@@ -123,7 +113,7 @@ impl Build {
 
     /// What Home Assistant and other apps call it.
     pub fn product_name(&self) -> &str {
-        self.request.ir.product_name()
+        &self.request.ir.display_name
     }
 
     /// The factory data for one board, with its membership of MatterForge's fabric.
@@ -132,12 +122,12 @@ impl Build {
     }
 
     fn fctry_with(&self, fabric: Option<&[u8]>) -> Result<Vec<u8>> {
-        Ok(mf_bundle::generate_fctry_nvs_with_commissioning(
+        Ok(mf_bundle::generate_fctry_nvs(
             &self.request.key.verifying_key().to_bytes(),
             self.product_id,
-            Some(self.request.ir.product_name()),
-            Some(self.request.passcode),
-            Some(self.request.discriminator),
+            self.product_name(),
+            self.request.passcode,
+            self.request.discriminator,
             fabric,
         )?)
     }
@@ -151,21 +141,16 @@ impl Build {
         if sdk.chip != chip {
             bail!(
                 "the SDK {} is for the {}, but the board is {}",
-                sdk.name(),
+                sdk.sdk,
                 sdk.chip,
                 ir.board
             );
         }
-        let radio = if ir.radio.is_empty() {
-            "wifi"
-        } else {
-            &ir.radio
-        };
-        // Before there was `thread-mtd`, `thread` was the radio of both
-        if sdk.radio != radio && (radio, sdk.radio.as_str()) != ("thread", "thread-mtd") {
+        if sdk.radio != ir.radio {
             bail!(
-                "device.ts has radio \"{radio}\", but the SDK {} is for {}",
-                sdk.name(),
+                "device.ts has radio \"{}\", but the SDK {} is for {}",
+                ir.radio,
+                sdk.sdk,
                 sdk.radio
             );
         }
@@ -179,14 +164,8 @@ impl Build {
         let Request {
             ir, key, sequence, ..
         } = &self.request;
-        let image = mf_linker::elf_to_esp_bin(
-            elf,
-            &sdk.chip,
-            &sdk.flash.flash_size,
-            sdk.flash.flash_mode.as_deref(),
-            sdk.flash.flash_freq.as_deref(),
-        )?;
-        let slot = sdk.ota_slot_bytes.unwrap_or(OTA_SLOT_BYTES) as usize;
+        let image = mf_linker::elf_to_esp_bin(elf, &sdk.chip, &sdk.flash.settings)?;
+        let slot = sdk.ota_slot_bytes;
         ensure!(
             image.len() <= slot,
             "firmware.bin has {} bytes, and its slot on the board {slot}",
@@ -194,7 +173,6 @@ impl Build {
         );
         let clusters = ir.cluster_ids();
         let update = OtaEnvelope {
-            kind: OtaKind::Combo,
             ota_seq: *sequence,
             chip_id: mf_bundle::chip_id_for_name(&sdk.chip)
                 .with_context(|| format!("no chip ID for {}", sdk.chip))?,
@@ -206,14 +184,12 @@ impl Build {
             logic: self.logic.clone(),
         }
         .encode_signed(key)?;
-        // As the device tells its version, see MfConfigurationManager in firmware/core
-        let options =
-            MatterOtaOptions::new(VENDOR_ID, self.product_id, *sequence, &sequence.to_string());
-        let matter_ota = mf_bundle::pack_matter_ota(&update, &options)?;
+        let matter_ota =
+            mf_bundle::pack_matter_ota(&update, VENDOR_ID, self.product_id, *sequence, None);
         let report = Report {
-            sdk: sdk.name(),
-            idf_version: sdk.idf_version.clone().unwrap_or_default(),
-            esp_matter_version: sdk.esp_matter_version.clone().unwrap_or_default(),
+            sdk: sdk.sdk.clone(),
+            idf_version: sdk.idf_version.clone(),
+            esp_matter_version: sdk.esp_matter_version.clone(),
             product_id: self.product_id,
             clusters: clusters
                 .iter()
@@ -237,15 +213,11 @@ impl Build {
     }
 }
 
-/// `esp32c6-devkitc-1` → `esp32c6`.
-pub fn chip_for_board(board: &str) -> Result<String> {
-    let chip = board.split('-').next().unwrap_or(board).to_lowercase();
-    match chip.as_str() {
-        "esp32c6" | "esp32c3" | "esp32c5" | "esp32h2" | "esp32p4" | "esp32c2" | "esp32c61" => {
-            Ok(chip)
-        }
-        "" => Ok("esp32c6".into()),
-        other => bail!("board `{board}`: `{other}` is not a RISC-V ESP32"),
+/// `esp32c6-devkit` → `esp32c6`.
+pub fn chip_for_board(board: &str) -> Result<&str> {
+    match board.split('-').next() {
+        Some(chip @ ("esp32c6" | "esp32h2")) => Ok(chip),
+        _ => bail!("there is no firmware for the board \"{board}\""),
     }
 }
 
@@ -256,9 +228,11 @@ mod tests {
     fn build(board: &str, radio: &str) -> Build {
         let ir = serde_json::from_value(serde_json::json!({
             "schemaVersion": 1, "name": "lamp", "displayName": "Lamp", "board": board, "radio": radio,
-            "buses": [{ "id": 1, "kind": "pwm", "pin": 8, "freqHz": 1000 }],
+            "buses": [{
+                "id": 1, "kind": "pwm", "pin": 8, "freqHz": 1000, "resolutionBits": 13, "inverted": false
+            }],
             "endpoints": [{
-                "localId": 1, "slug": "light", "name": "Light", "deviceTypeId": 257,
+                "localId": 1, "slug": "light", "name": "Light", "deviceTypeId": 257, "deviceTypeName": "DimmableLight",
                 "clusters": ["on_off", "level_control"], "clusterIds": [6, 8], "outputBusId": 1
             }],
             "deviceModules": [], "lambdas": []
@@ -277,47 +251,56 @@ mod tests {
         Build::new(request, bytecode, 1).unwrap()
     }
 
-    fn sdk(json: serde_json::Value) -> SdkManifest {
-        SdkManifest::parse(&json.to_string()).unwrap()
-    }
-
     #[test]
     fn a_device_is_only_linked_with_an_sdk_that_it_fits() {
+        // What scripts/package-sdk.sh writes
         let fits = serde_json::json!({
-            "sdk": "esp32c6-thread-mtd", "chip": "esp32c6", "radio": "thread-mtd",
-            "features": ["light_link"], "limits": { "max_device_endpoints": 1 }
+            "schema": 1, "sdk": "esp32c6-thread", "chip": "esp32c6", "radio": "thread",
+            "idf_version": "v5.5.3", "esp_matter_version": "1.6.1", "mquickjs_bc_version": 1,
+            "stdlib_fingerprint": mf_bundle::MF_STDLIB_FINGERPRINT_HEX.trim(), "ota_slot_bytes": 0x1E0000,
+            "link_rsp": "link.rsp", "manifest_placeholder": "manifest/device_manifest.o",
+            "ld_rel_path": "bin/riscv32-esp-elf-ld",
+            "flash": {
+                "settings": { "flash_mode": "dio", "flash_size": "4MB", "flash_freq": "80m" },
+                "files": { "firmware.bin": "0x20000" }
+            },
+            "vm": { "bytecode_max_bytes": 40960 }, "limits": { "max_device_endpoints": 1 },
+            "features": ["light_link"]
         });
-        let lamp = build("esp32c6-devkitc-1", "thread");
-        assert!(lamp
-            .link_object(&sdk(fits.clone()))
-            .unwrap()
-            .starts_with(b"\x7fELF"));
-
-        let refused = |field: &str, value: serde_json::Value| {
-            let mut other = fits.clone();
-            other[field] = value;
-            lamp.link_object(&sdk(other)).unwrap_err().to_string()
+        let lamp = build("esp32c6-devkit", "thread");
+        let link = |field: &str, value: serde_json::Value| {
+            let mut sdk = fits.clone();
+            sdk[field] = value;
+            lamp.link_object(&SdkManifest::parse(&sdk.to_string()).unwrap())
         };
-        assert!(refused("chip", "esp32h2".into()).contains("esp32h2"));
-        assert!(refused("radio", "wifi".into()).contains("radio"));
-        let battery = build("esp32c6-devkitc-1", "thread-mtd");
-        assert!(battery.link_object(&sdk(fits.clone())).is_ok());
-        let mut routes = fits.clone();
-        routes["radio"] = "thread".into();
-        assert!(battery.link_object(&sdk(routes)).is_err());
-        assert!(refused("features", serde_json::json!([])).contains("light_link"));
-        let none = serde_json::json!({ "max_device_endpoints": 0 });
-        assert!(refused("limits", none).contains("endpoints"));
-        assert!(refused("stdlib_fingerprint", "0011223344556677".into()).contains("fingerprint"));
+        assert!(link("schema", 1.into()).unwrap().starts_with(b"\x7fELF"));
+
+        for (field, value, expected) in [
+            ("schema", 2.into(), "schema 2"),
+            ("chip", "esp32h2".into(), "esp32h2"),
+            ("radio", "thread-mtd".into(), "radio"),
+            ("features", serde_json::json!([]), "light_link"),
+            (
+                "limits",
+                serde_json::json!({ "max_device_endpoints": 0 }),
+                "endpoints",
+            ),
+            (
+                "stdlib_fingerprint",
+                "0011223344556677".into(),
+                "fingerprint",
+            ),
+        ] {
+            let e = link(field, value).unwrap_err().to_string();
+            assert!(e.contains(expected), "{e}");
+        }
+        assert!(chip_for_board("esp32c3-devkit").is_err());
     }
 
     #[test]
     fn only_the_factory_data_of_one_board_has_its_membership() {
-        let lamp = build("esp32c6-devkitc-1", "wifi");
-        let fabric = |fctry: &[u8]| {
-            let entries = mf_bundle::parse_nvs(fctry).unwrap();
-            entries.iter().any(|e| e.key == "fabric")
-        };
+        let lamp = build("esp32c6-devkit", "wifi");
+        let fabric = |fctry: &[u8]| fctry.windows(8).any(|w| w == b"fabric\0\0");
         assert!(!fabric(&lamp.fctry));
         assert!(fabric(&lamp.fctry_for(&[1; 300]).unwrap()));
     }

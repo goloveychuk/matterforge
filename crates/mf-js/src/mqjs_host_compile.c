@@ -171,8 +171,3 @@ void mf_mqjs_free(uint8_t *p)
 {
     free(p);
 }
-
-size_t mf_mqjs_header32_size(void)
-{
-    return sizeof(JSBytecodeHeader32);
-}

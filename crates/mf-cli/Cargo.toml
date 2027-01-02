@@ -29,7 +29,3 @@ sha2.workspace = true
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 tar = { version = "0.4", default-features = false }
 flate2 = "1"
-
-[dev-dependencies]
-serde_json.workspace = true
-mf-bundle.workspace = true

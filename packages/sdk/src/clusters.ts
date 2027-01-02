@@ -91,29 +91,3 @@ export interface ClusterFeatures {
 }
 
 export type FeatureMap = { [S in ClusterSlug]?: ClusterFeatures[S][] };
-
-/** Attribute and command IDs the device-side handle proxies use. */
-export const ATTR = {
-    onOff: { onOff: 0x0000 },
-    levelControl: { currentLevel: 0x0000 },
-    colorControl: {
-        currentHue: 0x0000,
-        currentSaturation: 0x0001,
-        currentX: 0x0003,
-        currentY: 0x0004,
-        colorTemperatureMireds: 0x0007,
-    },
-    measurement: { measuredValue: 0x0000 },
-    occupancySensing: { occupancy: 0x0000 },
-    windowCovering: { currentPositionLiftPercent100ths: 0x000e, targetPositionLiftPercent100ths: 0x000b },
-    fanControl: { fanMode: 0x0000, percentSetting: 0x0002, percentCurrent: 0x0003 },
-    thermostat: {
-        localTemperature: 0x0000,
-        occupiedCoolingSetpoint: 0x0011,
-        occupiedHeatingSetpoint: 0x0012,
-        systemMode: 0x001c,
-    },
-    doorLock: { lockState: 0x0000 },
-    electricalPowerMeasurement: { voltage: 0x0004, activeCurrent: 0x0005, activePower: 0x0008 },
-    switch: { currentPosition: 0x0001 },
-} as const;

@@ -20,7 +20,7 @@ from homeassistant.exceptions import (
     HomeAssistantError,
 )
 
-from .const import BIN, DOMAIN, PACKAGES, SDKS
+from .const import BIN, DOMAIN, SDKS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -152,8 +152,6 @@ class Server:
             self._cache,
             "--ld",
             linker,
-            "--packages",
-            PACKAGES,
             "--sdks",
             SDKS,
             # The fabric is only for boards from before this was here

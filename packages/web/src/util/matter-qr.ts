@@ -1,9 +1,4 @@
-/**
- * Matter 1.x commissioning setup payload encoder (Manual 11-digit Verhoeff code + Base38 `MT:...` QR payload)
- * and spec-compliant random `(passcode, discriminator)` generator.
- *
- * Matches `firmware/core/main/mf_commissioning.cpp` byte for byte.
- */
+/** The pairing codes of Matter, as 11 digits and as the text of a QR code. */
 
 import QRCode from "qrcode";
 

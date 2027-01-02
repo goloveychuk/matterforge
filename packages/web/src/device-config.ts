@@ -72,9 +72,3 @@ export function writeConfig(source: string, config: DeviceConfig): string | unde
     const from = found.index + found[1].length;
     return source.slice(0, from) + meta + source.slice(from + found[2].length);
 }
-
-/** Targets used to be picked next to the source: a battery device picked there has only "thread" in its source. */
-export function adoptTarget(source: string, target: string | null | undefined): string {
-    const battery = target?.replace(/-debug$/, "").endsWith("-thread-mtd");
-    return (battery && readConfig(source).radio === "thread" && writeConfig(source, { radio: "thread-mtd" })) || source;
-}

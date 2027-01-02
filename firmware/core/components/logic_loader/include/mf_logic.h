@@ -51,11 +51,6 @@ typedef bool (*mf_cluster_pred_t)(uint32_t cluster_id, void *ctx);
 int mf_logic_check_header(const uint8_t *hdr144, size_t avail, const uint8_t fingerprint[8], mf_logic_header_t *out,
                           const char **err);
 
-/* Walks Section 1 (config) and checks that every endpoint cluster_id satisfies `has`. Returns 0, or -1 with
- * *missing = the first unavailable cluster and *err set. */
-int mf_logic_check_clusters(const uint8_t *config, size_t len, mf_cluster_pred_t has, void *ctx, uint32_t *missing,
-                            const char **err);
-
 /* Returns 0 and fills `out` when the image is a well-formed bundle signed by `pubkey` whose clusters are all
  * linked into the running firmware; otherwise returns -1 and sets *err to a static human-readable reason.
  * `avail` = readable bytes at `img` (partition size). */
@@ -83,7 +78,7 @@ typedef struct {
 /* Loads the verify key (fctry NVS "mf"/"logic_pubkey", or the Kconfig dev key) and per-slot NVS metadata. */
 esp_err_t mf_logic_init(void);
 bool mf_logic_using_dev_key(void);
-/* The 32-byte Ed25519 verify key (shared by logic bundles and MFFW/MFOT envelopes). */
+/* The 32-byte Ed25519 verify key (shared by logic bundles and MFOT envelopes). */
 const uint8_t *mf_logic_pubkey(void);
 
 /* Boot-time selection with rollback: picks the newest Valid/PendingVerify slot bound to the running firmware
@@ -95,14 +90,11 @@ esp_err_t mf_logic_select_boot(int *slot, mf_logic_view_t *out, const char **err
 esp_err_t mf_logic_map(int slot, mf_logic_view_t *out, const char **err);
 void mf_logic_unmap(int slot);
 
-int mf_logic_active_slot(void);
 void mf_logic_set_active(int slot);
 mf_slot_meta_t mf_logic_slot_meta(int slot);
 esp_err_t mf_logic_set_state(int slot, mf_slot_state_t state);
 /* Health gate passed: PendingVerify -> Valid, boot_attempts = 0 */
 esp_err_t mf_logic_mark_healthy(int slot);
-esp_err_t mf_logic_set_bound(int slot, uint8_t bound_ota);
-const char *mf_logic_state_name(mf_slot_state_t state);
 
 /* MF_LOGIC_BOUND_OTA_0/1 for the running app partition (MF_LOGIC_BOUND_ANY when not an ota_N image). */
 uint8_t mf_logic_running_ota(void);
@@ -113,18 +105,16 @@ bool mf_logic_slots_blank(void);
 /* Highest bundle_seq ever accepted (anti-rollback floor for uploads). */
 uint64_t mf_logic_max_seq(void);
 size_t mf_logic_slot_size(void);
-/* Verified XIP image of a currently mapped slot, or NULL. */
-const uint8_t *mf_logic_mapped_image(int slot);
 
 /* Streaming upload into the inactive slot. The slot is erased and recorded as Invalid with `bundle_seq` until
  * committed, so a half-written or uncommitted upload is never adopted at boot. */
 esp_err_t mf_logic_upload_begin(size_t total_len, uint64_t bundle_seq, int *slot, const char **err);
 esp_err_t mf_logic_upload_write(int slot, size_t offset, const void *data, size_t len);
-/* Maps + fully verifies the uploaded slot (signature, `fingerprint` NULL = running stdlib, clusters via `has`,
+/* Maps + fully verifies the uploaded slot (signature, stdlib `fingerprint`, clusters via `has`,
  * bytecode_len <= CONFIG_MF_VM_BC_MAX_SIZE) and enforces anti-rollback (bundle_seq > every known seq). No metadata
  * change; unmaps on failure. */
 esp_err_t mf_logic_upload_verify(int slot, const uint8_t fingerprint[8], mf_cluster_pred_t has, void *ctx,
-                                 mf_logic_view_t *out, const char **err);
+                                 const char **err);
 /* Marks a verified upload PendingVerify, bound to `bound_ota`, and raises the anti-rollback floor. */
 esp_err_t mf_logic_upload_commit(int slot, uint64_t bundle_seq, uint8_t bound_ota);
 

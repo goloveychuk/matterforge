@@ -33,6 +33,7 @@
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "hal/mcpwm_ll.h"
+#include "mf_mains.h"
 #include "soc/gpio_sig_map.h"
 #include "soc/mcpwm_periph.h"
 
@@ -511,20 +512,13 @@ void hal_ac_dimmer_set(mf_bus_t *b, uint32_t brightness_q16)
 
 /* ---- diagnostics ---- */
 
-bool mf_hal_mains_stats(mf_mains_stats_t *out)
-{
-    portENTER_CRITICAL(&s_mux);
-    bool open = s_eng != NULL;
-    if (open) *out = s_eng->mains.stats;
-    portEXIT_CRITICAL(&s_mux);
-    return open;
-}
-
 void hal_ac_dimmer_service(int64_t now)
 {
-    mf_mains_stats_t s;
-    if (!mf_hal_mains_stats(&s)) return;
     engine_t *e = s_eng;
+    if (!e) return;
+    portENTER_CRITICAL(&s_mux);
+    mf_mains_stats_t s = e->mains.stats;
+    portEXIT_CRITICAL(&s_mux);
 
     if (s.locked != e->logged_locked && now >= e->next_state_us) {
         e->logged_locked = s.locked;
@@ -570,11 +564,6 @@ esp_err_t hal_ac_dimmer_open(mf_bus_t *b)
 void hal_ac_dimmer_close(mf_bus_t *b) {}
 
 void hal_ac_dimmer_set(mf_bus_t *b, uint32_t brightness_q16) {}
-
-bool mf_hal_mains_stats(mf_mains_stats_t *out)
-{
-    return false;
-}
 
 void hal_ac_dimmer_service(int64_t now) {}
 

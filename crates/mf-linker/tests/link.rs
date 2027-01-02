@@ -8,6 +8,7 @@ use std::process::Command;
 
 use mf_linker::*;
 use object::{Object, ObjectSection, ObjectSymbol};
+use serde_json::{json, Value};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -32,19 +33,48 @@ fn rust_lld() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-fn write_exec(path: &Path, body: &str) {
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+/// What scripts/package-sdk.sh writes.
+fn manifest() -> Value {
+    json!({
+        "schema": 1,
+        "sdk": "esp32c6-wifi",
+        "chip": "esp32c6",
+        "radio": "wifi",
+        "idf_version": "v5.5.3",
+        "esp_matter_version": "1.6.1",
+        "mquickjs_bc_version": 1,
+        "stdlib_fingerprint": mf_bundle::MF_STDLIB_FINGERPRINT_HEX.trim(),
+        "ota_slot_bytes": 0x1E0000,
+        "link_rsp": "link.rsp",
+        "manifest_placeholder": "manifest/device_manifest.o",
+        "ld_rel_path": "bin/riscv32-esp-elf-ld",
+        "flash": {
+            "settings": { "flash_mode": "dio", "flash_size": "4MB", "flash_freq": "80m" },
+            "files": {
+                "bootloader.bin": "0x0",
+                "partition-table.bin": "0x8000",
+                "ota_data_initial.bin": "0x16000",
+                "firmware.bin": "0x20000"
+            }
+        },
+        "vm": { "arena_bytes": 32768, "bytecode_max_bytes": 40960 },
+        "limits": { "max_device_endpoints": 14 },
+        "features": ["light_link"]
+    })
+}
+
+fn parse(manifest: &Value) -> SdkManifest {
+    SdkManifest::parse(&manifest.to_string()).unwrap()
 }
 
 /// Fake SDK: `bin/riscv32-esp-elf-ld` forwards to `rust-lld -flavor gnu`; `link.rsp` resolves the
 /// `wrap_*` constructors with `--defsym` instead of real archives.
-fn make_sdk(dir: &Path, lld: &Path, placeholder: bool) {
+fn make_sdk(dir: &Path, lld: &Path) {
     std::fs::create_dir_all(dir.join("bin")).unwrap();
-    write_exec(
-        &dir.join("bin/riscv32-esp-elf-ld"),
-        &format!("#!/bin/sh\nexec '{}' -flavor gnu \"$@\"\n", lld.display()),
-    );
+    let ld = dir.join("bin/riscv32-esp-elf-ld");
+    let script = format!("#!/bin/sh\nexec '{}' -flavor gnu \"$@\"\n", lld.display());
+    std::fs::write(&ld, script).unwrap();
+    std::fs::set_permissions(&ld, std::fs::Permissions::from_mode(0o755)).unwrap();
     // Place the manifest in the ESP32-C6 flash-mapped DROM window so espflash accepts the image.
     let mut rsp = String::from(
         "-m\nelf32lriscv\n--gc-sections\n-e\n0\n-u\ng_device_clusters\n-u\ng_device_cluster_count\n--section-start=.rodata=0x42800020\n",
@@ -56,21 +86,9 @@ fn make_sdk(dir: &Path, lld: &Path, placeholder: bool) {
             0x4200_1000 + i * 0x10
         ));
     }
-    if placeholder {
-        rsp.push_str(MANIFEST_OBJ_PLACEHOLDER);
-        rsp.push('\n');
-    }
+    rsp.push_str("manifest/device_manifest.o\n");
     std::fs::write(dir.join("link.rsp"), rsp).unwrap();
-    std::fs::write(
-        dir.join(SDK_MANIFEST_FILE),
-        format!(
-            r#"{{ "schemaVersion": 1, "chip": "esp32c6", "radio": "wifi", "ld": "bin/riscv32-esp-elf-ld",
-                 "linkRsp": "link.rsp", "stdlibFingerprint": "{}", "mquickjsBcVersion": 1,
-                 "flash": {{ "flashSize": "4mb", "bootloader": "bootloader.bin" }} }}"#,
-            mf_bundle::MF_STDLIB_FINGERPRINT_HEX.trim()
-        ),
-    )
-    .unwrap();
+    std::fs::write(dir.join(SDK_MANIFEST_FILE), manifest().to_string()).unwrap();
 }
 
 fn check_linked(elf: &Path, ids: &[u32]) {
@@ -111,130 +129,68 @@ fn links_manifest_with_real_lld_and_resolves_relocations() {
         eprintln!("rust-lld not found; skipping");
         return;
     };
-    for placeholder in [false, true] {
-        let dir = scratch(&format!("link-{placeholder}"));
-        let sdk = dir.join("sdk");
-        make_sdk(&sdk, &lld, placeholder);
-        let ids = [0x0006u32, 0x0008, 0x0300, 0x0402];
-        let obj = dir.join("build/device_manifest.o");
-        std::fs::create_dir_all(obj.parent().unwrap()).unwrap();
-        std::fs::write(&obj, emit_device_manifest(ids).unwrap()).unwrap();
-        let sdk = SdkManifest::load(&sdk).unwrap();
-        let elf = dir.join("build/firmware.elf");
-        let report = link_firmware(&sdk, None, &obj, &elf).unwrap();
-        assert!(report.elf_size > 0);
-        check_linked(&report.elf, &ids);
+    let dir = scratch("link");
+    let sdk_dir = dir.join("sdk");
+    make_sdk(&sdk_dir, &lld);
+    let ids = [0x0006u32, 0x0008, 0x0300, 0x0402];
+    let obj = dir.join("device_manifest.o");
+    std::fs::write(&obj, emit_device_manifest(ids).unwrap()).unwrap();
+    let sdk = SdkManifest::load(&sdk_dir).unwrap();
+    let elf = dir.join("firmware.elf");
+    let report = link_firmware(&sdk, None, &obj, &elf).unwrap();
+    check_linked(&report.elf, &ids);
 
-        let missing = Path::new("/nonexistent/ld");
-        assert_ne!(sdk.ld_path(Some(missing)).unwrap(), missing);
-        assert_eq!(sdk.ld_path(Some(&lld)).unwrap(), lld);
-    }
+    let missing = Path::new("/nonexistent/ld");
+    assert_ne!(sdk.ld_path(Some(missing)).unwrap(), missing);
+    assert_eq!(sdk.ld_path(Some(&lld)).unwrap(), lld);
+
+    std::fs::write(sdk_dir.join("link.rsp"), "--gc-sections\n").unwrap();
+    let e = link_firmware(&sdk, None, &obj, &elf).unwrap_err();
+    assert!(e.to_string().contains("no line `manifest/"), "{e}");
 }
 
 #[test]
-fn sdk_manifest_validation() {
+fn an_sdk_for_other_tools_is_refused() {
+    parse(&manifest()).check_toolchain().unwrap();
+    for (field, value, expected) in [
+        ("schema", json!(2), "schema 2"),
+        (
+            "stdlib_fingerprint",
+            json!("0000000000000000"),
+            "fingerprint",
+        ),
+        ("mquickjs_bc_version", json!(2), "bytecode version"),
+    ] {
+        let mut other = manifest();
+        other[field] = value;
+        let e = parse(&other).check_toolchain().unwrap_err().to_string();
+        assert!(e.contains(expected), "{e}");
+    }
+    let mut incomplete = manifest();
+    incomplete.as_object_mut().unwrap().remove("schema");
+    assert!(SdkManifest::parse(&incomplete.to_string()).is_err());
+}
+
+#[test]
+fn an_sdk_is_found_by_its_manifest() {
     let dir = scratch("validate");
-    std::fs::write(dir.join("link.rsp"), "").unwrap();
-    std::fs::write(
-        dir.join(SDK_MANIFEST_FILE),
-        r#"{ "chip": "esp32c6", "radio": "thread", "stdlib_fingerprint": "0000000000000000" }"#,
-    )
-    .unwrap();
-    let m = SdkManifest::load(&dir).unwrap();
-    assert_eq!(m.radio, "thread");
-    assert_eq!(m.flash.app_offset, 0x20000);
-    let err = m.check_toolchain().unwrap_err().to_string();
-    assert!(err.contains("fingerprint"), "{err}");
+    assert!(SdkManifest::load(&dir).is_err());
+    std::fs::write(dir.join(SDK_MANIFEST_FILE), manifest().to_string()).unwrap();
+    assert_eq!(SdkManifest::load(&dir).unwrap().root, dir);
     assert_eq!(
         resolve_sdk_dir(Some(&dir), "esp32c6", "thread").as_deref(),
         Some(dir.as_path())
     );
-    assert!(SdkManifest::load(&dir.join("missing")).is_err());
 }
 
 #[test]
-fn flash_invokes_espflash_cli() {
-    let dir = scratch("espflash");
-    let log = dir.join("calls.log");
-    let fake = dir.join("espflash");
-    // Fake espflash: records argv; `save-image ... <elf> <bin>` copies elf to bin.
-    write_exec(
-        &fake,
-        &format!(
-            "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = save-image ]; then\n  for a; do prev=\"$last\"; last=\"$a\"; done\n  cp \"$prev\" \"$last\"\nfi\n",
-            log.display()
-        ),
-    );
-    std::fs::write(dir.join("link.rsp"), "").unwrap();
-    std::fs::write(dir.join("bootloader.bin"), b"bl").unwrap();
-    std::fs::write(dir.join("partition-table.bin"), b"pt").unwrap();
-    std::fs::write(dir.join("ota_data_initial.bin"), b"od").unwrap();
-    // The layout scripts/package-sdk.sh writes
-    std::fs::write(
-        dir.join(SDK_MANIFEST_FILE),
-        r#"{ "chip": "esp32c6", "flash": {
-             "settings": { "flash_mode": "dio", "flash_size": "4MB", "flash_freq": "80m" },
-             "files": { "bootloader.bin": "0x0", "partition-table.bin": "0x8000",
-                        "ota_data_initial.bin": "0x16000", "firmware.bin": "0x20000" } } }"#,
-    )
-    .unwrap();
-    let sdk = SdkManifest::load(&dir).unwrap();
-    assert_eq!(sdk.flash.bootloader.as_deref(), Some("bootloader.bin"));
-    assert_eq!(
-        sdk.flash.partition_table.as_deref(),
-        Some("partition-table.bin")
-    );
-    assert_eq!(sdk.flash.partition_table_offset, 0x8000);
-    assert_eq!(sdk.flash.ota_data_offset, Some(0x16000));
-    assert_eq!(sdk.flash.app_offset, 0x20000);
-    assert_eq!(sdk.flash.flash_mode.as_deref(), Some("dio"));
-    assert_eq!(sdk.flash.flash_freq.as_deref(), Some("80m"));
-    let elf = dir.join("firmware.elf");
-    std::fs::write(&elf, b"\x7fELF").unwrap();
-    let logic = dir.join("logic.lbc");
-    std::fs::write(&logic, b"MTLG").unwrap();
-    let fctry = dir.join("fctry.bin");
-    std::fs::write(&fctry, b"NVS").unwrap();
-    let opts = FlashOptions {
-        port: Some("/dev/ttyUSB0".into()),
-        espflash: Some(fake.clone()),
-        erase_nvs: true,
-        ..Default::default()
-    };
-    flash_device(&sdk, &elf, Some(&logic), Some(&fctry), &opts).unwrap();
-
-    let calls = std::fs::read_to_string(&log).unwrap();
-    let lines: Vec<&str> = calls.lines().collect();
-    assert_eq!(lines.len(), 5, "{calls}");
-    assert!(
-        lines[0].starts_with("flash --chip esp32c6 --port /dev/ttyUSB0"),
-        "{}",
-        lines[0]
-    );
-    assert!(
-        lines[0].contains("--bootloader")
-            && lines[0].contains("--partition-table")
-            && lines[0].ends_with("firmware.elf"),
-        "{}",
-        lines[0]
-    );
-    assert_eq!(
-        lines[1], "erase-region --chip esp32c6 --port /dev/ttyUSB0 0x9000 0xd000",
-        "factory reset"
-    );
-    let writes = [
-        ("0x16000", "ota_data_initial.bin"),
-        ("0x18000", "fctry.bin"),
-        ("0x3e0000", "logic.lbc"),
-    ];
-    for (line, (offset, file)) in lines[2..].iter().zip(writes) {
-        assert!(
-            line.starts_with(&format!(
-                "write-bin --chip esp32c6 --port /dev/ttyUSB0 {offset}"
-            )) && line.ends_with(file),
-            "{line}"
-        );
-    }
+fn flash_offsets_are_hex() {
+    let mut json = manifest();
+    json["flash"]["files"]["firmware.bin"] = json!("131072");
+    let flash = parse(&json).flash;
+    assert_eq!(flash.offset("ota_data_initial.bin").unwrap(), 0x16000);
+    assert!(flash.offset("firmware.bin").is_err());
+    assert!(flash.offset("other.bin").is_err());
 }
 
 /// Link the all-12 manifest into a C6-addressed ELF with `rust-lld` (no SDK involved).
@@ -276,6 +232,14 @@ fn linked_elf(name: &str) -> Option<Vec<u8>> {
     Some(std::fs::read(elf).unwrap())
 }
 
+fn settings(size: &str, freq: &str) -> FlashSettings {
+    FlashSettings {
+        flash_mode: "dio".into(),
+        flash_size: size.into(),
+        flash_freq: freq.into(),
+    }
+}
+
 #[test]
 fn esp32c6_flash_frequency_header_byte_matches_esp_idf() {
     let Some(elf) = linked_elf("c6-freq") else {
@@ -283,25 +247,15 @@ fn esp32c6_flash_frequency_header_byte_matches_esp_idf() {
         return;
     };
     // Header byte 3 = (size << 4) | freq. esptool.py / IDF encode C6 `80m` and `40m` as 0x0.
-    for (freq, byte3) in [
-        (None, 0x20),
-        (Some("40m"), 0x20),
-        (Some("80m"), 0x20),
-        (Some("20m"), 0x22),
-    ] {
-        let bin = elf_to_esp_bin(&elf, "esp32c6", "4mb", Some("dio"), freq).unwrap();
+    for (freq, byte3) in [("40m", 0x20), ("80m", 0x20), ("20m", 0x22)] {
+        let bin = elf_to_esp_bin(&elf, "esp32c6", &settings("4MB", freq)).unwrap();
         assert_eq!(bin[0], 0xE9);
         assert_eq!(bin[2], 2, "DIO");
-        assert_eq!(bin[3], byte3, "esp32c6 {freq:?}");
+        assert_eq!(bin[3], byte3, "esp32c6 {freq}");
         assert_eq!(u16::from_le_bytes([bin[12], bin[13]]), 0x000D, "chip id");
     }
-    let bin = elf_to_esp_bin(&elf, "esp32c6", "8mb", None, Some("80MHz")).unwrap();
-    assert_eq!(bin[3], 0x30);
-    // Other chips keep espflash's (= esptool's) 80 MHz encoding.
-    let bin = elf_to_esp_bin(&elf, "esp32c3", "4mb", None, Some("80m")).unwrap();
-    assert_eq!(bin[3], 0x2f);
-    assert!(elf_to_esp_bin(&elf, "esp32c6", "3mb", None, None).is_err());
-    assert!(elf_to_esp_bin(&elf, "esp9000", "4mb", None, None).is_err());
+    assert!(elf_to_esp_bin(&elf, "esp32c6", &settings("3MB", "80m")).is_err());
+    assert!(elf_to_esp_bin(&elf, "esp9000", &settings("4MB", "80m")).is_err());
 }
 
 #[test]
@@ -312,77 +266,40 @@ fn esp32h2_image_header_matches_esp_idf() {
     };
     // Header byte 3 = (size << 4) | freq. IDF builds H2 images with `--flash_freq 48m` (its default 64 MHz maps to
     // it), which esptool's ESP32H2ROM encodes as 0xF; 24m/16m/12m are 0x0/0x1/0x2.
-    for (freq, byte3) in [
-        (Some("48m"), 0x2F),
-        (Some("24m"), 0x20),
-        (Some("16m"), 0x21),
-        (Some("12m"), 0x22),
-    ] {
-        let bin = elf_to_esp_bin(&elf, "esp32h2", "4mb", Some("dio"), freq).unwrap();
+    for (freq, byte3) in [("48m", 0x2F), ("24m", 0x20), ("16m", 0x21), ("12m", 0x22)] {
+        let bin = elf_to_esp_bin(&elf, "esp32h2", &settings("4MB", freq)).unwrap();
         assert_eq!(bin[0], 0xE9);
         assert_eq!(bin[2], 2, "DIO");
-        assert_eq!(bin[3], byte3, "esp32h2 {freq:?}");
+        assert_eq!(bin[3], byte3, "esp32h2 {freq}");
         assert_eq!(u16::from_le_bytes([bin[12], bin[13]]), 0x0010, "chip id");
     }
     // No C6-style 80m aliasing on the H2: the chip has no 80 MHz flash clock
-    assert!(elf_to_esp_bin(&elf, "esp32h2", "4mb", None, Some("80m")).is_err());
+    assert!(elf_to_esp_bin(&elf, "esp32h2", &settings("4MB", "80m")).is_err());
 }
 
 #[test]
-fn sdk_manifest_limits_are_optional_and_enforced() {
-    let dir = scratch("limits-manifest");
-    let load = |json: &str| {
-        std::fs::write(dir.join(SDK_MANIFEST_FILE), json).unwrap();
-        SdkManifest::load(&dir).unwrap()
-    };
-
-    // Older manifests have neither key: nothing is limited.
-    let old = load(r#"{ "chip": "esp32c6", "radio": "wifi" }"#);
-    assert_eq!(old.vm, Default::default());
-    assert_eq!(old.limits, Default::default());
-    old.check_limits(usize::MAX, usize::MAX).unwrap();
-
-    // The snake_case keys package-sdk.sh writes (H2 values).
-    let h2 = load(
-        r#"{ "sdk": "esp32h2-thread-mtd", "chip": "esp32h2", "radio": "thread-mtd",
-             "vm": { "arena_bytes": 24576, "bytecode_max_bytes": 40960, "bytecode_storage": "heap" },
-             "limits": { "max_device_endpoints": 6 } }"#,
-    );
-    assert_eq!(h2.vm.arena_bytes, Some(24576));
-    assert_eq!(h2.vm.bytecode_max_bytes, Some(40960));
-    assert_eq!(h2.vm.bytecode_storage.as_deref(), Some("heap"));
-    assert_eq!(h2.limits.max_device_endpoints, Some(6));
-    h2.check_limits(40960, 6).unwrap();
-
-    let err = h2.check_limits(40961, 1).unwrap_err().to_string();
+fn limits_and_features_are_enforced() {
+    let sdk = parse(&manifest());
+    sdk.check_limits(40960, 14).unwrap();
+    let err = sdk.check_limits(40961, 1).unwrap_err().to_string();
     assert!(
-        err.contains("40961 bytes")
-            && err.contains("esp32h2-thread-mtd SDK")
-            && err.contains("40960 bytes"),
+        err.contains("40961 bytes") && err.contains("esp32c6-wifi SDK") && err.contains("40960"),
         "{err}"
     );
-    let err = h2.check_limits(100, 7).unwrap_err().to_string();
+    let err = sdk.check_limits(100, 15).unwrap_err().to_string();
     assert!(
-        err.contains("7 endpoints")
-            && err.contains("esp32h2-thread-mtd SDK")
-            && err.contains("at most 6"),
+        err.contains("15 endpoints") && err.contains("esp32c6-wifi SDK") && err.contains("most 14"),
         "{err}"
     );
 
-    // Features: unlike a limit, a missing `features` key means the firmware has none of them.
-    old.check_features(&[]).unwrap();
-    let err = old
+    sdk.check_features(&[]).unwrap();
+    sdk.check_features(&["light_link"]).unwrap();
+    let err = sdk
         .check_features(&["light_link", "ac_dimmer"])
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("needs light_link and ac_dimmer")
-            && err.contains("esp32c6-wifi Core SDK")
-            && err.contains("too old")
-            && err.contains("updated, or rebuilt"),
+        err.contains("needs ac_dimmer") && err.contains("esp32c6-wifi Core SDK"),
         "{err}"
     );
-    let new = load(r#"{ "chip": "esp32c6", "features": ["light_link", "other"] }"#);
-    new.check_features(&["light_link"]).unwrap();
-    assert!(new.check_features(&["light_link", "ac_dimmer"]).is_err());
 }

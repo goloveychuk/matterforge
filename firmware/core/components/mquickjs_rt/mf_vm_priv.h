@@ -18,5 +18,8 @@ extern const mf_vm_host_ops_t *g_mf_host_ops;
 uint32_t mf_vm_current_origin(void);
 uint8_t mf_vm_current_hops(void);
 
+/* For host functions that wait for flash: that time is not the script's */
+void mf_vm_extend_deadline(int64_t us);
+
 /* Line-buffered sink for print()/console.log()/exception dumps */
 void mf_vm_log_write(void *opaque, const void *buf, size_t len);

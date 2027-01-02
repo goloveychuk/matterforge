@@ -1,10 +1,8 @@
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { onServer } from "./app/session.ts";
 import { useStore } from "./app/store.ts";
-import { dismiss, log, openList, ui } from "./app/ui.ts";
+import { dismiss, openList, ui } from "./app/ui.ts";
 import { openProject } from "./app/workspace.ts";
-import { ed25519Supported } from "./storage/keys.ts";
 import { Device } from "./ui/device.tsx";
 import { Home } from "./ui/home.tsx";
 import { Button, Dialog, IconButton } from "./ui/parts.tsx";
@@ -30,20 +28,9 @@ function Toasts() {
     const toasts = useStore(ui, s => s.toasts);
     return (
         <div className="toasts" role="status">
-            {toasts.map(({ id, text, level, action }) => (
+            {toasts.map(({ id, text, level }) => (
                 <div key={id} className={`toast ${level}`}>
                     <span>{text}</span>
-                    {action && (
-                        <Button
-                            kind="quiet"
-                            onClick={() => {
-                                dismiss(id);
-                                action.run();
-                            }}
-                        >
-                            {action.label}
-                        </Button>
-                    )}
                     <IconButton icon="close" label="Dismiss" onClick={() => dismiss(id)} />
                 </div>
             ))}
@@ -90,9 +77,3 @@ if (window.visualViewport) {
 }
 
 createRoot(document.getElementById("root")!).render(<App />);
-
-void ed25519Supported().then(ok => {
-    if (!ok && !onServer) {
-        log("This browser's WebCrypto has no Ed25519: signing keys cannot be made here (Chrome 137+, Firefox 129+, Safari 17+).", "error");
-    }
-});

@@ -1,6 +1,6 @@
 [package]
 name = "mf-js"
-description = "MatterForge host builder evaluator (rquickjs), TS->ES5 device code generator (swc) and embedded mquickjs 32-bit bytecode compiler"
+description = "MatterForge host builder evaluator (rquickjs), TS->ES5 device code generator (swc) and mquickjs 32-bit bytecode compiler"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,7 +15,6 @@ default = ["host"]
 host = ["dep:rquickjs", "dep:oxc_resolver", "dep:cc", "dep:object"]
 
 [dependencies]
-anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true

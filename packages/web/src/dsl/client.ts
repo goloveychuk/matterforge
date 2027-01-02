@@ -41,11 +41,6 @@ export class DslEvaluator {
         }
     }
 
-    stop() {
-        this.#worker?.terminate();
-        this.#worker = undefined;
-    }
-
     evaluate(source: string): Promise<EvalResult> {
         if (this.#pending) {
             // superseded: restart the worker rather than queueing stale work

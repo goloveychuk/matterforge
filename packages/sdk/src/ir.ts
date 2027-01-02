@@ -6,7 +6,7 @@ import type { ClusterSlug } from "./clusters.ts";
 
 export const IR_SCHEMA_VERSION = 1;
 
-export type BoardId = "esp32c6-devkit" | "esp32c3-devkit" | "esp32h2-devkit";
+export type BoardId = "esp32c6-devkit" | "esp32h2-devkit";
 /** `thread`: mains-powered Full Thread Device that routes; `thread-mtd`: battery-friendly Minimal Thread Device that never routes. */
 export type Radio = "wifi" | "thread" | "thread-mtd";
 
@@ -30,7 +30,6 @@ export const SOURCE_KIND_CODES = {
     matter_attr: 2,
     timer_interval: 3,
     uart_frame: 4,
-    driver_poll: 5,
 } as const;
 export type SourceKind = keyof typeof SOURCE_KIND_CODES;
 
@@ -88,16 +87,12 @@ export interface UartBusIR {
     dataBits: 5 | 6 | 7 | 8;
     parity: "none" | "even" | "odd";
     stopBits: 1 | 2;
-    /** Byte that terminates a `uart_frame` event (e.g. 10 for '\n'); -1 delivers frames on RX idle. */
-    frameDelimiter: number;
 }
 
 export interface RmtTxBusIR {
     id: number;
     kind: "rmt_tx";
     pin: number;
-    /** RMT tick rate; pulse durations passed to `__mf.rmtTxPulses` are in ticks (1 MHz = microseconds). */
-    resolutionHz: number;
 }
 
 export interface RmtLedBusIR {
@@ -105,7 +100,6 @@ export interface RmtLedBusIR {
     kind: "rmt_led";
     pin: number;
     ledCount: number;
-    chipset: "ws2812" | "sk6812";
     colorOrder: "GRB" | "RGB";
 }
 
@@ -162,7 +156,6 @@ export type JsonValue = number | string | boolean | null | JsonValue[] | { [key:
 export interface DeviceModuleIR {
     id: number;
     specifier: string;
-    resolvedPath: string;
     config: { [key: string]: JsonValue };
 }
 
@@ -195,8 +188,6 @@ export interface DeviceBuildIR {
     displayName: string;
     board: BoardId;
     radio: Radio;
-    /** `logic.lbc` flags bit 0 (bridge_enabled). */
-    bridge: boolean;
     buses: BusIR[];
     endpoints: EndpointIR[];
     deviceModules: DeviceModuleIR[];

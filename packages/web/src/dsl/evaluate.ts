@@ -1,28 +1,16 @@
 /**
- * Browser-native `device.ts` evaluator: strips the TypeScript (sucrase, line numbers preserved), rewires its imports
- * to the bundled `@matterforge/sdk` + `@matterforge/driver-*` modules and imports it as an ES module. `defineDevice`
- * itself validates pins/buses and runs the @matter/model (Matter 1.6.1) conformance check
- * (packages/sdk/dist/matter-model.bundle.js), so the result is the same IR the Rust host produces.
+ * Evaluates `device.ts` in the browser: strips the types (sucrase, line numbers preserved), points its import of
+ * `@matterforge/sdk` at the copy in this page and imports it as an ES module. The result is the same IR as that of the Rust
+ * host.
  *
  * Runs inside src/dsl/dsl.worker.ts so a runaway `device.ts` can be terminated.
  */
 
 import * as sdk from "@matterforge/sdk";
-import * as bme280 from "@matterforge/driver-bme280";
-import * as irAc from "@matterforge/driver-ir-ac";
-import * as sht4x from "@matterforge/driver-sht4x";
-import * as smartSwitch from "@matterforge/driver-smart-switch";
 import { init as initLexer, parse as parseImports } from "es-module-lexer";
 import { transform } from "sucrase";
-import { resolveDeviceModule } from "./device-modules.ts";
 
-export const HOST_MODULES: Readonly<Record<string, object>> = {
-    "@matterforge/sdk": sdk,
-    "@matterforge/driver-bme280": bme280,
-    "@matterforge/driver-sht4x": sht4x,
-    "@matterforge/driver-ir-ac": irAc,
-    "@matterforge/driver-smart-switch": smartSwitch,
-};
+const SDK = "@matterforge/sdk";
 
 export interface Diagnostic {
     severity: "error" | "warning";
@@ -37,25 +25,15 @@ export type EvalResult =
     | { ok: false; diagnostics: Diagnostic[]; ms: number };
 
 declare global {
-    var __mfWebModules: Readonly<Record<string, object>> | undefined;
+    var __mfSdk: typeof sdk | undefined;
 }
 
-const IDENT = /^[A-Za-z_$][\w$]*$/;
-const shimUrls = new Map<string, string>();
+let sdkUrl: string | undefined;
 
-function shimUrl(specifier: string): string {
-    let url = shimUrls.get(specifier);
-    if (!url) {
-        const mod = HOST_MODULES[specifier] as Record<string, unknown>;
-        const names = Object.keys(mod).filter(n => n !== "default" && IDENT.test(n));
-        const src =
-            `const m = globalThis.__mfWebModules[${JSON.stringify(specifier)}];\n` +
-            names.map(n => `export const ${n} = m.${n};`).join("\n") +
-            ("default" in mod ? "\nexport default m.default;\n" : "\n");
-        url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
-        shimUrls.set(specifier, url);
-    }
-    return url;
+/** A module that exports what this page has as the SDK. */
+function makeSdkUrl(): string {
+    const src = Object.keys(sdk).map(name => `export const ${name} = globalThis.__mfSdk.${name};`);
+    return URL.createObjectURL(new Blob([src.join("\n")], { type: "text/javascript" }));
 }
 
 class UserError extends Error {
@@ -63,7 +41,7 @@ class UserError extends Error {
     column?: number;
 }
 
-/** TS → JS with imports pointing at the host module shims. */
+/** TS → JS that imports the SDK of this page. */
 async function compile(source: string): Promise<string> {
     let js: string;
     try {
@@ -88,14 +66,12 @@ async function compile(source: string): Promise<string> {
             continue;
         }
         const specifier = imp.specifier;
-        if (!(specifier in HOST_MODULES)) {
-            const e = new UserError(
-                `cannot import "${specifier}" in the browser IDE; available: ${Object.keys(HOST_MODULES).join(", ")}`,
-            );
+        if (specifier !== SDK) {
+            const e = new UserError(`cannot import "${specifier}" here: everything is in "${SDK}", the drivers too`);
             e.line = js.slice(0, imp.start).split("\n").length;
             throw e;
         }
-        out = out.slice(0, imp.start) + shimUrl(specifier) + out.slice(imp.end);
+        out = out.slice(0, imp.start) + (sdkUrl ??= makeSdkUrl()) + out.slice(imp.end);
     }
     return out;
 }
@@ -123,9 +99,8 @@ function toDiagnostics(err: unknown, moduleUrl: string): Diagnostic[] {
 
 export async function evaluateDevice(source: string): Promise<EvalResult> {
     const t0 = performance.now();
-    globalThis.__mfWebModules = HOST_MODULES;
+    globalThis.__mfSdk = sdk;
     let moduleUrl = "";
-    sdk.setModuleResolver(resolveDeviceModule);
     try {
         const js = await compile(source);
         moduleUrl = URL.createObjectURL(new Blob([js], { type: "text/javascript" }));
@@ -139,7 +114,6 @@ export async function evaluateDevice(source: string): Promise<EvalResult> {
     } catch (err) {
         return { ok: false, diagnostics: toDiagnostics(err, moduleUrl), ms: performance.now() - t0 };
     } finally {
-        sdk.setModuleResolver(undefined);
         if (moduleUrl) {
             URL.revokeObjectURL(moduleUrl);
         }

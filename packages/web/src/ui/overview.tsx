@@ -50,9 +50,9 @@ function busParams(bus: BusIR): string {
         case "uart":
             return `${bus.baud} ${bus.dataBits}${bus.parity[0].toUpperCase()}${bus.stopBits}`;
         case "rmt_tx":
-            return `${bus.resolutionHz / 1e6} MHz ticks`;
+            return "";
         case "rmt_led":
-            return `${bus.ledCount}× ${bus.chipset} ${bus.colorOrder}`;
+            return `${bus.ledCount} LEDs, ${bus.colorOrder}`;
         case "ac_dimmer": {
             const percent = (power: number) => `${+(power * 100).toFixed(1)}`;
             return [
@@ -83,8 +83,6 @@ function trigger(l: LambdaIR, ir: DeviceBuildIR): string {
             return `Every ${(l.param / 10).toLocaleString()} s`;
         case "uart_frame":
             return `Frame: ${bus(l.sourceId)}`;
-        case "driver_poll":
-            return `Driver, every ${l.param} s`;
     }
 }
 
@@ -154,7 +152,6 @@ export function Overview() {
                 <h2>{ir.displayName}</h2>
                 <p className="dim">
                     {Object.values(boards).find(b => b.id === ir.board)?.title ?? chipLabel(ir.board)}, {RADIOS[ir.radio].label}
-                    {ir.bridge && ", bridge"}
                 </p>
                 <Badge kind="ok" title="Checked with @matter/model: device types and cluster features">
                     Matter 1.6.1

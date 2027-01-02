@@ -6,9 +6,9 @@
 #   ld        GNU ld 2.43.1 for riscv32-esp-elf from espressif/binutils-gdb tag esp-2.43.1_20251107 (the exact
 #             linker of espressif/idf:v5.5.3) -> packages/web/public/wasm/ld.{wasm,mjs}  (ES6 factory `createLd`,
 #             MEMFS + callMain: `ld @link.rsp -o /out.elf` runs the SDK link-time cluster treeshaking in the browser)
-#   mquickjs  bellard/mquickjs 32-bit bytecode compiler (firmware/bench/components/mquickjs/upstream + the canonical
+#   mquickjs  bellard/mquickjs 32-bit bytecode compiler (third_party/mquickjs + the canonical
 #             shared/mquickjs/generated/mf_stdlib_32.h ROM table)
-#             -> packages/web/public/wasm/mquickjs.{wasm,mjs}  (ES6 factory `createMqjs`, `_mf_mqjs_compile_32`)
+#             -> packages/web/public/wasm/mquickjs.{wasm,mjs}  (ES6 factory `createMqjs`)
 #
 # Everything heavy lives in the persistent Docker volume `matterforge-emsdk-cache` (never deleted here):
 #   /cache/em            Emscripten system-library cache (EM_CACHE)
@@ -62,7 +62,7 @@ build_mquickjs() {
     run_emsdk <<'SH'
 set -euo pipefail
 export EM_CACHE="$MF_EM_CACHE" # the image entrypoint (emsdk_env.sh) clears EM_CACHE
-up=/project/firmware/bench/components/mquickjs/upstream
+up=/project/third_party/mquickjs
 gen=/project/shared/mquickjs/generated
 src=/project/packages/web/wasm-src
 emcc -Oz -flto -fwasm-exceptions -sSUPPORT_LONGJMP=wasm \
@@ -70,7 +70,7 @@ emcc -Oz -flto -fwasm-exceptions -sSUPPORT_LONGJMP=wasm \
     -I"$src/include" -I"$up" -I"$gen" \
     "$src/mqjs_wasm_compile.c" "$up/mquickjs.c" "$up/dtoa.c" "$up/libm.c" "$up/cutils.c" \
     -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createMqjs \
-    -sEXPORTED_FUNCTIONS=_mf_mqjs_compile_32,_mf_mqjs_compile_32_named,_mf_mqjs_run_32,_malloc,_free \
+    -sEXPORTED_FUNCTIONS=_mf_mqjs_compile_32_named,_mf_mqjs_run_32,_malloc,_free \
     -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU16,HEAPU32,stringToUTF8,lengthBytesUTF8,UTF8ToString \
     -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=16MB -sSTACK_SIZE=1MB \
     -sFILESYSTEM=0 -sENVIRONMENT=web,worker,node \

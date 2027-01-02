@@ -289,7 +289,6 @@ static int64_t service(int64_t now)
                 uint8_t active = (uint8_t)(gpio_get_level(b->u.in.cfg.pin) ^ (b->u.in.cfg.active_low ? 1 : 0));
                 if (active != b->u.in.stable) {
                     b->u.in.stable = active;
-                    push_out(MF_HAL_EV_GPIO_CHANGE, b->id, active);
                     if (active) push_out(MF_HAL_EV_GPIO_CLICK, b->id, 1);
                 }
             } else if (next < 0 || b->u.in.deadline_us - now < next) {
@@ -315,9 +314,8 @@ static int64_t service(int64_t now)
     return next;
 }
 
-bool mf_hal_next_event(mf_hal_event_t *out, TickType_t wait)
+void mf_hal_next_event(mf_hal_event_t *out)
 {
-    TickType_t start = xTaskGetTickCount();
     for (;;) {
         HAL_LOCK();
         bool got = pop_out(out);
@@ -327,14 +325,9 @@ bool mf_hal_next_event(mf_hal_event_t *out, TickType_t wait)
             got = pop_out(out);
         }
         HAL_UNLOCK();
-        if (got) return true;
+        if (got) return;
 
         TickType_t w = pdMS_TO_TICKS(100); /* re-scan periodically: buses can be (re)configured at any time */
-        if (wait != portMAX_DELAY) {
-            TickType_t elapsed = xTaskGetTickCount() - start;
-            if (elapsed >= wait) return false;
-            if (wait - elapsed < w) w = wait - elapsed;
-        }
         if (next_us >= 0) {
             TickType_t t = pdMS_TO_TICKS((next_us + 999) / 1000);
             if (t == 0) t = 1;

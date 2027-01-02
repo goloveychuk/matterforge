@@ -1,6 +1,6 @@
 [package]
 name = "mf-linker"
-description = "MatterForge compiler-free ELF32 RISC-V device_manifest.o emitter, ESP app-image generator, GNU ld runner and embedded espflash"
+description = "MatterForge compiler-free ELF32 RISC-V device_manifest.o emitter, ESP app-image generator, GNU ld runner and serial flashing"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,11 +8,10 @@ rust-version.workspace = true
 
 [features]
 default = ["native"]
-# Process spawning (`ld`, external espflash) and serial flashing / monitoring.
+# Running `ld`, and serial flashing / monitoring.
 native = ["dep:serialport", "espflash/serialport"]
 
 [dependencies]
-anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true

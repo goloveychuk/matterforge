@@ -1,4 +1,4 @@
-# MatterForge Core overrides (applied LAST, after the bench tuned fragments).
+# MatterForge Core overrides (applied LAST, after the fragments of the radio).
 #
 # The 12 v1 starter clusters are compiled into the SDK so that device_manifest.o can select any subset of
 # wrap_* symbols at link time; --gc-sections drops everything a device does not reference.

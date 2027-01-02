@@ -6,14 +6,7 @@
     "jsx": "react-jsx",
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "types": ["w3c-web-serial", "node"],
-    "allowJs": false,
-    "paths": {
-      "@matterforge/sdk": ["../sdk/src/index.ts"],
-      "@matterforge/driver-bme280": ["../drivers/bme280/index.ts"],
-      "@matterforge/driver-sht4x": ["../drivers/sht4x/index.ts"],
-      "@matterforge/driver-ir-ac": ["../drivers/ir-ac/index.ts"],
-      "@matterforge/driver-smart-switch": ["../drivers/smart-switch/index.ts"]
-    }
+    "allowJs": false
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "scripts/**/*.ts", "build.ts"]
 }

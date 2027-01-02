@@ -32,9 +32,9 @@ impl Build {
             .map_err(js_err)
     }
 
-    /// The ES5 script for mquickjs.wasm. `modules_json`: `{ "<specifier>": { "path", "source" } }`.
-    pub fn runtime(&self, modules_json: &str) -> Result<String, JsValue> {
-        self.0.runtime(modules_json).map_err(js_err)
+    /// The ES5 script for mquickjs.wasm.
+    pub fn runtime(&self) -> Result<String, JsValue> {
+        self.0.runtime().map_err(js_err)
     }
 
     /// Makes `logic.lbc` and `fctry.bin`.

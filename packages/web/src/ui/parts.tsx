@@ -61,7 +61,7 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
     return <IconButton icon="copy" label={label} onClick={() => void copyText(text).then(() => notify("Copied"), notifyError)} />;
 }
 
-export interface MenuItem {
+interface MenuItem {
     label: string;
     danger?: boolean;
     disabled?: boolean;

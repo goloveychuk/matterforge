@@ -1,12 +1,14 @@
 # @matterforge/sdk
 
-Host-only TypeScript DSL for MatterForge devices (DESIGN.md Option D1 + M2). `device.ts` runs on the host (rquickjs in
-`matterforge build`, or Node) and `export default defineDevice(...)` yields the `DeviceBuildIR` of DESIGN.md §2.4.
-Only lambdas and `.device.ts` driver modules reach the ESP32.
+MatterForge devices in TypeScript: the DSL, the drivers and the code around them on the device. `device.ts` runs on the host
+(in the browser, in `matterforge`, or in Node), and its `export default defineDevice(...)` is the `DeviceBuildIR` of DESIGN.md
+§2.4. Only lambdas and `.device.ts` modules reach the ESP32.
+
+The web IDE and the `matterforge` binary, also the one in Home Assistant, have this package in them and always build with
+that copy. [`examples/`](examples) has whole devices, which are the templates of the web IDE too.
 
 ```ts
-import { boards, defineDevice } from "@matterforge/sdk";
-import { bme280 } from "@matterforge/driver-bme280";
+import { bme280, boards, defineDevice } from "@matterforge/sdk";
 
 export default defineDevice({ name: "Living Room", board: boards.esp32c6_devkit, radio: "wifi" }, dev => {
     const climate = dev.use(bme280({ bus: dev.i2c({ sda: 6, scl: 7 }), id: "climate" }));
@@ -30,6 +32,19 @@ export default defineDevice({ name: "Living Room", board: boards.esp32c6_devkit,
 | `dev.matter.*` | `onOffLight`, `dimmableLight`, `extendedColorLight`, `temperatureSensor`, `humiditySensor`, `occupancySensor`, `windowCovering`, `fan`, `thermostat`, `doorLock`, `electricalPowerSensor`, `genericSwitch`, plus the low-level `endpoint`. |
 | `dev.addDeviceModule(specifier, config)` | Bundles a `.device.ts` module into `logic.lbc`; `__mf_init()` calls its default export with `config`. |
 | `dev.every(ms, env, fn)`, `handle.onChange(env, fn)`, `gpioIn.onClick(env, fn)`, `uart.onFrame(env, fn)`, `thermostat.onAttributeChange(attr, env, fn)` | Device lambdas. |
+
+## Drivers
+
+Modules for `dev.use(…)`, in [`src/drivers`](src/drivers):
+
+| | |
+| --- | --- |
+| `bme280({ bus })` | Bosch BME280 on I2C: temperature and humidity |
+| `sht4x({ bus })` | Sensirion SHT4x on I2C: temperature and humidity |
+| `irAc({ pin, nec })` | air conditioner with an infrared remote that uses the NEC protocol, as a thermostat |
+| `smartSwitch({ name, buttonPin, relayPin })` | wall button and relay as a light |
+
+To add one, put `<name>.ts` and the part for the device, `<name>.device.ts`, there, and export it in `src/index.ts`.
 
 ## Light outputs
 
@@ -55,7 +70,7 @@ Updates always send the firmware along with the logic, so the device then has th
 
 ## AC dimmer
 
-`dev.acDimmer` drives a leading-edge (TRIAC) dimmer module with a zero-cross output. Full example: `examples/dimmer`.
+`dev.acDimmer` drives a leading-edge (TRIAC) dimmer module with a zero-cross output. Full example: [`examples/dimmer.ts`](examples/dimmer.ts).
 
 ```ts
 const out = dev.acDimmer({ gatePin: 18, zeroCrossPin: 19, min: 0.08, max: 0.95 });
@@ -74,7 +89,7 @@ dev.matter.dimmableLight({ id: "lamp", name: "Living Room", output: out });
 | `startBoostMs`, `startBoostPower` | 0 (off), 0.3 | Every turn-on starts at this power for this long, up to 2000 ms. For bulbs that do not start at `min`. |
 
 A device can have 3 AC dimmers. They must be on the same mains phase and share one zero-cross pin, so `zeroCrossPin`,
-`zeroCrossPull` and `zeroOffsetUs` must be equal on all of them. The ESP32-C3 has no MCPWM and cannot do this.
+`zeroCrossPull` and `zeroOffsetUs` must be equal on all of them.
 
 ### Wiring and mains safety
 
@@ -145,10 +160,9 @@ line comes once the lock has settled, and again when `missed` or `lock_losses` w
 | `boards.*` | Chip | Flash | Radios | Notes |
 | --- | --- | --- | --- | --- |
 | `esp32c6_devkit` | ESP32-C6 | 8 MB | `wifi`, `thread`, `thread-mtd` | ESP32-C6-DevKitC-1 |
-| `esp32c3_devkit` | ESP32-C3 | 4 MB | `wifi` | ESP32-C3-DevKitM-1 (no prebuilt SDK yet) |
 | `esp32h2_devkit` | ESP32-H2 | 4 MB | `thread`, `thread-mtd` | ESP32-H2-DevKitM-1: no Wi-Fi, so `radio` defaults to the board's first radio (`thread`) and `radio: "wifi"` is rejected. The firmware has fewer device endpoints and a smaller JS VM than on the C6: `matterforge build` and the web IDE check the SDK's `limits` / `vm` in `sdk-manifest.json`. |
 
-`radio` is `wifi`, `thread` (Full Thread Device: mains powered, routes), or `thread-mtd` (Minimal Thread Device: never routes, for batteries), and defaults to the board's first radio (`wifi` on C6/C3, `thread` on H2); the board's chip and radio select the `<chip>-<radio>[-debug]` SDK.
+`radio` is `wifi`, `thread` (Full Thread Device: mains powered, routes), or `thread-mtd` (Minimal Thread Device: never routes, for batteries), and defaults to the board's first radio (`wifi` on C6, `thread` on H2); the board's chip and radio select the `<chip>-<radio>[-debug]` SDK.
 
 ## Lambdas (M2, no AST walking)
 
@@ -164,10 +178,10 @@ Route encoding in the IR:
 | `gpio_click` | gpio_in bus | 0 | click count |
 | `matter_attr` | endpoint | attribute ID in the endpoint's first cluster | attribute value; °C, %RH, % and W are converted from Matter units by a wrapper in `source` |
 | `timer_interval` | timer slot | period / 100 ms | — |
-| `uart_frame` | uart bus | 0 | frame text |
+| `uart_frame` | uart bus | 0 | number of received bytes that wait: get them with `read()` of the bus |
 
 `__mf_dispatch(0, timerId)` is reserved for runtime timers (`ctx.after`, driver `rt.every`).
-`src/runtime/runtime.device.ts` is the device-side runtime (`createRuntime`, `createDispatcher`) that turns IR `env`
+`src/runtime.device.ts` is the device-side runtime (`createRuntime`, `createDispatcher`) that turns IR `env`
 into proxies; `src/sim.ts` runs an IR against an in-memory `__mf` for tests. It also models the firmware's link from
 OnOff and CurrentLevel to `pwm` and `acDimmer` outputs: `sim.mf.brightness.get(busId)` is the output, 0..1.
 
@@ -179,8 +193,7 @@ PowerTopology) are implied by the device type and not listed in the IR. Element-
 commands) is the firmware wrappers' responsibility.
 
 `npm run build` bundles the needed part of `@matter/model` 0.18.1 into `dist/matter-model.bundle.js` (ESM, no
-`node:` imports). Load `dist/matter-model.prelude.js` (4 lines: `console`, `performance`, `URL`, `queueMicrotask`
-fallbacks) before it in QuickJS. `test/quickjs.test.ts` evaluates the living-room example this way in QuickJS-NG.
+`node:` imports), which the Rust crates embed. What QuickJS lacks for it is in `crates/mf-js/src/prelude.js`.
 
 ## Device modules
 
@@ -194,5 +207,5 @@ const main: DeviceModuleMain<{ busId: number }, { poll(): void }> = (config, rt)
 export default main;
 ```
 
-Device code is compiled to ES5 for MicroQuickJS; `packages/drivers/tsconfig.device.json` type-checks it against the
+Device code is compiled to ES5 for MicroQuickJS; `tsconfig.device.json` type-checks it against the
 ES5 library only.

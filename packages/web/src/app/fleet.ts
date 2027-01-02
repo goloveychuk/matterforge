@@ -11,7 +11,7 @@ import { buildFor } from "./workspace.ts";
 const PAIRING_MINUTES = 15;
 
 /** What is known of a board, besides what the server says of it. */
-export interface BoardState {
+interface BoardState {
     status?: NodeStatus;
     error?: string;
     /** What is being done with it right now. */
@@ -36,9 +36,6 @@ function patch(id: NodeId, state: Partial<BoardState>) {
 export const isUpdating = (node: FabricNode) => !!node.push && !node.push.final;
 /** `boards` is an argument so that components subscribe to it: it changes without `nodes`. */
 export const isIdle = (node: FabricNode, boards: Fleet["boards"]) => !isUpdating(node) && !boards[node.id]?.busy;
-
-/* ---------------------------------------------------------------------------------------------------------------- */
-/* polling                                                                                                           */
 
 let watchers = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -92,9 +89,6 @@ async function poll() {
         timer = setTimeout(() => void poll(), fleet.get().problem ? 5000 : 1000);
     }
 }
-
-/* ---------------------------------------------------------------------------------------------------------------- */
-/* actions                                                                                                           */
 
 /** One thing at a time per board; the result or the error stays with it. */
 async function run(node: FabricNode, busy: string, work: () => Promise<Partial<BoardState>>): Promise<void> {

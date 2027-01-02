@@ -13,7 +13,7 @@ export const STEP_TITLES: Record<StepId, string> = {
     image: "Make the image and the update",
     send: "Tell the board",
 };
-export type StepStatus = "running" | "done" | "failed";
+type StepStatus = "running" | "done" | "failed";
 
 export interface Step {
     step: StepId;

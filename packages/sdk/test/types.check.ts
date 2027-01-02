@@ -1,9 +1,9 @@
 // Type-level checks, verified by `npm run typecheck` (never executed).
 import { boards, defineDevice, defineModule } from "../src/index.ts";
 
-defineDevice({ name: "types", board: boards.esp32c3_devkit }, dev => {
-    // @ts-expect-error GPIO12 is SPI flash on the ESP32-C3 DevKitM-1
-    dev.gpioOut({ pin: 12 });
+defineDevice({ name: "types", board: boards.esp32c6_devkit }, dev => {
+    // @ts-expect-error GPIO24 is SPI flash on the ESP32-C6
+    dev.gpioOut({ pin: 24 });
     const button = dev.gpioIn({ pin: 9 });
     const lamp = dev.matter.extendedColorLight({ id: "lamp", output: dev.rmtLed({ pin: 8, ledCount: 1 }) });
     const temp = dev.matter.temperatureSensor({ id: "temp" });
@@ -25,6 +25,12 @@ defineDevice({ name: "types", board: boards.esp32c3_devkit }, dev => {
         // @ts-expect-error the value is number | null
         const c: number = celsius;
         void c;
+    });
+
+    const uart = dev.uart({ tx: 4, rx: 5 });
+    uart.onFrame({ uart }, (ctx, env, waiting) => {
+        const bytes: number = waiting;
+        ctx.log(bytes + ": " + env.uart.read()[0]);
     });
 
     // @ts-expect-error env cannot hold functions
@@ -49,9 +55,6 @@ defineDevice({ name: "types2", board: boards.esp32c6_devkit, radio: "thread" }, 
     relay.pin satisfies number;
 });
 
-// @ts-expect-error the ESP32-C3 has no 802.15.4 radio
-defineDevice({ name: "types3", board: boards.esp32c3_devkit, radio: "thread" }, () => {});
-
 // @ts-expect-error the ESP32-H2 has no Wi-Fi radio
 defineDevice({ name: "types4", board: boards.esp32h2_devkit, radio: "wifi" }, () => {});
 defineDevice({ name: "types5", board: boards.esp32h2_devkit }, dev => {
@@ -60,6 +63,4 @@ defineDevice({ name: "types5", board: boards.esp32h2_devkit }, dev => {
     dev.gpioOut({ pin: 16 });
 });
 
-// @ts-expect-error the ESP32-C3 has no 802.15.4 radio
-defineDevice({ name: "types-c3-mtd", board: boards.esp32c3_devkit, radio: "thread-mtd" }, () => {});
 defineDevice({ name: "types-h2-mtd", board: boards.esp32h2_devkit, radio: "thread-mtd" }, () => {});

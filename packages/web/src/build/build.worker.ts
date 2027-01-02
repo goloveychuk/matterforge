@@ -1,7 +1,6 @@
 /** Builds in the browser: crates/mf-build as wasm, with mquickjs.wasm and ld.wasm in between. */
 
 import { BASE } from "../base.ts";
-import { DEVICE_MODULES } from "../dsl/device-modules.ts";
 import { FLASH, type TargetId } from "../targets.ts";
 import { loadMfWasm } from "../wasm/mf-wasm.ts";
 import type { BuildReport, StepId } from "./builder.ts";
@@ -62,7 +61,7 @@ async function build(req: BuildRequest) {
     const device = new mf.Build(JSON.stringify(req.ir), req.seed, req.sequence, req.productId, req.passcode, req.discriminator);
     try {
         const es5 = await step("runtime", async () => {
-            const es5 = device.runtime(JSON.stringify(DEVICE_MODULES));
+            const es5 = device.runtime();
             return [es5, `${es5.length} B of ES5`];
         });
         const bytecode = await step("bytecode", async () => {
@@ -92,20 +91,14 @@ async function build(req: BuildRequest) {
         const elf = await step("link", async () => {
             const object = device.linkObject(sdk.manifestJson);
             const slot = (JSON.parse(sdk.manifestJson) as { manifest_placeholder?: string }).manifest_placeholder ?? MANIFEST_SLOT;
-            const linked = await (await linker()).link({
-                files: sdk.files,
-                overlay: new Map([[slot, object]]),
-                args: ["@link.rsp", "-o", "/out/firmware.elf"],
-                outputs: ["/out/firmware.elf"],
-            });
-            const elf = linked.outputs.get("/out/firmware.elf");
-            if (linked.exitCode !== 0 || !elf) {
-                throw new Error(`ld ended with ${linked.exitCode}:\n${linked.log.slice(-25).join("\n")}`);
+            const { elf, exitCode, log, linkMs } = await (await linker()).link(new Map(sdk.files).set(slot, object));
+            if (!elf) {
+                throw new Error(`ld ended with ${exitCode}:\n${log.slice(-25).join("\n")}`);
             }
-            for (const line of linked.log) {
+            for (const line of log) {
                 scope.postMessage({ type: "log", text: `ld: ${line}` });
             }
-            return [elf, `${elf.length} B, ld ${linked.linkMs.toFixed(0)} ms`];
+            return [elf, `${elf.length} B, ld ${linkMs.toFixed(0)} ms`];
         });
         const report = await step("image", async () => {
             const report = JSON.parse(device.finish(elf)) as BuildReport;

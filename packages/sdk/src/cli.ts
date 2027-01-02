@@ -1,4 +1,4 @@
-// Prints the DeviceBuildIR of a device.ts: `node packages/sdk/src/cli.ts examples/living-room/device.ts`
+// Prints the DeviceBuildIR of a device.ts: `node packages/sdk/src/cli.ts packages/sdk/examples/living-room.ts`
 import { loadDevice } from "./node.ts";
 
 const path = process.argv[2];

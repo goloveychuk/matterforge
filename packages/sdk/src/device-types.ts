@@ -12,7 +12,7 @@ export interface ImplicitCluster {
     features?: readonly string[];
 }
 
-export interface DeviceTypeInfo {
+interface DeviceTypeInfo {
     id: number;
     /** @matter/model device type name. */
     name: string;

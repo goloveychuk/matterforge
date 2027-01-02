@@ -7,8 +7,7 @@ use std::time::Instant;
 
 use anyhow::{anyhow, ensure, Context, Result};
 use mf_build::{Build, Report, Request};
-use mf_bundle::MatterOtaOptions;
-use mf_js::{ModuleResolver, SdkSource};
+use mf_js::ModuleResolver;
 use serde::Serialize;
 
 use crate::projects::Projects;
@@ -178,10 +177,10 @@ impl Builds {
         std::fs::create_dir_all(&out).with_context(|| out.display().to_string())?;
 
         let (ir, es5) = steps.run(StepId::Runtime, |_| {
-            let device = mf_js::evaluate_device(&inputs.device, SdkSource::Auto)?;
+            let device = mf_js::evaluate_device(&inputs.device)?;
             self.update(project, |job| job.warnings = device.warnings);
             let dir = inputs.device.parent().unwrap_or(Path::new("."));
-            let modules = ModuleResolver::new(dir, SdkSource::Auto);
+            let modules = ModuleResolver::new(dir);
             let es5 = mf_build::runtime(&device.ir, &modules)?;
             let detail = format!("{} B of ES5", es5.len());
             Ok(((device.ir, es5), detail))
@@ -192,12 +191,9 @@ impl Builds {
             let detail = format!("{} B for the 32-bit VM", bytecode.bytes.len());
             Ok((bytecode, detail))
         })?;
-        let radio = match ir.radio.as_str() {
-            "thread" if inputs.battery => "thread-mtd",
-            radio => radio,
-        };
+        let chip = mf_build::chip_for_board(&ir.board)?;
         let flavour = if debug { "-debug" } else { "" };
-        let target = format!("{}-{radio}{flavour}", mf_build::chip_for_board(&ir.board)?);
+        let target = format!("{chip}-{}{flavour}", ir.radio);
         self.update(project, |job| job.target.clone_from(&target));
         let build = steps.run(StepId::Logic, |_| {
             let request = Request {
@@ -250,13 +246,9 @@ impl Builds {
             }
             let flash = &linked.sdk.flash;
             let offset = |name: &str| match name {
-                "firmware.bin" => Some(flash.app_offset),
                 "logic.lbc" => Some(mf_linker::LOGIC_A_OFFSET),
                 "fctry.bin" => Some(mf_linker::FCTRY_OFFSET),
-                "bootloader.bin" => Some(flash.bootloader_offset),
-                "partition-table.bin" => Some(flash.partition_table_offset),
-                "ota_data_initial.bin" => flash.ota_data_offset,
-                _ => None,
+                _ => flash.offset(name).ok(),
             };
             let mut list: Vec<File> = files
                 .iter()
@@ -312,36 +304,35 @@ impl Builds {
     ) -> Result<Option<Vec<u8>>> {
         let file = self.file(project, id, "update.ota");
         let file = file.context("that build is gone: build it again")??;
-        let whole = mf_bundle::parse_matter_ota(&file)?;
-        let (version, running) = (whole.header.software_version, receiver.version);
+        let whole = mf_bundle::matter_ota_payload(&file).context("update.ota is damaged")?;
+        let version = self.last(project).and_then(|job| job.version);
+        let version = version.context("that build has no version")?;
+        let running = receiver.version;
         ensure!(
             version > running,
             "the board runs version {running} and only accepts newer ones, not {version}"
         );
+        let made;
         let payload = if delta {
             let base = versions.firmware(running);
             let Some(base) = base.filter(|base| mf_bundle::takes_delta(base)) else {
                 return Ok(None);
             };
-            let delta = mf_bundle::make_delta(&base, &whole.payload)?;
-            if delta.len() >= whole.payload.len() {
+            made = mf_bundle::make_delta(&base, whole)?;
+            if made.len() >= whole.len() {
                 return Ok(None);
             }
-            delta
+            &made
         } else {
-            whole.payload
+            whole
         };
-        let options = MatterOtaOptions {
-            min_applicable_version: Some(running),
-            max_applicable_version: Some(running),
-            ..MatterOtaOptions::new(
-                receiver.vendor_id,
-                receiver.product_id,
-                version,
-                &whole.header.software_version_string,
-            )
-        };
-        Ok(Some(mf_bundle::pack_matter_ota(&payload, &options)?))
+        Ok(Some(mf_bundle::pack_matter_ota(
+            payload,
+            receiver.vendor_id,
+            receiver.product_id,
+            version,
+            Some(running),
+        )))
     }
 
     /// The last build, if it is still that one.
@@ -416,12 +407,12 @@ mod tests {
         versions.set_firmware(50, "lamp", &firmware(1)).unwrap();
 
         let payload = firmware(2);
-        let options = MatterOtaOptions::new(1, 2, 60, "60");
-        let file = mf_bundle::pack_matter_ota(&payload, &options).unwrap();
+        let file = mf_bundle::pack_matter_ota(&payload, 1, 2, 60, None);
         std::fs::create_dir_all(dir.join("builds/lamp")).unwrap();
         std::fs::write(dir.join("builds/lamp/update.ota"), &file).unwrap();
         let id = builds.start("lamp").unwrap();
         builds.update("lamp", |job| {
+            job.version = Some(60);
             job.files = vec![File {
                 name: "update.ota".into(),
                 bytes: file.len() as u64,
@@ -434,29 +425,20 @@ mod tests {
                 product_id: 0x8000,
                 version,
             };
-            let file = builds.update_for(&versions, "lamp", id, &receiver, delta);
-            file.map(|file| file.map(|file| mf_bundle::parse_matter_ota(&file).unwrap()))
+            builds.update_for(&versions, "lamp", id, &receiver, delta)
         };
+        let packed =
+            |payload: &[u8]| mf_bundle::pack_matter_ota(payload, 0xFFF1, 0x8000, 60, Some(50));
 
-        let whole = update(50, false).unwrap().unwrap();
-        assert_eq!(whole.payload, payload);
-        let header = &whole.header;
+        assert_eq!(update(50, false).unwrap(), Some(packed(&payload)));
+        let image = update(50, true).unwrap().unwrap();
+        let delta = mf_bundle::matter_ota_payload(&image).unwrap();
+        assert!(delta.len() < payload.len());
         assert_eq!(
-            (header.min_applicable_version, header.max_applicable_version),
-            (Some(50), Some(50))
-        );
-        assert_eq!(
-            (header.vendor_id, header.product_id, header.software_version),
-            (0xFFF1, 0x8000, 60)
-        );
-
-        let delta = update(50, true).unwrap().unwrap();
-        assert!(delta.payload.len() < payload.len());
-        assert_eq!(
-            mf_bundle::apply_delta(&firmware(1), &delta.payload).unwrap(),
+            mf_bundle::apply_delta(&firmware(1), delta).unwrap(),
             payload
         );
-        assert_eq!(delta.header.max_applicable_version, Some(50));
+        assert_eq!(image, packed(delta));
 
         assert!(update(1, true).unwrap().is_none(), "unknown firmware");
         assert!(update(1, false).unwrap().is_some());

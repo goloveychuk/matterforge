@@ -1,7 +1,8 @@
 /** crates/mf-wasm: the browser's build of crates/mf-build. Made by crates/mf-wasm/build-pkg.sh. */
 
-export interface MfBuild {
-    runtime(modulesJson: string): string;
+interface MfBuild {
+    /** The ES5 script for mquickjs.wasm. */
+    runtime(): string;
     logic(bytecode: Uint8Array, version: number): void;
     linkObject(sdkManifestJson: string): Uint8Array;
     /** Returns the report, as JSON. */
@@ -10,7 +11,7 @@ export interface MfBuild {
     free(): void;
 }
 
-export interface MfWasm {
+interface MfWasm {
     default(): Promise<unknown>;
     Build: new (irJson: string, seed: Uint8Array, sequence: number, productId: number | undefined, passcode: number, discriminator: number) => MfBuild;
     public_key_from_seed(seed: Uint8Array): Uint8Array;

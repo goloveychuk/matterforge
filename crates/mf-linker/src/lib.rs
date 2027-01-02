@@ -1,13 +1,8 @@
-//! Compiler-free firmware linking for MatterForge ("Model L").
+//! Firmware without a compiler: [`emit_device_manifest`] writes the object that selects the clusters of a device,
+//! [`link_firmware`] runs GNU ld on it and the archives of an [`SdkManifest`], [`elf_to_esp_bin`] makes the app image and
+//! [`flash_device`] writes it to a board.
 //!
-//! * [`emit_device_manifest`] — pure-Rust ELF32 RISC-V `device_manifest.o` emitter.
-//! * [`elf_to_esp_bin`] — pure-Rust `firmware.elf` → ESP app image (`espflash` library).
-//! * [`SdkManifest`] / [`link_firmware`] — prebuilt SDK loader and `riscv32-esp-elf-ld @link.rsp` runner.
-//! * [`flash_device`] / [`monitor`] — embedded `espflash` library
-//!   (an external `espflash` CLI can be forced via [`FlashOptions::espflash`] / `$MATTERFORGE_ESPFLASH`).
-//!
-//! Everything that spawns processes or touches serial ports is behind the default `native` feature;
-//! with `default-features = false` the crate builds for `wasm32-unknown-unknown`.
+//! What starts processes or uses serial ports is behind the `native` feature: the rest builds for the browser.
 
 mod elf;
 #[cfg(feature = "native")]
@@ -15,31 +10,21 @@ mod flash;
 mod image;
 mod sdk;
 
-pub use elf::{
-    elf_sizes, emit_device_manifest, manifest_clusters, ElfSizes, EF_RISCV_RVC, EM_RISCV,
-    ENTRY_SIZE, R_RISCV_32, SEC_COUNT, SEC_MANIFEST, SEC_MANIFEST_RELA, SEC_STR, SYM_CLUSTERS,
-    SYM_COUNT,
-};
+pub use elf::{elf_sizes, emit_device_manifest, ElfSizes, ENTRY_SIZE, SYM_CLUSTERS, SYM_COUNT};
 #[cfg(feature = "native")]
-pub use flash::{espflash_path, flash_device, monitor, FlashOptions};
-pub use image::{elf_to_esp_bin, flash_settings, parse_chip};
-#[cfg(feature = "native")]
-pub use sdk::link_firmware;
+pub use flash::{flash_device, FlashOptions};
+pub use image::elf_to_esp_bin;
 pub use sdk::{
-    default_sdk_cache_dir, resolve_sdk_dir, FlashLayout, LinkReport, SdkManifest,
-    MANIFEST_OBJ_PLACEHOLDER, SDK_FEATURE_AC_DIMMER, SDK_FEATURE_LIGHT_LINK, SDK_MANIFEST_FILE,
+    default_sdk_cache_dir, resolve_sdk_dir, FlashLayout, FlashSettings, SdkManifest,
+    SDK_FEATURE_AC_DIMMER, SDK_FEATURE_LIGHT_LINK, SDK_MANIFEST_FILE,
 };
+#[cfg(feature = "native")]
+pub use sdk::{link_firmware, LinkReport};
 
 /// `logic_a` partition offset (`DESIGN.md §3`).
 pub const LOGIC_A_OFFSET: u32 = 0x3E_0000;
-/// `nvs` partition (Matter fabrics, Thread dataset, endpoint map): erased by a factory reset.
-pub const NVS_OFFSET: u32 = 0x9000;
-pub const NVS_SIZE: u32 = 0xD000;
 /// `fctry` NVS partition (logic verify key, ProductID, commissioning credentials).
 pub const FCTRY_OFFSET: u32 = 0x1_8000;
-/// `logic_b` partition offset (`DESIGN.md §3`).
-pub const LOGIC_B_OFFSET: u32 = 0x3F_0000;
-
 /// A v1 starter cluster: slug, Matter cluster ID and `libcluster_wrappers.a` constructor symbol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClusterDef {
@@ -112,10 +97,6 @@ pub const CLUSTERS: [ClusterDef; 12] = [
     },
 ];
 
-pub fn cluster_by_slug(slug: &str) -> Option<&'static ClusterDef> {
-    CLUSTERS.iter().find(|c| c.slug == slug)
-}
-
 pub fn cluster_by_id(id: u32) -> Option<&'static ClusterDef> {
     CLUSTERS.iter().find(|c| c.id == id)
 }
@@ -129,15 +110,6 @@ pub fn cluster_mask<I: IntoIterator<Item = u32>>(ids: I) -> Result<u32, LinkerEr
             .ok_or(LinkerError::UnknownCluster(id))?;
         Ok(mask | (1 << i))
     })
-}
-
-/// The starter clusters selected by a `fw_cluster_mask`.
-pub fn clusters_in_mask(mask: u32) -> impl Iterator<Item = &'static ClusterDef> {
-    CLUSTERS
-        .iter()
-        .enumerate()
-        .filter(move |(i, _)| mask & (1 << i) != 0)
-        .map(|(_, c)| c)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -192,21 +164,6 @@ pub(crate) fn run_tool(cmd: &mut std::process::Command) -> Result<String, Linker
         });
     }
     Ok(text)
-}
-
-/// Run an interactive command (progress bars, serial monitor) with inherited stdio.
-#[cfg(feature = "native")]
-pub(crate) fn run_interactive(cmd: &mut std::process::Command) -> Result<(), LinkerError> {
-    let rendered = format!("{cmd:?}");
-    let status = cmd.status()?;
-    if !status.success() {
-        return Err(LinkerError::ToolFailed {
-            cmd: rendered,
-            status: status.to_string(),
-            output: String::new(),
-        });
-    }
-    Ok(())
 }
 
 #[cfg(test)]

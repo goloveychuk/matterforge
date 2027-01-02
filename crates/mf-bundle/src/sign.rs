@@ -37,32 +37,9 @@ pub fn verifying_key_hex(key: &VerifyingKey) -> String {
     hex::encode(key.to_bytes())
 }
 
-/// Load a signing key file: 64 hex chars (optionally surrounded by whitespace) or 32 raw bytes.
+/// [`parse_signing_key`] of a file.
 pub fn load_signing_key(path: &Path) -> Result<SigningKey> {
-    let raw = std::fs::read(path)?;
-    let seed: [u8; 32] = if raw.len() == 32 {
-        raw.as_slice().try_into().unwrap()
-    } else {
-        let text = String::from_utf8_lossy(&raw);
-        let bytes = hex::decode(text.trim())
-            .map_err(|e| BundleError::BadKey(format!("{}: {e}", path.display())))?;
-        bytes.try_into().map_err(|_| {
-            BundleError::BadKey(format!(
-                "{}: expected a 32-byte Ed25519 seed",
-                path.display()
-            ))
-        })?
-    };
-    Ok(SigningKey::from_bytes(&seed))
-}
-
-/// Parse a 64-char hex public key.
-pub fn parse_verifying_key(hex_str: &str) -> Result<VerifyingKey> {
-    let bytes: [u8; 32] = hex::decode(hex_str.trim())
-        .map_err(|e| BundleError::BadKey(e.to_string()))?
-        .try_into()
-        .map_err(|_| BundleError::BadKey("expected 32 bytes".into()))?;
-    VerifyingKey::from_bytes(&bytes).map_err(|e| BundleError::BadKey(e.to_string()))
+    parse_signing_key(&std::fs::read_to_string(path)?)
 }
 
 fn signed_region(bundle: &[u8]) -> Result<&[u8]> {
@@ -77,7 +54,7 @@ fn signed_region(bundle: &[u8]) -> Result<&[u8]> {
 }
 
 /// Sign `[72 .. total_len)` in place, writing the signature into bytes `[8 .. 72)`.
-pub fn sign_bundle(bundle: &mut [u8], key: &SigningKey) -> Result<()> {
+pub(crate) fn sign_bundle(bundle: &mut [u8], key: &SigningKey) -> Result<()> {
     let sig = key.sign(signed_region(bundle)?);
     bundle[8..72].copy_from_slice(&sig.to_bytes());
     Ok(())

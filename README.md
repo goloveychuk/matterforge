@@ -1,55 +1,18 @@
 # matterforge
 
-ESP32-C6 / ESP32-H2 Matter firmware experiments on ESP-IDF v5.5.3 + `espressif/esp_matter` 1.6.1 (IDF Component Registry).
+Matter devices on ESP32-C6 and ESP32-H2, written in TypeScript. A `device.ts` is turned into signed firmware by a web page, by
+Home Assistant or by the `matterforge` command; no compiler or ESP-IDF is needed.
 
-## Layout
+| | |
+|---|---|
+| [`packages/sdk`](packages/sdk) | `@matterforge/sdk`, all that `device.ts` imports: the DSL and the drivers. Also the code around it on the device, and [examples](packages/sdk/examples). It is part of the web IDE and of the `matterforge` binary, which Home Assistant runs too |
+| [`packages/web`](packages/web) | the web IDE |
+| [`crates`](crates) | the `matterforge` command and server, and the build that the web IDE runs as wasm |
+| [`firmware/core`](firmware/core) | the firmware, on ESP-IDF v5.5.3 and `espressif/esp_matter` 1.6.1 |
+| [`custom_components/matterforge`](custom_components/matterforge) | the Home Assistant integration |
+| [`third_party/mquickjs`](third_party/mquickjs) | [bellard/mquickjs](https://github.com/bellard/mquickjs) as a git submodule, which runs the JavaScript on the device |
 
-```
-firmware/bench/                 size benchmark project (EP0 + On/Off Light, optional mquickjs / 12 clusters)
-  main/                         app_main.cpp, idf_component.yml (esp_matter ==1.6.1), Kconfig.projbuild
-  components/mquickjs/          bellard/mquickjs (upstream/, pinned commit) + esp_port.c + generated/esp_stdlib.h
-  sdkconfig.defaults            common: ESP32-C6, 4 MB flash, NimBLE commissioning, OTA requestor
-  sdkconfig.defaults.wifi       Wi-Fi-only, esp-matter defaults
-  sdkconfig.defaults.tuned      size levers shared by the tuned profiles
-  sdkconfig.defaults.wifi_tuned / .thread_tuned
-  sdkconfig.defaults.mqjs / .12clusters   variant fragments
-  levers/                       one fragment per size lever (cumulative ladder + one-off experiments)
-  out/<spec>/                   (git-ignored) .bin/.elf/.map, sdkconfig, idf.py size reports, ccache stats
-scripts/
-  idf-build.sh                  cached Docker build wrapper
-  run-bench.sh                  full benchmark matrix
-  lever-ladder.sh               cumulative per-lever size ladder
-  report.py                     tables from out/*/
-```
-
-## Building
-
-```sh
-scripts/idf-build.sh wifi-tuned+mqjs+12clusters   # <profile>[+fragment...]
-scripts/idf-build.sh thread-tuned menuconfig       # any idf.py action
-scripts/idf-build.sh --shell                       # shell with the same mounts/env
-scripts/run-bench.sh                               # whole matrix, then a summary table
-```
-
-Profiles: `wifi-default`, `wifi-tuned`, `thread-tuned`. A `+x` fragment appends `sdkconfig.defaults.x`
-or `levers/x.defaults`. The sdkconfig is regenerated from the defaults chain on every run.
-
-### Why it is fast
-
-`idf-build.sh` runs `espressif/idf:v5.5.3` with three persistent named volumes (never deleted by the scripts):
-
-| volume | mount | purpose |
-|---|---|---|
-| `matterforge-ccache` | `/ccache` | `CCACHE_DIR` (`IDF_CCACHE_ENABLE=1`) |
-| `matterforge-idf-cache` | `/idf-cache` | `IDF_COMPONENT_CACHE_PATH` (registry downloads) |
-| `matterforge-build` | `/build` | `-B /build/<profile>` build dirs, plus `managed_components/` via `volume-subpath` |
-
-Only the small project sources come from the macOS bind mount; esp_matter/connectedhomeip sources, objects and
-the ccache all live on the Docker VM's ext4 disk, avoiding virtiofs overhead. `CCACHE_BASEDIR=/` +
-`CCACHE_NOHASHDIR=1` + `CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime` make the cache
-hit across build directories (all build dirs sit at the same depth, so relative paths are identical), and
-preprocessor-mode fallback keeps hits high even when `sdkconfig.h` changes. All `fragment` variants of a
-profile share one build dir, so toggling `+mqjs` is incremental.
+[DESIGN.md](DESIGN.md) has the formats and contracts between them.
 
 ## Two modes
 
@@ -57,7 +20,7 @@ The web IDE works in two modes. Both make the same firmware, with [`crates/mf-bu
 
 | | Web only | Server |
 |---|---|---|
-| Where | the [public site](https://goloveychuk.github.io/matterforge/), or `packages/web/dist` on any static host | Home Assistant, or `matterforge serve` |
+| Where | the [public site](https://goloveychuk.github.io/matterforge/), or `packages/web/dist` on any static host with `https://` | Home Assistant, or `matterforge serve` |
 | `device.ts` and signing keys | in the browser | folders on the server |
 | Builds | in the browser: `mf-build` as wasm, `ld.wasm` | on the server: `mf-build`, native GNU ld. They go on when the page is closed |
 | Flashing over USB | yes | yes, from the browser. With `matterforge serve`, the board then joins MatterForge's fabric by itself |
@@ -127,8 +90,9 @@ the IDE asks. Signing keys are in `<name>/.matterforge` too, and a deleted devic
 
 - **The link controls the devices.** The server only listens on this computer and needs the token in the link, which is kept in
   the fabric directory.
-- **Devices and keys that an older version left in the browser** show up under "Still in this browser", to be moved to the server.
-  Those of another address, like the public site, are exported there and imported in the Settings of the device.
+- **Signing keys from web only mode**, like on the public site, are exported there and imported here, in the Settings of the
+  device. If an older version left devices in the browser at this address, move them to the server with version 0.2.0 first: later
+  ones no longer show them.
 - SDKs are taken from `~/.matterforge/sdk/<target>` and `dist/sdks/<target>`, or downloaded with `--sdks <list>`.
 - While the server runs, `matterforge fabric` cannot use the same fabric.
 - Development: `node packages/web/build.ts --serve`, while `matterforge serve` runs on its default port.
@@ -198,7 +162,7 @@ itself. The code is in [`boards.py`](custom_components/matterforge/boards.py).
 
 The integration ([`custom_components/matterforge`](custom_components/matterforge)) runs `matterforge serve --home-assistant` as a child process and
 passes the requests of administrators on to it. [`scripts/package-ha.sh`](scripts/package-ha.sh) makes the zip, with the servers,
-their linkers, the web IDE, and the packages that `device.ts` imports. Between releases, the SDKs are in the zip too; `MF_SDKS="esp32c6-thread" scripts/package-ha.sh` takes only
+their linkers and the web IDE. Between releases, the SDKs are in the zip too; `MF_SDKS="esp32c6-thread" scripts/package-ha.sh` takes only
 those that you need.
 
 ## The web IDE
@@ -211,6 +175,7 @@ wiring, automations), **Install** and the USB logs. It is made for phones first:
 - **Build debug** makes the same firmware with verbose logs, about 50 KB larger. After installing it over USB, the logs open.
 - **Install** over USB, over Matter (server mode) or as a file builds first if something changed.
 - In web only mode, devices are in the local storage of the browser, and their signing keys in its IndexedDB: export the keys.
+  Building needs `https://` or `localhost`.
 
 State and actions are in [`src/app`](packages/web/src/app), outside of [React](https://react.dev), so that builds and updates go on
 whatever is on the screen; the components are in [`src/ui`](packages/web/src/ui).
@@ -225,77 +190,34 @@ their [esm.sh](https://esm.sh) builds, downloaded once and checked against the S
 pinned as well: the page has their SHA-256 from the build and refuses all others, so build it again after packaging an SDK. Only
 type checking needs `npm ci` (`npm run typecheck`).
 
-## CI / GitHub Pages
+## Building and releases
 
-The Core firmware is published as link-only SDKs named `<mcu>-<radio>[-debug]`, one per valid MCU × radio × debug
-combination listed once in [`scripts/sdk-matrix.sh`](scripts/sdk-matrix.sh) (`--names` prints them, `--json` the CI
-matrix). Today that is
-`esp32c6` × {`wifi`, `thread`, `thread-mtd`} and `esp32h2` × {`thread`, `thread-mtd`}, each × {release, `-debug`};
-radio support depends on the chip, so only valid rows are listed. The scripts and `packages/web/src/targets.ts` derive
-the chip and radio from the name. The defaults chain is per radio; per-target overrides live in `*.<mcu>` sibling
-fragments that IDF applies right after the fragment they extend, and component versions are locked per target in
-`firmware/core/dependencies.lock.<mcu>` (same versions on both chips).
+```sh
+git submodule update --init      # mquickjs
+npm ci && npm run build          # packages/sdk, which cargo embeds: first
+cargo build --release -p mf-cli  # the matterforge command
+npm test && cargo test --workspace
 
-ESP32-H2 has 320 KB of SRAM against the C6's 512 KB, so `firmware/core/sdkconfig.defaults.core.esp32h2` moves the
-bytecode copy to an exact-size heap block, shrinks the JS arena to 24 KB, caps a device at 6 endpoints and moves
-BLE-controller, FreeRTOS and flash-driver code out of IRAM (the MTD SDK also trims the radio buffers). That leaves
-about 180 KB of heap (MTD) / 170 KB (FTD) instead of 72 KB; each SDK's `sdk-manifest.json` exports the resulting
-`vm` capacities and `limits.max_device_endpoints`, which the CLI and web IDE check before flashing.
+# The web IDE. The tools need Docker
+crates/mf-wasm/build-pkg.sh && scripts/build-wasm-tools.sh && node packages/web/build.ts
+# A firmware SDK. Needs Docker and GNU tar
+scripts/release-sdk.sh esp32c6-wifi
+```
 
-[`.github/workflows/build.yml`](.github/workflows/build.yml) (push to `main`, `v*` tags, manual dispatch) runs in
-parallel:
+The firmware is published as SDKs to link with, named `<chip>-<radio>[-debug]`. [`scripts/sdk-matrix.sh`](scripts/sdk-matrix.sh)
+lists them: `esp32c6` with `wifi`, `thread` and `thread-mtd`, and `esp32h2` with `thread` and `thread-mtd`. The `-debug` ones have
+verbose logs. [firmware/core/README.md](firmware/core/README.md) describes what is in them, and what is different on the
+ESP32-H2, which has less RAM.
 
-- **`sdk`**, one matrix job per SDK: [`scripts/release-sdk.sh <sdk>`](scripts/release-sdk.sh) = `scripts/build-core.sh`
-  → `scripts/package-sdk.sh` (its standalone relink of the all-12 manifest is the link smoke test) →
-  `scripts/package-web-sdk.sh` → the release archive (both archives compressed with `pigz`). Run it locally to
-  reproduce one leg (needs Docker + GNU tar).
-- **`wasm-tools`** (`ld.wasm` / `mquickjs.wasm`), **`mf-wasm`** (`crates/mf-wasm`, prebuilt `wasm-bindgen` pinned by
-  `Cargo.lock`) and **`test`** (`cargo test --workspace`, `npm test`), none of which need the firmware caches.
-- Then **`site`** merges the SDKs into one `index.json` (`package-web-sdk.sh --index`) + `SHA256SUMS`, builds the web
-  IDE, attests, and feeds `deploy` (Pages, `main`) / `release` (`v*` tags).
+[`build.yml`](.github/workflows/build.yml) builds all of this on every push to `main`, and deploys the
+[web IDE](https://goloveychuk.github.io/matterforge/) with every SDK. A `v*` tag makes a release of:
 
-Caching: an `sdk` leg whose inputs (everything `release-sdk.sh` reads: `firmware/core`, the bench fragments, the
-mquickjs sources, `shared/`, the scripts, the digest-pinned IDF image) hash to a cached output restores it and skips
-Docker and the build entirely; `wasm-tools` does the same. Tags never use these output caches, so every released
-byte is built (with warm ccache) in the run that attests it. Each SDK has its own ccache (variants share almost
-nothing), saved under a run-scoped key even when the leg fails; the IDF component cache is shared per MCU (keyed on
-its `dependencies.lock.<mcu>`); bump
-`OUTPUT_CACHE_VERSION` in the workflow to force a full rebuild.
+- `<sdk>-sdk.tar.gz`, for `matterforge build --sdk <dir>`, with a linker for x86_64 Linux
+- `<sdk>-web-sdk.tar.gz`, the same without the linker, which Home Assistant downloads
+- `matterforge.zip`, the Home Assistant integration
 
-- **Web IDE:** <https://goloveychuk.github.io/matterforge/>, deployed with every SDK (`sdks/index.json`), so it links
-  and flashes entirely in the browser (WebSerial). The `-debug` SDKs are selectable targets.
-- **Artifacts** (each run) / **Release assets** (`v*` tags): `<mcu>-<radio>[-debug]-sdk.tar.gz`, the linkable SDK
-  including `bin/riscv32-esp-elf-ld` (linux-x86_64) for `matterforge build --sdk <dir>`, plus `SHA256SUMS`. The
-  `web-sdks` artifact holds the browser archives + `index.json`; a release has them as `<sdk>-web-sdk.tar.gz`, for the Home
-  Assistant integration of that version (`matterforge.zip`, artifact `ha-integration`).
-- **Provenance:** every SDK archive, `SHA256SUMS` and every file of the Pages site (web SDKs, `ld.wasm`,
-  `mquickjs.wasm`, the IDE bundle) gets a Sigstore-signed [SLSA build provenance](https://slsa.dev/spec/v1.0/provenance)
-  attestation from `actions/attest`, binding its sha256 to this repo, the exact commit, the workflow file and the run.
-  Verify a download (needs the [GitHub CLI](https://cli.github.com/)):
+Each file has a [build provenance](https://slsa.dev/spec/v1.0/provenance) attestation:
 
-  ```sh
-  gh attestation verify esp32c6-thread-sdk.tar.gz --repo goloveychuk/matterforge
-  # stricter: only accept release builds made by this workflow from a v* tag
-  gh attestation verify esp32c6-thread-sdk.tar.gz --repo goloveychuk/matterforge \
-    --signer-workflow goloveychuk/matterforge/.github/workflows/build.yml --source-ref refs/tags/v0.1.0
-  ```
-
-  The attestations are listed under the repo's **Actions → Attestations**; each links to the commit and run that built
-  the file.
-- The SDKs are link-only bases: CI never builds device firmware. Each device is linked locally by the CLI or in the
-  browser IDE from its `device.ts`.
-- `-debug` SDKs have verbose logs (CHIP progress, ESP-IDF info, OpenThread note) and are about 50 KB larger.
-- `MF_CACHE_DIR=<dir>` makes `build-core.sh`, `package-sdk.sh` and `build-wasm-tools.sh` bind-mount
-  `<dir>/{ccache,idf-cache,build,emsdk}` instead of the named Docker volumes (CI caches all but the build dirs with
-  `actions/cache`); `MF_CCACHE_MAXSIZE` overrides the 30G ccache limit (CI: 2G per SDK); `IDF_IMAGE` overrides the
-  `espressif/idf:v5.5.3` image (CI pins it by digest).
-
-## mquickjs
-
-`components/mquickjs/upstream/` is an unmodified copy of [bellard/mquickjs](https://github.com/bellard/mquickjs)
-(commit in `UPSTREAM_COMMIT`). `generated/esp_stdlib.h` and `generated/mquickjs_atom.h` are the 32-bit stdlib
-tables built from `upstream/mqjs_stdlib.c` by `gen_stdlib.sh`. `esp_port.c` supplies the host functions the
-stdlib references (`print`, `Date`, `performance.now`, …), including the `js_date_constructor` stub.
-The component compiles only with `CONFIG_ENABLE_MQUICKJS=y`.
-
-Benchmark results: [firmware/bench/RESULTS.md](firmware/bench/RESULTS.md).
+```sh
+gh attestation verify esp32c6-thread-sdk.tar.gz --repo goloveychuk/matterforge
+```

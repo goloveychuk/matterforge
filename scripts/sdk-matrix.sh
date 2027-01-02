@@ -6,10 +6,10 @@
 #   scripts/sdk-matrix.sh --json     one-line GitHub Actions matrix: {"include":[{"sdk":…,"mcu":…,"radio":…,"debug":0},…]}
 #   scripts/sdk-matrix.sh --check <sdk>   exits 1 unless <sdk> is in the matrix
 #
-# Radio support depends on the chip (esp32c6: wifi + thread; esp32h2: thread only; an esp32c3 would be wifi only), so
-# only valid combinations are listed. The defaults chain is per radio (scripts/build-core.sh); per-target overrides
+# Radio support depends on the chip (esp32c6: wifi + thread; esp32h2: thread only), so only
+# valid combinations are listed. The defaults chain is per radio (scripts/build-core.sh); per-target overrides
 # live in `*.<mcu>` sibling fragments that IDF applies right after the fragment they extend (the ESP32-H2 RAM levers:
-# firmware/core/sdkconfig.defaults.core.esp32h2, firmware/bench/levers/X_ot_mtd.defaults.esp32h2).
+# firmware/core/sdkconfig.defaults.core.esp32h2, firmware/core/sdkconfig.defaults.thread_mtd.esp32h2).
 # debug=1 appends firmware/core/sdkconfig.defaults.debug (verbose logs).
 # packages/web/src/targets.ts lists the same SDKs in the same order (CI checks it).
 set -euo pipefail

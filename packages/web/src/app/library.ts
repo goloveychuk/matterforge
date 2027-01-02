@@ -2,7 +2,7 @@
 
 import { readConfig, writeConfig, type DeviceConfig } from "../device-config.ts";
 import { projectName, type ProjectInfo } from "../projects.ts";
-import type { DeviceTemplate } from "../templates/index.ts";
+import type { DeviceTemplate } from "../templates.ts";
 import { errorMessage } from "../util/format.ts";
 import { projects } from "./session.ts";
 import { Store } from "./store.ts";

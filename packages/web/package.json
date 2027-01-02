@@ -10,7 +10,6 @@
     "build": "node build.ts",
     "typecheck": "tsc -p tsconfig.json",
     "wasm:tools": "../../scripts/build-wasm-tools.sh",
-    "sdks": "node scripts/pack-sdks.ts",
     "verify:wasm": "node scripts/verify-wasm-tools.ts"
   },
   "devDependencies": {

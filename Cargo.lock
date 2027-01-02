@@ -575,15 +575,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "convert_case"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1af709f1f33454bf52eadfc8c78b3b9ef9cb26fb54d16dc9cd9a7299f899fd1b"
-dependencies = [
- "unicode-segmentation",
-]
-
-[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2030,7 +2021,6 @@ dependencies = [
 name = "mf-js"
 version = "0.2.0"
 dependencies = [
- "anyhow",
  "cc",
  "mf-bundle",
  "mf-linker",
@@ -2047,7 +2037,6 @@ dependencies = [
 name = "mf-linker"
 version = "0.2.0"
 dependencies = [
- "anyhow",
  "espflash",
  "mf-bundle",
  "object 0.36.7",
@@ -2829,7 +2818,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb"
 dependencies = [
  "rquickjs-core",
- "rquickjs-macro",
 ]
 
 [[package]]
@@ -2841,21 +2829,6 @@ dependencies = [
  "hashbrown 0.17.2",
  "relative-path",
  "rquickjs-sys",
-]
-
-[[package]]
-name = "rquickjs-macro"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81590547a29773caee283d5c11185a51d3f3e7b99a311276ec57ffdd15c18e14"
-dependencies = [
- "convert_case 0.12.0",
- "indexmap",
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "rquickjs-core",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -2936,7 +2909,7 @@ version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cafa4d7076c670deb717636593bdfafb0b5e36783c0c35f877be6f9b0545a96"
 dependencies = [
- "convert_case 0.6.0",
+ "convert_case",
  "miette",
  "nom",
  "nom-greedyerror",

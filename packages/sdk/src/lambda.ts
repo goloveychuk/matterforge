@@ -8,7 +8,7 @@ import type { EnvValueIR } from "./ir.ts";
 
 export const HANDLE = Symbol.for("@matterforge/sdk.handle");
 
-export interface HandleInfo {
+interface HandleInfo {
     readonly type: "ep" | "bus";
     readonly id: number;
     /** Identity of the `defineDevice` run that created the handle. */

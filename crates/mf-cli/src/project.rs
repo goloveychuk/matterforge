@@ -91,7 +91,7 @@ impl Project {
         let dir = self.state_dir().join(PAIRING_DIR);
         let path = dir.join("code");
         std::fs::create_dir_all(&dir)?;
-        // Projects from before this file do not ignore it
+        // That of `init` does not have it
         std::fs::write(dir.join(".gitignore"), "*\n")?;
         std::fs::write(&path, format!("{passcode} {discriminator}\n"))
             .with_context(|| path.display().to_string())?;
@@ -101,17 +101,6 @@ impl Project {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
         Ok(())
-    }
-
-    /// For `info`: look for `.matterforge/signing.key` next to a `logic.lbc` (build dir) or in cwd.
-    pub fn discover_key_near(lbc: &Path) -> Option<SigningKey> {
-        let abs = std::fs::canonicalize(lbc).ok()?;
-        abs.ancestors()
-            .skip(1)
-            .flat_map(|d| [d.join(KEY_FILE), d.join(STATE_DIR).join(KEY_FILE)])
-            .chain(std::iter::once(PathBuf::from(STATE_DIR).join(KEY_FILE)))
-            .find(|p| p.is_file())
-            .and_then(|p| mf_bundle::load_signing_key(&p).ok())
     }
 }
 
@@ -140,21 +129,8 @@ pub fn write_key(path: &Path, key: &SigningKey) -> Result<()> {
     Ok(())
 }
 
-/// Uses the API shared by `packages/sdk` and the SDK embedded in this binary.
-const DEVICE_TS: &str = r#"import { boards, defineDevice } from "@matterforge/sdk";
-
-export default defineDevice({ name: "__NAME__", board: boards.esp32c6_devkit, radio: "wifi" }, (dev) => {
-  const button = dev.gpioIn({ pin: 9, pull: "up", debounceMs: 30 });
-  const relay = dev.gpioOut({ pin: 8 });
-  const light = dev.matter.onOffLight({ id: "light", name: "Light", output: relay });
-
-  // Lambdas run on the ESP32: everything they use must come through the explicit env bag.
-  button.onClick({ light }, (ctx, env) => {
-    env.light.toggle();
-    ctx.log("toggled at " + ctx.nowMs() + " ms");
-  });
-});
-"#;
+/// The device that `init` makes, an example of `packages/sdk`.
+const STARTER: &str = "examples/button-light.ts";
 
 const TSCONFIG: &str = r#"{
   "compilerOptions": {
@@ -184,8 +160,9 @@ pub fn init(dir: &Path, name: Option<&str>, force: bool) -> Result<()> {
     if name.is_empty() || name.contains('"') || name.contains('\\') {
         bail!("invalid device name `{name}`");
     }
+    let starter = mf_js::sdk_file(STARTER).context("no starter in the SDK")?;
     let files = [
-        ("device.ts", DEVICE_TS.replace("__NAME__", &name)),
+        ("device.ts", starter.replace("Button Light", &name)),
         ("tsconfig.json", TSCONFIG.to_string()),
         (".gitignore", GITIGNORE.to_string()),
     ];

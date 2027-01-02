@@ -1,7 +1,7 @@
 /*
  * Host unit test for the portable OTA verification code:
  *   - mf_ed25519 one-shot + streaming (init/update/final) against RFC 8032 §7.1 test vectors
- *   - streaming verification of synthetic, freshly signed MFFW / MFOT envelopes fed in random chunk sizes
+ *   - streaming verification of synthetic, freshly signed MFOT envelopes fed in random chunk sizes
  *   - mf_ota_check_header / mf_ota_check_fw_image policy checks
  *   - MTLG header, Section 1 cluster and signature checks (mf_logic_check_image[_ex])
  *   - whole updates and deltas through the real mf_ota.c and logic_slots.c on simulated flash (stub/idf.c), where every
@@ -189,7 +189,7 @@ static void test_large_stream(void)
     printf("300 KB streaming verify (chunks 1/127/4096 B) OK\n");
 }
 
-/* ---- 3. synthetic MTLG / MFFW / MFOT ---- */
+/* ---- 3. synthetic MTLG / MFOT ---- */
 
 #define CHIP_C6 0x000D
 #define PID     0x9A31
@@ -309,18 +309,24 @@ static void test_envelopes(void)
     mf_ota_header_t h;
     const char *err = NULL;
 
-    /* MFFW */
+    /* firmware alone */
     size_t total = build_envelope(buf, "MFFW", 42, fw, fw_len, NULL, 0, mask);
     pol.total_len = total;
+    CHECK(mf_ota_check_header(buf, &pol, &h, &err) != 0 && strstr(err, "magic"));
+    total = build_envelope(buf, "MFOT", 42, fw, fw_len, NULL, 0, mask);
+    CHECK(mf_ota_check_header(buf, &pol, &h, &err) != 0 && strstr(err, "logic_len"));
+
+    total = build_envelope(buf, "MFOT", 42, fw, fw_len, mtlg, (uint32_t)mtlg_len, mask);
+    pol.total_len = total;
     CHECK(stream_envelope(buf, total, pk, &pol, &h, &err) == 0);
-    CHECK(h.ota_seq == 42 && h.fw_len == fw_len && h.logic_len == 0);
+    CHECK(h.ota_seq == 42 && h.fw_len == fw_len && h.logic_len == mtlg_len);
     buf[MF_OTA_HEADER_LEN + 1000] ^= 1; /* tampered firmware byte */
     CHECK(stream_envelope(buf, total, pk, &pol, &h, &err) != 0 && !strcmp(err, "signature"));
     buf[MF_OTA_HEADER_LEN + 1000] ^= 1;
     buf[80] ^= 1; /* tampered signed header field (chip_id) -> policy rejects before any flash work */
     CHECK(mf_ota_check_header(buf, &pol, &h, &err) != 0);
     buf[80] ^= 1;
-    printf("MFFW (%zu B) streaming verify + tamper detection OK\n", total);
+    printf("MFOT (%zu B) streaming verify + tamper detection OK\n", total);
 
     /* policy checks (all before erasing flash) */
     mf_ota_policy_t p2 = pol;
@@ -350,14 +356,9 @@ static void test_envelopes(void)
     memcpy(badfw, fw, 16);
     badfw[12] = 0x05;
     CHECK(mf_ota_check_fw_image(badfw, CHIP_C6, &err) != 0);
-    printf("MFFW/MFOT header policy (seq, chip, product, length, bounds, wildcard, 0xE9) OK\n");
+    printf("MFOT header policy (seq, chip, product, length, bounds, wildcard, 0xE9) OK\n");
 
-    /* MFOT */
-    total = build_envelope(buf, "MFOT", 43, fw, fw_len, mtlg, (uint32_t)mtlg_len, mask);
-    pol.total_len = total;
-    pol.max_seq = 42;
-    CHECK(stream_envelope(buf, total, pk, &pol, &h, &err) == 0);
-    CHECK(h.logic_len == mtlg_len);
+    /* the logic in it */
     const uint8_t *inner = buf + MF_OTA_HEADER_LEN + h.fw_len;
     mf_logic_header_t lh;
     CHECK(mf_logic_check_header(inner, h.logic_len, h.fw_stdlib_fp, &lh, &err) == 0);
@@ -367,21 +368,14 @@ static void test_envelopes(void)
     CHECK(mf_logic_check_image_ex(inner, h.logic_len, pk, h.fw_stdlib_fp, mf_ota_cluster_in_mask, &fw_mask, &view,
                                   &err) == 0);
     CHECK(view.bundle_seq == 41 && view.bytecode_len == 40);
-    /* new firmware without LevelControl -> inner bundle rejected with the missing cluster */
-    uint32_t only_onoff = 1u << mf_cluster_canonical_bit(0x0006), missing = 0;
+    /* new firmware without LevelControl -> inner bundle rejected */
+    uint32_t only_onoff = 1u << mf_cluster_canonical_bit(0x0006);
     CHECK(mf_logic_check_image_ex(inner, h.logic_len, pk, NULL, mf_ota_cluster_in_mask, &only_onoff, &view, &err) != 0);
-    CHECK(mf_logic_check_clusters(inner + lh.config_offset, lh.config_len, mf_ota_cluster_in_mask, &only_onoff, &missing,
-                                  &err) != 0 &&
-          missing == 0x0008);
-    /* running firmware (stub) only links OnOff: a plain MTLG upload must fail the hard cluster check */
+    /* and so is a bundle in a slot, when the running firmware (stub) only links OnOff */
     g_linked_mask = only_onoff;
     CHECK(mf_logic_check_image(mtlg, mtlg_len, pk, &view, &err) != 0);
     g_linked_mask = mask;
     CHECK(mf_logic_check_image(mtlg, mtlg_len, pk, &view, &err) == 0);
-    /* MFFW must not carry a logic bundle */
-    memcpy(buf, "MFFW", 4);
-    CHECK(mf_ota_check_header(buf, &pol, &h, &err) != 0);
-    memcpy(buf, "MFOT", 4);
     /* tampered inner logic byte breaks the outer envelope signature too */
     buf[total - 3] ^= 0x55;
     CHECK(stream_envelope(buf, total, pk, &pol, &h, &err) != 0);
@@ -436,7 +430,7 @@ static void start_device(void)
 }
 
 /* Like a transport. Returns NULL or the error. */
-static const char *receive(blob_t p, mf_ota_result_t *res)
+static const char *receive(blob_t p)
 {
     const char *err = NULL;
     if (mf_ota_begin(p.len, &err) != ESP_OK) return err;
@@ -453,7 +447,7 @@ static const char *receive(blob_t p, mf_ota_result_t *res)
         }
         off += n;
     }
-    return mf_ota_finalize(res, &err) == ESP_OK ? NULL : err;
+    return mf_ota_finalize(&err) == ESP_OK ? NULL : err;
 }
 
 static int app_idle(void)
@@ -479,11 +473,10 @@ static int app_healthy(void)
 
 static int app_update(void)
 {
-    mf_ota_result_t res;
     char msg[64];
     start_device();
     confirm();
-    const char *err = receive(g_payload, &res);
+    const char *err = receive(g_payload);
     if (g_refusal) {
         CHECK(err && strstr(err, g_refusal));
         if (err && !strstr(err, g_refusal)) fprintf(stderr, "  %s\n", err);
@@ -494,28 +487,27 @@ static int app_update(void)
         fprintf(stderr, "  %s\n", err);
         return g_failures;
     }
-    CHECK(res.delta == !memcmp(g_payload.data, "MFD1", 4) && res.bytes == g_payload.len);
-    CHECK(!res.delta || g_saw_more || g_chunk < 1000);
-    CHECK(mf_ota_apply(&res, msg, sizeof(msg)) == ESP_OK);
-    CHECK(mf_ota_get_sw_ver() == res.ota_seq && mf_ota_reboot_pending());
+    CHECK(memcmp(g_payload.data, "MFD1", 4) || g_saw_more || g_chunk < 1000);
+    uint32_t seq = mf_ota_session_seq();
+    CHECK(mf_ota_apply(msg, sizeof(msg)) == ESP_OK);
+    CHECK(mf_ota_get_sw_ver() == seq);
+    CHECK((err = receive(g_payload)) && strstr(err, "reboot is pending"));
     return g_failures;
 }
 
 /* Nothing but what was signed gets through: a changed bit can still give that, if nothing depends on it */
 static int app_damaged(void)
 {
-    mf_ota_result_t res;
     start_device();
-    if (receive(g_payload, &res) == NULL) CHECK(res.ota_seq == 20 && mf_ota_get_sw_ver() == 1);
+    if (receive(g_payload) == NULL) CHECK(mf_ota_session_seq() == 20 && mf_ota_get_sw_ver() == 1);
     return g_failures;
 }
 
 /* An update that fails its trial while the other image is still there */
 static int app_update_on_trial(void)
 {
-    mf_ota_result_t res;
     start_device();
-    const char *err = receive(g_payload, &res);
+    const char *err = receive(g_payload);
     CHECK(err && strstr(err, "health gate"));
     return g_failures;
 }
@@ -588,6 +580,7 @@ static void test_refusals(blob_t base, blob_t delta)
     new_device(base);
     refuse((blob_t){mtlg, build_mtlg(mtlg, 30, on_off, 1)}, "logic alone");
     refuse(base, "raw firmware.bin");
+    refuse((blob_t){(uint8_t[64]){'M', 'F', 'F', 'W'}, 64}, "unknown payload magic");
     CHECK(idf_ota(1)[0] == 0xFF);
 
     /* Other firmware runs here: refused before anything is written */
@@ -660,13 +653,13 @@ static void flash_usb(blob_t firmware, uint64_t seq)
 }
 
 /* Downloads, and with `app_update` also applies, an update while `runs` / `ver` is on the device */
-static void update(int (*app)(void), blob_t firmware, uint32_t seq, bool with_logic, uint32_t runs, uint32_t ver)
+static void update(int (*app)(void), blob_t firmware, uint32_t seq, uint32_t runs, uint32_t ver)
 {
     const uint32_t on_off[] = {0x0006};
     uint8_t mtlg[512];
-    size_t n = with_logic ? build_mtlg(mtlg, seq, on_off, 1) : 0;
+    size_t n = build_mtlg(mtlg, seq, on_off, 1);
     g_payload.data = malloc(MF_OTA_HEADER_LEN + firmware.len + n);
-    g_payload.len = build_envelope(g_payload.data, with_logic ? "MFOT" : "MFFW", seq, firmware.data,
+    g_payload.len = build_envelope(g_payload.data, "MFOT", seq, firmware.data,
                                    (uint32_t)firmware.len, mtlg, (uint32_t)n, 1u << mf_cluster_canonical_bit(0x0006));
     boot(ESP_RST_SW, app, runs, ver);
     free(g_payload.data);
@@ -681,11 +674,11 @@ static void test_usb(blob_t base)
     boot(ESP_RST_SW, app_idle, 20, 20);
 
     /* An update that is rolled back leaves the flashed version, one that works has its own */
-    update(app_update, base, 30, true, 20, 20);
+    update(app_update, base, 30, 20, 20);
     boot(ESP_RST_SW, app_idle, 30, 30);
     boot(ESP_RST_PANIC, app_idle, 20, 20);
     boot(ESP_RST_SW, app_idle, 20, 20);
-    update(app_update, base, 40, true, 20, 20);
+    update(app_update, base, 40, 20, 20);
     boot(ESP_RST_SW, app_healthy, 40, 40);
 
     /* An older build over a newer one */
@@ -694,21 +687,16 @@ static void test_usb(blob_t base)
     boot(ESP_RST_SW, app_idle, 10, 10);
 
     /* Over an update that never booted: it looks like one that was rolled back */
-    update(app_update, base, 50, true, 10, 10);
+    update(app_update, base, 50, 10, 10);
     flash_usb(base, 45);
     boot(ESP_RST_SW, app_healthy, 45, 45);
     boot(ESP_RST_SW, app_idle, 45, 45);
 
-    /* Firmware alone has another version than the logic, in either partition, also after a download that came to nothing
-     * and took the otadata of the other partition with it */
-    update(app_update, base, 60, false, 45, 45);
-    boot(ESP_RST_SW, app_healthy, 45, 60);
-    update(app_cut_off, base, 70, true, 45, 60);
-    boot(ESP_RST_SW, app_idle, 45, 60);
-    update(app_update, base, 80, false, 45, 60);
-    boot(ESP_RST_SW, app_healthy, 45, 80);
-    update(app_cut_off, base, 90, true, 45, 80);
-    boot(ESP_RST_SW, app_idle, 45, 80);
+    /* A download that came to nothing takes the otadata of the other partition with it */
+    update(app_update, base, 60, 45, 45);
+    boot(ESP_RST_SW, app_healthy, 60, 60);
+    update(app_cut_off, base, 70, 60, 60);
+    boot(ESP_RST_SW, app_idle, 60, 60);
 
     /* No logic, or none with a version that Matter can report */
     new_device(base);

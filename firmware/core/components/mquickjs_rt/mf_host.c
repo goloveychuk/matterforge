@@ -280,7 +280,9 @@ static JSValue js_mf_kv_set(JSContext *ctx, JSValue *this_val, int argc, JSValue
     char key[MF_KV_MAX_KEY + 2], value[MF_KV_MAX_VALUE + 2];
     if (copy_string(ctx, argv[0], key, sizeof(key)) < 0) return JS_EXCEPTION;
     if (copy_string(ctx, argv[1], value, sizeof(value)) < 0) return JS_EXCEPTION;
+    int64_t start = esp_timer_get_time();
     esp_err_t err = mf_kv_set(key, value);
+    mf_vm_extend_deadline(esp_timer_get_time() - start);
     if (err == ESP_ERR_INVALID_ARG)
         return JS_ThrowRangeError(ctx, "kv key must be 1..%d chars, value <= %d chars", MF_KV_MAX_KEY, MF_KV_MAX_VALUE);
     return err == ESP_OK ? JS_UNDEFINED : throw_esp(ctx, "kvSet", err);

@@ -3,7 +3,6 @@
 
 mod builds;
 mod fabric;
-mod ota;
 mod project;
 mod projects;
 mod sdks;
@@ -16,11 +15,8 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 
-use mf_bundle::{
-    check_compat, decode_bundle, verify_bundle, BundleError, MF_LOGIC_HEADER_LEN,
-    MF_LOGIC_PARTITION_SIZE, MF_STDLIB_FINGERPRINT,
-};
-use mf_js::{CheckOptions, CheckOutput, SdkSource};
+use mf_bundle::{MF_LOGIC_PARTITION_SIZE, MF_STDLIB_FINGERPRINT};
+use mf_js::CheckOutput;
 use project::Project;
 
 #[derive(Parser)]
@@ -30,9 +26,6 @@ use project::Project;
     about = "TypeScript DSL → Matter 1.6.1 firmware + JS logic for ESP32"
 )]
 struct Cli {
-    /// Always use the SDK modules embedded in this binary (ignore on-disk packages/ and node_modules).
-    #[arg(long, global = true)]
-    embedded_sdk: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -79,28 +72,7 @@ enum Command {
         #[arg(long)]
         no_link: bool,
     },
-    /// Inspect a CSA Matter .ota (0x1BEEF11E), MFFW, MFOT or MTLG file: headers, SHA-256 digest
-    /// and Ed25519 signatures.
-    OtaInfo {
-        file: PathBuf,
-        /// Hex Ed25519 public key to verify against.
-        #[arg(long)]
-        pubkey: Option<String>,
-        /// Signing key file to derive the public key from.
-        #[arg(long)]
-        key: Option<PathBuf>,
-    },
-    /// Inspect a logic.lbc: header, signature, fingerprint, sections.
-    Info {
-        lbc: PathBuf,
-        /// Hex Ed25519 public key to verify against.
-        #[arg(long)]
-        pubkey: Option<String>,
-        /// Signing key file to derive the public key from.
-        #[arg(long)]
-        key: Option<PathBuf>,
-    },
-    /// Build + link, then flash bootloader, partition table, firmware and logic.lbc via espflash.
+    /// Build + link, then flash bootloader, partition table, firmware and logic.lbc.
     Flash {
         #[command(flatten)]
         target: Target,
@@ -108,7 +80,7 @@ enum Command {
         sign: SignArgs,
         #[arg(long)]
         sdk: Option<PathBuf>,
-        /// Serial port (auto-detected by espflash when omitted).
+        /// Serial port (default: the only ESP32 that is connected).
         #[arg(long)]
         port: Option<String>,
         #[arg(long)]
@@ -157,24 +129,18 @@ struct FlashArgs {
 }
 
 fn main() {
-    let cli = Cli::parse();
-    let source = if cli.embedded_sdk {
-        SdkSource::Embedded
-    } else {
-        SdkSource::Auto
-    };
-    if let Err(e) = run(cli.command, source) {
+    if let Err(e) = run(Cli::parse().command) {
         eprintln!("error: {e:#}");
         std::process::exit(1);
     }
 }
 
-fn run(cmd: Command, source: SdkSource) -> Result<()> {
+fn run(cmd: Command) -> Result<()> {
     match cmd {
         Command::Init { dir, name, force } => project::init(&dir, name.as_deref(), force),
         Command::Keygen { out, force } => keygen(out, force),
         Command::Check { target, json } => {
-            let out = check(&target, source)?;
+            let out = check(&target)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&summary_json(&out))?);
             } else {
@@ -188,17 +154,13 @@ fn run(cmd: Command, source: SdkSource) -> Result<()> {
             sdk,
             no_link,
         } => {
-            let logic = build_logic(&target, &sign, source)?;
+            let logic = build_logic(&target, &sign)?;
             if !no_link {
                 link(&logic, sdk.as_deref())?;
             }
             Ok(())
         }
-        Command::Info { lbc, pubkey, key } => info(&lbc, pubkey.as_deref(), key.as_deref()),
-        Command::OtaInfo { file, pubkey, key } => {
-            ota::ota_info(&file, pubkey.as_deref(), key.as_deref())
-        }
-        Command::Fabric(args) => fabric::run(args, source),
+        Command::Fabric(args) => fabric::run(args),
         Command::Serve(args) => serve::run(args),
         Command::Flash {
             target,
@@ -218,7 +180,6 @@ fn run(cmd: Command, source: SdkSource) -> Result<()> {
                 factory_reset,
                 monitor,
             },
-            source,
         ),
     }
 }
@@ -251,14 +212,9 @@ fn keygen(out: Option<PathBuf>, force: bool) -> Result<()> {
     Ok(())
 }
 
-fn check(target: &Target, source: SdkSource) -> Result<CheckOutput> {
+fn check(target: &Target) -> Result<CheckOutput> {
     let start = Instant::now();
-    let opts = CheckOptions {
-        sdk_source: source,
-        out_dir: target.out.clone(),
-        no_write: false,
-    };
-    let out = mf_js::check_device(&target.device, &opts)
+    let out = mf_js::check_device(&target.device, target.out.as_deref())
         .with_context(|| format!("checking {}", target.device.display()))?;
     eprintln!(
         "checked {} in {:.0?}",
@@ -271,34 +227,33 @@ fn check(target: &Target, source: SdkSource) -> Result<CheckOutput> {
     Ok(out)
 }
 
-fn cluster_names(ids: &[u32]) -> Vec<String> {
-    ids.iter()
-        .map(|id| match mf_linker::cluster_by_id(*id) {
-            Some(c) => format!("{} ({id:#06x})", c.slug),
-            None => format!("{id:#06x}"),
-        })
-        .collect()
+/// Of the lambdas, and of the outputs that follow their endpoint.
+fn route_count(out: &CheckOutput) -> usize {
+    out.ir().lambdas.len() + out.runtime.synthetic_routes.len()
+}
+
+fn clusters(out: &CheckOutput) -> impl Iterator<Item = &'static mf_linker::ClusterDef> {
+    let ids = out.ir().cluster_ids().into_iter();
+    ids.filter_map(mf_linker::cluster_by_id)
 }
 
 fn print_check(out: &CheckOutput) {
     let ir = out.ir();
     println!(
-        "device      {} (board {}, radio {}, bridge {})",
-        ir.name, ir.board, ir.radio, ir.bridge
+        "device      {} (board {}, radio {})",
+        ir.name, ir.board, ir.radio
     );
     for ep in &ir.endpoints {
         println!(
             "endpoint    #{} {:<28} {:<20} {}",
             ep.local_id,
             ep.slug,
-            ep.device_type_name
-                .clone()
-                .unwrap_or_else(|| format!("{:#06x}", ep.device_type_id)),
+            ep.device_type_name,
             ep.clusters.join(", ")
         );
     }
-    for b in &out.config.buses {
-        println!("bus         #{} {}", b.bus_id, b.describe());
+    for b in &ir.buses {
+        println!("bus         #{} {:?}", b.id, b.bus);
     }
     for l in &ir.lambdas {
         println!("lambda      {}", l.describe());
@@ -306,8 +261,11 @@ fn print_check(out: &CheckOutput) {
     for m in &out.runtime.bundled_modules {
         println!("module      {m}");
     }
-    println!("clusters    {}", cluster_names(&out.cluster_ids).join(", "));
-    println!("routes      {}", out.routes.routes.len());
+    let clusters: Vec<_> = clusters(out)
+        .map(|c| format!("{} ({:#06x})", c.slug, c.id))
+        .collect();
+    println!("clusters    {}", clusters.join(", "));
+    println!("routes      {}", route_count(out));
     println!(
         "runtime     {} ({} bytes ES5)",
         out.out_dir.join("runtime.es5.js").display(),
@@ -329,10 +287,10 @@ fn summary_json(out: &CheckOutput) -> serde_json::Value {
         "endpoints": out.ir().endpoints.len(),
         "buses": out.ir().buses.len(),
         "lambdas": out.ir().lambdas.len(),
-        "routes": out.routes.routes.len(),
+        "routes": route_count(out),
         "deviceModules": out.runtime.bundled_modules,
-        "clusterIds": out.cluster_ids,
-        "clusters": out.cluster_ids.iter().filter_map(|id| mf_linker::cluster_by_id(*id)).map(|c| c.slug).collect::<Vec<_>>(),
+        "clusterIds": out.ir().cluster_ids(),
+        "clusters": clusters(out).map(|c| c.slug).collect::<Vec<_>>(),
         "runtimeEs5Bytes": out.runtime.es5.len(),
         "bytecodeBytes": out.bytecode.bytes.len(),
         "bytecodeVersion": out.bytecode.version,
@@ -356,8 +314,8 @@ fn write(path: PathBuf, data: &[u8]) -> Result<PathBuf> {
 }
 
 /// `check` + signed `logic.lbc` and `fctry.bin`.
-fn build_logic(target: &Target, sign: &SignArgs, source: SdkSource) -> Result<Logic> {
-    let out = check(target, source)?;
+fn build_logic(target: &Target, sign: &SignArgs) -> Result<Logic> {
+    let out = check(target)?;
     let project = Project::new(&out.project_dir);
     let key = project.signing_key(sign.key.as_deref())?;
     let public_key = mf_bundle::verifying_key_hex(&key.verifying_key());
@@ -392,7 +350,7 @@ fn build_logic(target: &Target, sign: &SignArgs, source: SdkSource) -> Result<Lo
         "fctry       {} (verify key, product {:#06x} {:?}, pairing code)",
         fctry.display(),
         build.product_id(),
-        out.ir().product_name()
+        build.product_name()
     );
     let code = mf_matter::setup_code(
         mf_build::VENDOR_ID,
@@ -415,12 +373,8 @@ fn build_logic(target: &Target, sign: &SignArgs, source: SdkSource) -> Result<Lo
 fn link(logic: &Logic, sdk: Option<&Path>) -> Result<Option<mf_build::Linked>> {
     let ir = logic.out.ir();
     let chip = mf_build::chip_for_board(&ir.board)?;
-    let radio = if ir.radio.is_empty() {
-        "wifi"
-    } else {
-        &ir.radio
-    };
-    let Some(sdk_dir) = mf_linker::resolve_sdk_dir(sdk, &chip, radio) else {
+    let radio = &ir.radio;
+    let Some(sdk_dir) = mf_linker::resolve_sdk_dir(sdk, chip, radio) else {
         if let Some(explicit) = sdk {
             bail!(
                 "no {} in {}",
@@ -460,126 +414,25 @@ fn link(logic: &Logic, sdk: Option<&Path>) -> Result<Option<mf_build::Linked>> {
 }
 
 /// The signed payload of an update over Matter.
-fn matter_payload(
-    target: &Target,
-    sign: &SignArgs,
-    sdk: Option<&Path>,
-    source: SdkSource,
-) -> Result<Vec<u8>> {
-    let logic = build_logic(target, sign, source)?;
+fn matter_payload(target: &Target, sign: &SignArgs, sdk: Option<&Path>) -> Result<Vec<u8>> {
+    let logic = build_logic(target, sign)?;
     let linked = link(&logic, sdk)?.context("an update needs an SDK")?;
     Ok(linked.firmware.update)
 }
 
-fn info(path: &Path, pubkey: Option<&str>, key: Option<&Path>) -> Result<()> {
-    let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
-    let decoded = decode_bundle(&bytes).with_context(|| format!("decoding {}", path.display()))?;
-    let h = &decoded.header;
-    let b = &decoded.bundle;
-    println!("file          {} ({} bytes)", path.display(), bytes.len());
-    println!(
-        "magic         MTLG, header_len {MF_LOGIC_HEADER_LEN}, abi_version {:#010x}",
-        h.abi_version
-    );
-    println!("bundle_seq    {}", h.bundle_seq);
-    println!(
-        "flags         {:#06x} (bridge {})",
-        h.flags,
-        b.bridge_enabled()
-    );
-    let compat = check_compat(h, &b.bytecode);
-    println!(
-        "fingerprint   {} ({})",
-        hex::encode(h.stdlib_fingerprint),
-        match &compat {
-            Err(BundleError::FingerprintMismatch { expected, .. }) =>
-                format!("MISMATCH, toolchain expects {expected}"),
-            _ => "matches toolchain".into(),
-        }
-    );
-    println!("bc_version    {:#06x}", h.mquickjs_bc_version);
-    println!("topology      {}", hex::encode(h.topology_hash));
-    println!(
-        "config        @{} {} bytes: {} endpoints, {} buses",
-        h.config_offset,
-        h.config_len,
-        b.config.endpoints.len(),
-        b.config.buses.len()
-    );
-    for ep in &b.config.endpoints {
-        println!(
-            "  endpoint    #{} {} \"{}\" type {:#06x} clusters [{}]",
-            ep.local_id,
-            ep.slug,
-            ep.name,
-            ep.device_type_id,
-            cluster_names(&ep.cluster_ids).join(", ")
-        );
-    }
-    for bus in &b.config.buses {
-        println!("  bus         #{} {}", bus.bus_id, bus.describe());
-    }
-    println!(
-        "routes        @{} {} bytes: {} routes",
-        h.routes_offset,
-        h.routes_len,
-        b.routes.routes.len()
-    );
-    for r in &b.routes.routes {
-        println!(
-            "  route       {} source {} -> handler {} (param {})",
-            r.source_kind.as_str(),
-            r.source_id,
-            r.handler_id,
-            r.param
-        );
-    }
-    println!(
-        "bytecode      @{} {} bytes (magic {:#06x})",
-        h.bytecode_offset,
-        h.bytecode_len,
-        b.bytecode
-            .get(..2)
-            .map(|m| u16::from_le_bytes([m[0], m[1]]))
-            .unwrap_or(0)
-    );
-
-    let vk = match (pubkey, key) {
-        (Some(hexkey), _) => Some(mf_bundle::parse_verifying_key(hexkey)?),
-        (None, Some(k)) => Some(mf_bundle::load_signing_key(k)?.verifying_key()),
-        (None, None) => Project::discover_key_near(path).map(|k| k.verifying_key()),
-    };
-    match vk {
-        Some(vk) => match verify_bundle(&bytes, &vk) {
-            Ok(()) => println!(
-                "signature     VALID (Ed25519, key {})",
-                mf_bundle::verifying_key_hex(&vk)
-            ),
-            Err(e) => {
-                println!("signature     INVALID ({e})");
-                bail!("signature verification failed");
-            }
-        },
-        None => println!("signature     not verified (pass --pubkey <hex> or --key <file>)"),
-    }
-    compat.context("bundle is not compatible with this toolchain")?;
-    Ok(())
-}
-
-fn flash(target: &Target, sign: &SignArgs, args: FlashArgs, source: SdkSource) -> Result<()> {
+fn flash(target: &Target, sign: &SignArgs, args: FlashArgs) -> Result<()> {
     let opts = mf_linker::FlashOptions {
         port: args.port,
         baud: args.baud,
         monitor: args.monitor,
         erase_nvs: args.factory_reset,
-        espflash: None,
     };
-    let logic = build_logic(target, sign, source)?;
+    let logic = build_logic(target, sign)?;
     let Some(linked) = link(&logic, args.sdk.as_deref())? else {
         bail!("flashing firmware needs a prebuilt SDK (--sdk <dir>)");
     };
     let (lbc, fctry) = (&logic.lbc, &logic.fctry);
-    mf_linker::flash_device(&linked.sdk, &linked.elf, Some(lbc), Some(fctry), &opts)?;
+    mf_linker::flash_device(&linked.sdk, &linked.elf, lbc, fctry, &opts)?;
     println!(
         "flashed     {} + {} + {} ({})",
         linked.elf.display(),

@@ -1,36 +1,25 @@
 {
   "name": "@matterforge/sdk",
-  "version": "0.1.0",
-  "description": "MatterForge host-only TypeScript device DSL (defineDevice / defineModule) producing DeviceBuildIR",
+  "version": "0.2.0",
+  "description": "MatterForge devices in TypeScript: the device DSL, drivers, the device runtime and examples",
   "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./validate": "./src/validate.ts",
-    "./sim": "./src/sim.ts",
-    "./node": "./src/node.ts",
-    "./runtime": "./src/runtime/runtime.device.ts",
-    "./device-runtime": {
-      "types": "./src/device-runtime.d.ts"
-    },
-    "./matter-model": {
-      "types": "./dist/matter-model.bundle.d.ts",
-      "default": "./dist/matter-model.bundle.js"
-    },
-    "./matter-model/prelude": "./dist/matter-model.prelude.js"
+    "./*": "./src/*.ts"
   },
   "files": [
     "src",
-    "dist"
+    "dist",
+    "examples"
   ],
   "scripts": {
     "build": "node scripts/build-matter-model.mjs",
+    "prepack": "npm run build",
     "test": "node --test \"test/**/*.test.ts\""
   },
   "devDependencies": {
-    "@jitl/quickjs-ng-wasmfile-release-sync": "^0.32.0",
     "@matter/model": "0.18.1",
-    "esbuild": "^0.28.2",
-    "quickjs-emscripten-core": "^0.32.0"
+    "esbuild": "^0.28.2"
   }
 }

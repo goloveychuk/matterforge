@@ -28,7 +28,7 @@ import type {
     ThermostatProxy,
     UartProxy,
     WindowCoveringProxy,
-} from "./device-runtime.js";
+} from "./device-runtime.ts";
 import type { DeviceTypeKey } from "./device-types.ts";
 import type { BusKind } from "./ir.ts";
 
@@ -50,8 +50,6 @@ export type Env = { readonly [key: string]: EnvValue };
 export type Hydrate<E> = { readonly [K in keyof E]: E[K] extends Branded<infer P> ? P : E[K] };
 
 export type Lambda<E, V = undefined> = (ctx: DeviceCtx, env: Hydrate<E>, value: V) => void;
-
-/* ---------------------------------------------------------------------------------------------------------------- */
 
 export interface EndpointHandle<P, V> extends Branded<P> {
     readonly handleType: "endpoint";
@@ -99,8 +97,6 @@ export interface ThermostatHandle extends EndpointHandle<ThermostatProxy, System
 
 export type AnyEndpointHandle = EndpointHandle<unknown, any>;
 
-/* ---------------------------------------------------------------------------------------------------------------- */
-
 export interface BusHandle<K extends BusKind, P> extends Branded<P> {
     readonly handleType: "bus";
     readonly id: number;
@@ -133,8 +129,11 @@ export interface AdcBus extends BusHandle<"adc", AdcProxy> {
     readonly pin: number;
 }
 export interface UartBus extends BusHandle<"uart", UartProxy> {
-    /** Runs `fn` on the device for every received frame; `value` is the frame text. */
-    onFrame<E extends Env>(env: E, fn: Lambda<E, string>): LambdaRef;
+    /**
+     * Runs `fn` on the device when nothing was received for 20 ms after some bytes, whatever is in them. `value` is the number
+     * of bytes that wait: get them with `read()` of the bus.
+     */
+    onFrame<E extends Env>(env: E, fn: Lambda<E, number>): LambdaRef;
 }
 export interface RmtTxBus extends BusHandle<"rmt_tx", RmtTxProxy> {
     readonly pin: number;

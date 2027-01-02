@@ -2,10 +2,9 @@
 # this file follows sdkconfig.defaults.core on H2 only (the C6 SDKs never see it). The H2 app SRAM is 320 KB: static
 # .bss/.data/IRAM must fit sram_seg (258,000 B) and the heap is everything else (327,680 B - static), so every byte
 # moved out of static RAM here is one more byte of heap. Radio buffers are trimmed for MTD only, in
-# ../bench/levers/X_ot_mtd.defaults.esp32h2.
+# sdkconfig.defaults.thread_mtd.esp32h2.
 
-# JS VM: grow-only exact-size heap block for the relocated bytecode instead of a 40 KB static buffer; 24 KB arena
-CONFIG_MF_VM_BC_HEAP=y
+# JS VM: 24 KB arena instead of 32 KB
 CONFIG_MF_VM_ARENA_SIZE=24576
 
 # IRAM -> flash. BLE is only up while commissioning; FreeRTOS/ringbuf non-ISR functions; esp_flash driver from ROM

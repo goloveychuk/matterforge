@@ -1,12 +1,9 @@
 /*
- * In-browser MicroQuickJS bytecode compiler for MatterForge (`mqjs -m32` equivalent, built by
- * scripts/build-wasm-tools.sh into packages/web/public/wasm/mquickjs.{wasm,mjs}).
+ * MicroQuickJS for the browser build of MatterForge (scripts/build-wasm-tools.sh): compiles the runtime to bytecode and runs it
+ * once as a test.
  *
- * wasm32 is a native 32-bit target (JSW == 4, no JS_PTR64), so the context compiles straight to the
- * 32-bit ESP32 layout: JS_PrepareBytecode() + JS_RelocateBytecode2(..., new_base_addr = 0) yields the
- * same canonical `base_addr == 0` image the host CLI produces with JS_PrepareBytecode64to32(). The
- * canonical shared/mquickjs/generated/mf_stdlib_32.h ROM table keeps the atom numbering byte-identical
- * to the firmware stdlib (stdlib_fingerprint 808d31c9e64dfb78).
+ * wasm32 is a 32-bit target like the ESP32, so the compiler makes the layout of the device at once, where the host
+ * (crates/mf-js) converts it with JS_PrepareBytecode64to32(). mf_stdlib_32.h keeps the atom numbers those of the firmware.
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -16,9 +13,7 @@
 
 #include "mquickjs.h"
 
-/* Host stubs for the C functions referenced by the ROM stdlib table. A compilation context
- * (JS_NewContext2(..., prepare_compilation = TRUE)) only uses the atom table, so these are never
- * called; they exist solely so the table links. */
+/* The ROM stdlib table references these. Neither compiling nor the smoke test calls them. */
 #define MF_HOST_STUB(name) \
     JSValue name(JSContext *ctx, JSValue *this_val, int argc, JSValue *argv) \
     { (void)ctx; (void)this_val; (void)argc; (void)argv; return JS_UNDEFINED; }
@@ -58,8 +53,6 @@ _Static_assert(sizeof(JSBytecodeHeader) == 16, "JSBytecodeHeader must match the 
 
 /* Compile arena; the bytecode image only holds what survives the final GC, not the arena. */
 #define MF_COMPILE_MEM_SIZE (8u << 20)
-/* Same filename the host CLI (crates/mf-js) passes, so the debug info and therefore the bytes match. */
-#define MF_DEFAULT_FILENAME "runtime.es5.js"
 
 typedef struct {
     char *buf;
@@ -114,7 +107,7 @@ int mf_mqjs_compile_32_named(const char *src, size_t src_len, const char *filena
     JS_SetContextOpaque(ctx, &log);
     JS_SetLogFunc(ctx, mf_log_write);
 
-    val = JS_Parse(ctx, src, src_len, filename ? filename : MF_DEFAULT_FILENAME, JS_EVAL_STRIP_COL);
+    val = JS_Parse(ctx, src, src_len, filename, JS_EVAL_STRIP_COL);
     if (JS_IsException(val)) {
         JSValue exc = JS_GetException(ctx);
         JS_PrintValueF(ctx, exc, JS_DUMP_LONG);
@@ -143,14 +136,6 @@ done:
     JS_FreeContext(ctx);
     free(mem);
     return ret;
-}
-
-EMSCRIPTEN_KEEPALIVE
-int mf_mqjs_compile_32(const char *src, size_t src_len, uint8_t **out_buf, uint32_t *out_len,
-                       uint16_t *out_bc_ver, char *err_buf, size_t err_cap)
-{
-    return mf_mqjs_compile_32_named(src, src_len, MF_DEFAULT_FILENAME, out_buf, out_len, out_bc_ver,
-                                    err_buf, err_cap);
 }
 
 /* Smoke test on a real 32-bit engine (wasm32 shares the ESP32 JSW=4 little-endian layout): loads a

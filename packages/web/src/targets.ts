@@ -75,9 +75,9 @@ export function targetById(id: string): Target {
     return target;
 }
 
-/** The SDK for the board and radio in device.ts. `undefined`: there is none, like for the ESP32-C3. */
-export function targetFor(device: Pick<DeviceBuildIR, "board" | "radio">, debug = false): Target | undefined {
-    return TARGETS.find(t => t.chip === device.board.split("-")[0] && t.radio === device.radio && t.debug === debug);
+/** The SDK for the board and radio in device.ts. */
+export function targetFor(device: Pick<DeviceBuildIR, "board" | "radio">, debug = false): Target {
+    return targetById(`${device.board.split("-")[0]}-${device.radio}${debug ? "-debug" : ""}`);
 }
 
 export const FLASH = {
@@ -89,13 +89,5 @@ export const FLASH = {
     fctry: 0x18000,
     ota0: 0x20000,
     logicA: 0x3e0000,
-    logicB: 0x3f0000,
-    /** `ota_0` / `ota_1` size: 1,920 KiB. */
-    otaSlotBytes: 0x1e0000,
-    /** `logic_a` / `logic_b` size: 64 KiB. */
-    logicSlotBytes: 0x10000,
-    /** `fctry` NVS size: 24 KiB. */
-    fctryBytes: 0x6000,
-    /** `nvs` size: 52 KiB. */
     nvsBytes: 0xd000,
 } as const;

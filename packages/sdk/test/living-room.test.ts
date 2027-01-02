@@ -1,22 +1,22 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import bme280Main from "@matterforge/driver-bme280/device";
+import bme280Main from "../src/drivers/bme280.device.ts";
 import { loadDevice } from "../src/node.ts";
 import { simulate } from "../src/sim.ts";
 import type { DeviceBuildIR } from "../src/ir.ts";
 
-const { ir, warnings } = await loadDevice(new URL("../../../examples/living-room/device.ts", import.meta.url).pathname);
+const { ir, warnings } = await loadDevice(new URL("../examples/living-room.ts", import.meta.url).pathname);
 
 /** Key order of each object in the DESIGN.md §2.4 example. */
-const TOP_KEYS = ["schemaVersion", "name", "displayName", "board", "radio", "bridge", "buses", "endpoints", "deviceModules", "lambdas"];
+const TOP_KEYS = ["schemaVersion", "name", "displayName", "board", "radio", "buses", "endpoints", "deviceModules", "lambdas"];
 const ENDPOINT_KEYS = ["localId", "slug", "name", "deviceTypeId", "deviceTypeName", "clusters", "clusterIds", "features"];
-const MODULE_KEYS = ["id", "specifier", "resolvedPath", "config"];
+const MODULE_KEYS = ["id", "specifier", "config"];
 const LAMBDA_KEYS = ["handlerId", "sourceId", "sourceKind", "param", "env", "source"];
 const BUS_KEYS: Record<string, string[]> = {
     i2c: ["id", "kind", "sda", "scl", "freqHz", "clockStretchMs"],
     gpio_in: ["id", "kind", "pin", "pull", "debounceMs", "inverted"],
     gpio_out: ["id", "kind", "pin", "inverted", "openDrain", "initialLevel"],
-    rmt_led: ["id", "kind", "pin", "ledCount", "chipset", "colorOrder"],
+    rmt_led: ["id", "kind", "pin", "ledCount", "colorOrder"],
 };
 
 function assertSequentialIds(items: { [key: string]: unknown }[], key: string) {
@@ -27,7 +27,7 @@ function assertSequentialIds(items: { [key: string]: unknown }[], key: string) {
     );
 }
 
-describe("examples/living-room/device.ts", () => {
+describe("examples/living-room.ts", () => {
     it("evaluates to the DESIGN.md §2.4 DeviceBuildIR shape", () => {
         assert.deepEqual(JSON.parse(JSON.stringify(ir)), ir, "IR must be plain JSON");
         assert.deepEqual(Object.keys(ir), TOP_KEYS);
@@ -36,7 +36,6 @@ describe("examples/living-room/device.ts", () => {
         assert.equal(ir.displayName, "Living Room");
         assert.equal(ir.board, "esp32c6-devkit");
         assert.equal(ir.radio, "wifi");
-        assert.equal(ir.bridge, true);
 
         assertSequentialIds(ir.buses as never, "id");
         for (const bus of ir.buses) {
@@ -81,8 +80,7 @@ describe("examples/living-room/device.ts", () => {
         assert.deepEqual(ir.buses[2], { id: 3, kind: "gpio_out", pin: 19, inverted: false, openDrain: false, initialLevel: 0 });
 
         const [mod] = ir.deviceModules;
-        assert.equal(mod.specifier, "@matterforge/driver-bme280/device");
-        assert.match(mod.resolvedPath, /packages\/drivers\/bme280\/bme280\.device\.ts$/);
+        assert.equal(mod.specifier, "@matterforge/sdk/drivers/bme280.device");
         assert.deepEqual(mod.config, { busId: 1, addr: 0x76, tempEpId: 1, humidityEpId: 2, pollIntervalMs: 30000 });
     });
 
@@ -101,7 +99,7 @@ describe("examples/living-room/device.ts", () => {
     });
 
     it("runs the lambdas and the BME280 driver against a simulated __mf", () => {
-        const sim = simulate(ir as DeviceBuildIR, { modules: { "@matterforge/driver-bme280/device": bme280Main } });
+        const sim = simulate(ir as DeviceBuildIR, { modules: { "@matterforge/sdk/drivers/bme280.device": bme280Main } });
         const invokes = () => sim.mf.calls.filter(c => c.fn === "matterInvoke").map(c => c.args);
 
         // Wall button: single click toggles the floor lamp (endpoint 3, OnOff Toggle)

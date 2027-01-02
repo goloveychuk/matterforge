@@ -35,6 +35,5 @@ rs-matter = { version = "=0.5.1", features = ["max-sessions-32"] }
 
 [dev-dependencies]
 env_logger = { version = "0.11", default-features = false }
-mf-bundle.workspace = true
 sha2.workspace = true
 tempfile = "3"

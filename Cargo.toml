@@ -35,7 +35,7 @@ ed25519-dalek = "2"
 getrandom = "0.2"
 object = { version = "0.36", default-features = false, features = ["read", "elf", "std"] }
 clap = { version = "4", features = ["derive"] }
-rquickjs = { version = "0.15", features = ["loader", "macro"] }
+rquickjs = { version = "0.15", features = ["loader"] }
 oxc_resolver = "11"
 swc_core = { version = "86", features = [
     "common",

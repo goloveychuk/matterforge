@@ -161,7 +161,7 @@ const uint8_t *mf_logic_pubkey(void)
     return s_pubkey;
 }
 
-const char *mf_logic_state_name(mf_slot_state_t state)
+static const char *state_name(mf_slot_state_t state)
 {
     switch (state) {
     case MF_SLOT_PENDING_VERIFY: return "PendingVerify";
@@ -256,11 +256,6 @@ size_t mf_logic_slot_size(void)
     return s_ready ? s_part[0]->size : 0;
 }
 
-const uint8_t *mf_logic_mapped_image(int slot)
-{
-    return (slot >= 0 && slot < MF_LOGIC_SLOT_COUNT) ? s_map_ptr[slot] : NULL;
-}
-
 static bool reset_was_crash(void)
 {
     switch (esp_reset_reason()) {
@@ -341,17 +336,12 @@ esp_err_t mf_logic_select_boot(int *slot, mf_logic_view_t *out, const char **err
         if (seq[best] > s_max_seq) s_max_seq = seq[best];
         meta_store(best);
         *slot = best;
-        ESP_LOGI(TAG, "booting %s (%s, attempt %u)", k_labels[best], mf_logic_state_name(s_meta[best].state),
+        ESP_LOGI(TAG, "booting %s (%s, attempt %u)", k_labels[best], state_name(s_meta[best].state),
                  s_meta[best].boot_attempts);
         break;
     }
     xSemaphoreGive(s_lock);
     return ret;
-}
-
-int mf_logic_active_slot(void)
-{
-    return s_active;
 }
 
 void mf_logic_set_active(int slot)
@@ -376,7 +366,7 @@ esp_err_t mf_logic_set_state(int slot, mf_slot_state_t state)
     s_meta[slot].state = state;
     esp_err_t err = meta_store(slot);
     xSemaphoreGive(s_lock);
-    ESP_LOGI(TAG, "%s -> %s", k_labels[slot], mf_logic_state_name(state));
+    ESP_LOGI(TAG, "%s -> %s", k_labels[slot], state_name(state));
     return err;
 }
 
@@ -389,16 +379,6 @@ esp_err_t mf_logic_mark_healthy(int slot)
     esp_err_t err = meta_store(slot);
     xSemaphoreGive(s_lock);
     ESP_LOGI(TAG, "%s passed the health gate -> Valid", k_labels[slot]);
-    return err;
-}
-
-esp_err_t mf_logic_set_bound(int slot, uint8_t bound_ota)
-{
-    if (!s_ready || slot < 0 || slot >= MF_LOGIC_SLOT_COUNT) return ESP_ERR_INVALID_ARG;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_meta[slot].bound_ota = bound_ota;
-    esp_err_t err = meta_store(slot);
-    xSemaphoreGive(s_lock);
     return err;
 }
 
@@ -435,8 +415,9 @@ esp_err_t mf_logic_upload_write(int slot, size_t offset, const void *data, size_
 }
 
 esp_err_t mf_logic_upload_verify(int slot, const uint8_t fingerprint[8], mf_cluster_pred_t has, void *ctx,
-                                 mf_logic_view_t *out, const char **err)
+                                 const char **err)
 {
+    mf_logic_view_t view;
     if (!s_ready || slot < 0 || slot >= MF_LOGIC_SLOT_COUNT) {
         *err = "invalid slot";
         return ESP_ERR_INVALID_ARG;
@@ -450,12 +431,12 @@ esp_err_t mf_logic_upload_verify(int slot, const uint8_t fingerprint[8], mf_clus
         }
         s_map_ptr[slot] = ptr;
     }
-    if (mf_logic_check_image_ex(s_map_ptr[slot], s_part[slot]->size, s_pubkey, fingerprint, has, ctx, out, err) != 0) {
+    if (mf_logic_check_image_ex(s_map_ptr[slot], s_part[slot]->size, s_pubkey, fingerprint, has, ctx, &view, err) != 0) {
         mf_logic_unmap(slot);
         return ESP_ERR_INVALID_STATE;
     }
     /* Never activate a slot the VM refuses at load (mf_vm_load_bytecode): the limit is per SDK, like the stdlib */
-    if (out->bytecode_len > CONFIG_MF_VM_BC_MAX_SIZE) {
+    if (view.bytecode_len > CONFIG_MF_VM_BC_MAX_SIZE) {
         mf_logic_unmap(slot);
         *err = "bytecode section larger than this firmware's VM limit (sdk-manifest vm.bytecode_max_bytes)";
         return ESP_ERR_INVALID_SIZE;
@@ -467,7 +448,7 @@ esp_err_t mf_logic_upload_verify(int slot, const uint8_t fingerprint[8], mf_clus
             newest = s_meta[i].bundle_seq;
     }
     xSemaphoreGive(s_lock);
-    if (out->bundle_seq <= newest) {
+    if (view.bundle_seq <= newest) {
         mf_logic_unmap(slot);
         *err = "anti-rollback: bundle_seq must be greater than every previously accepted bundle";
         return ESP_ERR_INVALID_VERSION;

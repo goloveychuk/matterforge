@@ -1,17 +1,13 @@
-/**
- * Minimal typings for the Emscripten ES6 factories emitted by scripts/build-wasm-tools.sh
- * (`createLd` in public/wasm/ld.mjs, `createMqjs` in public/wasm/mquickjs.mjs).
- */
+/** What ld.mjs and mquickjs.mjs export (scripts/build-wasm-tools.sh). */
 
 export interface EmscriptenFS {
     mkdirTree(path: string): void;
     writeFile(path: string, data: Uint8Array | string, opts?: { canOwn?: boolean }): void;
     readFile(path: string): Uint8Array;
-    analyzePath(path: string): { exists: boolean };
     chdir(path: string): void;
 }
 
-export interface EmscriptenModuleOptions {
+interface EmscriptenModuleOptions {
     print?: (line: string) => void;
     printErr?: (line: string) => void;
     /** Called with the instantiation imports; returns `{}` and calls `done` asynchronously. */
@@ -33,16 +29,13 @@ export function instantiateFrom(module: WebAssembly.Module): NonNullable<Emscrip
     };
 }
 
-/** Compiles a fetched (streaming when served as application/wasm) or in-memory wasm binary. */
-export async function compileWasm(source: Response | BufferSource): Promise<WebAssembly.Module> {
-    if (source instanceof Response) {
-        if (!source.ok) {
-            throw new Error(`fetching ${source.url}: HTTP ${source.status}`);
-        }
-        if (source.headers.get("content-type")?.startsWith("application/wasm")) {
-            return WebAssembly.compileStreaming(source);
-        }
-        return WebAssembly.compile(await source.arrayBuffer());
+export async function compileWasm(source: Response): Promise<WebAssembly.Module> {
+    if (!source.ok) {
+        throw new Error(`fetching ${source.url}: HTTP ${source.status}`);
     }
-    return WebAssembly.compile(source);
+    // Not every static host serves it with the type that streaming needs
+    if (source.headers.get("content-type")?.startsWith("application/wasm")) {
+        return WebAssembly.compileStreaming(source);
+    }
+    return WebAssembly.compile(await source.arrayBuffer());
 }

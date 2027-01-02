@@ -6,7 +6,6 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
-use mf_js::SdkSource;
 use mf_matter::{Fabric, Node, PushState};
 
 use crate::{SignArgs, Target};
@@ -45,7 +44,7 @@ enum FabricCommand {
         /// Prebuilt chip×radio SDK for the firmware.
         #[arg(long)]
         sdk: Option<PathBuf>,
-        /// Send this signed combo.mfot or firmware.mffw instead of building one.
+        /// Send this signed combo.mfot instead of building one.
         #[arg(long, conflicts_with_all = ["sdk", "key", "seq", "out"])]
         file: Option<PathBuf>,
     },
@@ -72,7 +71,7 @@ enum FabricCommand {
     },
 }
 
-pub fn run(args: FabricArgs, source: SdkSource) -> Result<()> {
+pub fn run(args: FabricArgs) -> Result<()> {
     // To see what happens on the network: RUST_LOG=mf_matter=info,rs_matter=warn
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("off")).init();
     let dir = match args.fabric_dir {
@@ -111,7 +110,7 @@ pub fn run(args: FabricArgs, source: SdkSource) -> Result<()> {
                 Some(file) => {
                     std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?
                 }
-                None => crate::matter_payload(&target, &sign, sdk.as_deref(), source)?,
+                None => crate::matter_payload(&target, &sign, sdk.as_deref())?,
             };
             push(&fabric, &node, payload)?;
         }
