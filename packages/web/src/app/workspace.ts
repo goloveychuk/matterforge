@@ -3,7 +3,7 @@
 import type { DeviceBuildIR } from "@matterforge/sdk";
 import type { Built as Result, ShowSteps, Step } from "../build/builder.ts";
 import { WasmBuilder } from "../build/wasm-builder.ts";
-import { adoptTarget, readConfig, writeConfig, type DeviceConfig } from "../device-config.ts";
+import { adoptTarget, readConfig, type DeviceConfig } from "../device-config.ts";
 import { DslEvaluator } from "../dsl/client.ts";
 import type { Diagnostic } from "../dsl/evaluate.ts";
 import { OpenProject } from "../projects.ts";
@@ -139,17 +139,6 @@ async function evaluate(): Promise<void> {
         set({ ir: undefined, diagnostics: result.diagnostics, warnings: [], evalMs: result.ms });
     }
     editor.showDiagnostics(get().diagnostics, get().warnings);
-}
-
-/** False if the source is not in a form that this can change. */
-export function changeConfig(config: DeviceConfig): boolean {
-    const source = writeConfig(editor.getSource(), config);
-    if (source === undefined) {
-        return false;
-    }
-    editor.setSource(source);
-    set({ config: readConfig(source) }); // now, for a second change before the evaluation
-    return true;
 }
 
 /* ---------------------------------------------------------------------------------------------------------------- */

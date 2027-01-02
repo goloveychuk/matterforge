@@ -37,6 +37,17 @@ export function readConfig(source: string): DeviceConfig {
     return { name: parse(literal("name")), board, radio: radio ?? (board && BOARDS[board].radios[0]) };
 }
 
+/** Where the board is in the text, and next to it the radio. Both 1-based. */
+export function findBoard(source: string): { line: number; column: number } | undefined {
+    const found = META.exec(source);
+    const board = found && FIELDS.board.exec(found[2]);
+    if (!board) {
+        return undefined;
+    }
+    const before = source.slice(0, found.index + found[1].length + board.index).split("\n");
+    return { line: before.length, column: before.at(-1)!.length + 1 };
+}
+
 /** `undefined`: the text is not in a form that this can change. */
 export function writeConfig(source: string, config: DeviceConfig): string | undefined {
     const found = META.exec(source);

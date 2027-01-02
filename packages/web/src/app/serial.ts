@@ -132,7 +132,7 @@ export async function factoryReset() {
     const { board } = workspace.get().config;
     const chip = TARGETS.find(t => board && t.chip === BOARDS[board].chip)?.chip;
     if (!chip) {
-        notify("Choose the board in Settings first", "warn");
+        notify("Set the board in device.ts first", "warn");
     } else if (link.port || (await choosePort())) {
         await flash(chip, async () => async () => [nvsEraseImage()]);
     }

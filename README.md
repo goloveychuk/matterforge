@@ -187,8 +187,8 @@ those that you need.
 The start page lists the devices and the boards that run them. A device opens with its code, what the code makes (endpoints,
 wiring, automations), **Install** and the USB logs. It is made for phones first: there, these are tabs.
 
-- **`board` and `radio` in `device.ts` choose the firmware**, `radio: "thread-mtd"` the one for Thread devices on batteries. The
-  Settings of a device change them in the code.
+- **`board` and `radio` in `device.ts` choose the firmware**, `radio: "thread-mtd"` the one for Thread devices on batteries. They
+  are only set there; a tap on them below the name of an open device leads to the line.
 - **Build debug** makes the same firmware with verbose logs, about 50 KB larger. After installing it over USB, the logs open.
 - **Install** over USB, over Matter (server mode) or as a file builds first if something changed.
 - In web only mode, devices are in the local storage of the browser, and their signing keys in its IndexedDB: export the keys.

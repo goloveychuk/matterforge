@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { adoptTarget, readConfig, writeConfig } from "../src/device-config.ts";
+import { adoptTarget, findBoard, readConfig, writeConfig } from "../src/device-config.ts";
 
 const device = (meta: string) => `import { boards, defineDevice } from "@matterforge/sdk";\nexport default defineDevice({${meta}}, dev => {\n    dev.gpioOut({ pin: 1, label: "board: boards.x, radio" });\n});\n`;
 
@@ -19,6 +19,12 @@ test("changes only what is asked for, and nothing outside of the first argument"
         device(' name: "K$& \\"1\\"", board: boards.esp32h2_devkit, radio: "thread-mtd", bridge: false '),
     );
     assert.equal(writeConfig(before, {}), before);
+});
+
+test("finds the board in the config, and not elsewhere in the text", () => {
+    assert.deepEqual(findBoard(device(' name: "lamp", board: boards.esp32c6_devkit ')), { line: 2, column: 45 });
+    assert.deepEqual(findBoard(device('\n    name: "h2",\n    board: boards.esp32h2_devkit,\n')), { line: 4, column: 5 });
+    assert.equal(findBoard("defineDevice(meta, setup)"), undefined);
 });
 
 test("adds a radio that was left out, and gives up on a config that is not written out", () => {

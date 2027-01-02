@@ -1,28 +1,13 @@
-/** What is set up once for a device: its board and radio, its product ID and its signing key. */
+/** What is set up once for a device and is not in its device.ts: the signing key and the product ID. */
 
 import { useState } from "react";
 import { onServer } from "../app/session.ts";
 import { useStore } from "../app/store.ts";
 import { ask, notify, notifyError } from "../app/ui.ts";
-import { changeConfig, importKeyBackup, MATTER_TEST_VENDOR_ID, newKey, setProductId, workspace } from "../app/workspace.ts";
+import { importKeyBackup, MATTER_TEST_VENDOR_ID, newKey, setProductId, workspace } from "../app/workspace.ts";
 import { backupKey } from "../storage/keys.ts";
 import { download, hex, toHex } from "../util/format.ts";
-import { BoardFields } from "./board-fields.tsx";
 import { Button, CopyButton, Notice, Section } from "./parts.tsx";
-
-function BoardAndRadio() {
-    const { board, radio } = useStore(workspace, s => s.config);
-    return (
-        <Section title="Board and radio">
-            <div className="card">
-                <p className="dim small">
-                    They are <code>board</code> and <code>radio</code> in device.ts, and choose the firmware.
-                </p>
-                <BoardFields board={board} radio={radio} onChange={config => changeConfig(config) || notify("device.ts is written in another way: change board and radio there", "warn")} />
-            </div>
-        </Section>
-    );
-}
 
 function ProductId() {
     const productId = useStore(workspace, s => s.productId);
@@ -123,7 +108,6 @@ function SigningKey() {
 export function Settings() {
     return (
         <>
-            <BoardAndRadio />
             <SigningKey />
             {!onServer && <ProductId />}
         </>

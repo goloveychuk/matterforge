@@ -1,12 +1,14 @@
 /** One open device. On a phone its five parts are tabs; in a wide window the code and the logs stay, next to one of the others. */
 
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { flushSync } from "react-dom";
 import { library, refreshLibrary } from "../app/library.ts";
 import { restartBoard, serial, toggleConsole } from "../app/serial.ts";
 import { settings, support } from "../app/session.ts";
 import { useStore } from "../app/store.ts";
 import { openList, openTab, sconsole, TABS, ui, type Tab } from "../app/ui.ts";
 import { editor, workspace } from "../app/workspace.ts";
+import { findBoard } from "../device-config.ts";
 import { webSerialHint } from "../serial/compat.ts";
 import { describeConfig } from "./board-fields.tsx";
 import { BuildButtons } from "./build.tsx";
@@ -53,6 +55,15 @@ function Code() {
             <Problems />
         </div>
     );
+}
+
+function showBoard() {
+    // Now, so that the editor is on the screen, and while the tap still counts for the keyboard of a phone
+    flushSync(() => openTab("code"));
+    const at = findBoard(editor.getSource());
+    if (at) {
+        editor.goTo(at.line, at.column);
+    }
 }
 
 const MIN_LOGS = 80;
@@ -192,7 +203,7 @@ export function Device({ name }: { name: string }) {
                     <h1>{config.name ?? name}</h1>
                     <div className="dim small">
                         {config.board && (
-                            <button type="button" className="link" title="board and radio in device.ts" onClick={() => openTab("settings")}>
+                            <button type="button" className="link" title="Show board and radio in device.ts" onClick={showBoard}>
                                 {describeConfig(config)}
                             </button>
                         )}

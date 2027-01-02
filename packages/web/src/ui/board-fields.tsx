@@ -1,4 +1,4 @@
-/** Chooses the board and radio of a device.ts. */
+/** Chooses the board and radio of a new device. After that, they are only in its device.ts. */
 
 import { useId } from "react";
 import type { Radio } from "../../../sdk/src/ir.ts";
