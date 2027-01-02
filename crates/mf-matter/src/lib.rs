@@ -113,6 +113,11 @@ impl Fabric {
         store::exists(dir)
     }
 
+    /// Whether there is a fabric with devices in `dir`.
+    pub fn has_devices(dir: &Path) -> bool {
+        store::has_devices(dir)
+    }
+
     /// Opens the fabric in `dir`, or creates one if there is none.
     pub fn open(dir: &Path) -> Result<Self> {
         Self::open_with(dir, TRIAL)
@@ -149,6 +154,12 @@ impl Fabric {
             .recv()
             .context("the Matter thread stopped")?
             .map(|()| fabric)
+    }
+
+    /// Tells this fabric from others in what a device says of its fabrics: they can have the same number and vendor.
+    pub fn root_public_key(&self) -> Result<Vec<u8>> {
+        let identity = self.store.identity()?.context("there is no fabric")?;
+        Ok(identity::public_key(&identity.root_cert)?)
     }
 
     /// The devices that joined or are to join, reachable or not.

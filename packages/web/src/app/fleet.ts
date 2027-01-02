@@ -1,9 +1,9 @@
-/** Boards on MatterForge's own Matter fabric, through the server. */
+/** Boards on the Matter fabric of Home Assistant or on MatterForge's own, through the server. */
 
 import { STEP_TITLES, type Step } from "../build/builder.ts";
-import { FabricError, type FabricNode, type NodeStatus, type PairingWindow } from "../ota/fabric.ts";
+import { FabricError, type FabricNode, type NodeId, type NodeStatus, type PairingWindow } from "../ota/fabric.ts";
 import { errorMessage } from "../util/format.ts";
-import { fabric, onServer } from "./session.ts";
+import { fabric, onServer, serverProjects } from "./session.ts";
 import { Store } from "./store.ts";
 import { ask, notify } from "./ui.ts";
 import { buildFor } from "./workspace.ts";
@@ -23,12 +23,12 @@ interface Fleet {
     nodes: readonly FabricNode[];
     loaded: boolean;
     problem: FabricError | undefined;
-    boards: Readonly<Record<number, BoardState>>;
+    boards: Readonly<Record<NodeId, BoardState>>;
 }
 
 export const fleet = new Store<Fleet>({ nodes: [], loaded: false, problem: undefined, boards: {} });
 
-function patch(id: number, state: Partial<BoardState>) {
+function patch(id: NodeId, state: Partial<BoardState>) {
     const { boards } = fleet.get();
     fleet.set({ boards: { ...boards, [id]: { ...boards[id], ...state } } });
 }
@@ -127,7 +127,25 @@ export async function pairBoard(code: string, name: string): Promise<void> {
     await load();
 }
 
-function forget(id: number): Partial<BoardState> {
+/** The board `node` runs the project. */
+export async function linkBoard(project: string, node: NodeId): Promise<void> {
+    await serverProjects.link(project, node);
+    await load();
+}
+
+/** From before Home Assistant sent the updates. */
+export async function leaveOldFabric(node: FabricNode) {
+    const { twin } = node;
+    if (!twin || !(await ask({ title: `Take ${node.name} off the MatterForge fabric?`, text: "Home Assistant sends its updates now. It stays there, and in its other apps.", yes: "Take it off" }))) {
+        return;
+    }
+    await run(node, "Leaving the MatterForge fabric…", async () => {
+        await fabric.remove(twin);
+        return { status: undefined };
+    });
+}
+
+function forget(id: NodeId): Partial<BoardState> {
     fleet.set({ nodes: fleet.get().nodes.filter(n => n.id !== id) });
     return { status: undefined, window: undefined };
 }

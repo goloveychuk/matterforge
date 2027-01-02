@@ -2,9 +2,8 @@
 
 import { useEffect, type ReactNode } from "react";
 import { fleet, isIdle, updateBoards, watchFleet } from "../app/fleet.ts";
-import { library } from "../app/library.ts";
 import { choosePort, factoryReset, installOverUsb, serial, setErase } from "../app/serial.ts";
-import { onServer, support } from "../app/session.ts";
+import { homeAssistant, onServer, support } from "../app/session.ts";
 import { useStore } from "../app/store.ts";
 import { ask, notify, notifyError } from "../app/ui.ts";
 import { canBuild, newPairingCode, workspace } from "../app/workspace.ts";
@@ -44,14 +43,17 @@ const useReady = () => useStore(workspace, s => canBuild(s) && !s.build?.running
 function OverMatter() {
     const project = useStore(workspace, s => s.project) ?? "";
     const debug = useStore(workspace, s => s.built?.target.debug);
-    const list = useStore(library, s => s.list);
     const nodes = useStore(fleet, s => s.nodes);
     const states = useStore(fleet, s => s.boards);
     const ready = useReady();
     useEffect(watchFleet, []);
-    const ours = nodes.filter(node => list?.find(p => p.name === project)?.nodes.includes(node.id));
+    const ours = nodes.filter(node => node.project === project);
+    const some = homeAssistant ? "Home Assistant sends the update, to Wi-Fi and Thread boards" : "Wi-Fi and Thread boards on the MatterForge fabric";
+    const none = homeAssistant
+        ? "No board in Home Assistant runs this yet. Install it over USB once, and pair it with Home Assistant."
+        : "No board on the MatterForge fabric runs this yet. Install it over USB once, or add a running board in the list of devices.";
     return (
-        <Way icon="mesh" title="Over Matter" text={ours.length ? "Wi-Fi and Thread boards on the MatterForge fabric" : "No board on the MatterForge fabric runs this yet. Install it over USB once, or add a running board in the list of devices."}>
+        <Way icon="mesh" title="Over Matter" text={ours.length ? some : none}>
             {ours.map(node => (
                 <BoardRow
                     key={node.id}

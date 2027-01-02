@@ -134,7 +134,9 @@ with fewer than 3 watchdog trips (or both logic slots are blank). If its logic f
 `esp_matter_ota_requestor_set_config()` before `esp_matter::start()`) strips the CSA `0x1BEEF11E` header, checks
 `PayloadSize` + SHA-256 `ImageDigest` and the CSA `SoftwareVersion == ota_seq`, and streams the payload into
 `mf_ota`. `MfConfigurationManager` reports `SoftwareVersion` = NVS `mf_ota/sw_ver` (last applied `ota_seq`, default
-1; the previous one again after a rollback, so controllers see it). A rejected update calls
+1; the previous one again after a rollback, so controllers see it). Firmware that was flashed over USB takes the
+`bundle_seq` of the logic that boots, whatever NVS still has: it runs in `ota_0` with `ota_seq` 1 in otadata, which the
+bootloader writes when it finds otadata empty, and no update ever gets. A rejected update calls
 `CancelImageUpdate()`, or the requestor would ignore further ones until its 6 h watchdog. `ProductID` for the envelope
 check = fctry `mf/product_id` (u16), else `CONFIG_DEVICE_PRODUCT_ID`. Basic Information keeps reporting `CONFIG_DEVICE_VENDOR_ID` /
 `CONFIG_DEVICE_PRODUCT_ID`, the IDs the example DAC / Certification Declaration cover.

@@ -1,0 +1,5 @@
+# Home Assistant 2026.10.4, and what it pins but does not ask for itself
+pytest-homeassistant-custom-component==0.13.375
+habluetooth==7.1.2
+matter-python-client==1.6.2
+matter-ble-proxy==0.7.1

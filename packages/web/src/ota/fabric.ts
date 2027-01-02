@@ -1,13 +1,15 @@
 /**
  * Client of `matterforge serve` (crates/mf-cli/src/serve.rs): devices on MatterForge's own Matter fabric. The server is
- * on the same origin, or behind the proxy of `node build.ts --serve`; the public site has none.
+ * on the same origin, or behind the proxy of `node build.ts --serve`; the public site has none. In Home Assistant, the
+ * devices are those of its Matter fabric (custom_components/matterforge/boards.py).
  */
 
 import { formatBytes } from "../util/format.ts";
 
 export interface PushStatus {
     id: number;
-    state: "waiting" | "downloading" | "installing" | "checking" | "done" | "rolledBack" | "failed";
+    /** building: only in Home Assistant. */
+    state: "building" | "waiting" | "downloading" | "installing" | "checking" | "done" | "rolledBack" | "failed";
     /** downloading: percent, rolledBack: the version that runs, failed: why. */
     detail: number | string | null;
     final: boolean;
@@ -16,12 +18,21 @@ export interface PushStatus {
     wholeBytes: number;
 }
 
+/** A number on our own fabric. Home Assistant has others. */
+export type NodeId = number | string;
+
 export interface FabricNode {
-    id: number;
+    id: NodeId;
     name: string;
     /** Not yet: it was flashed, and joins by itself once it is paired with another app. */
     joined: boolean;
     push: PushStatus | null;
+    /** What it runs, if that is known. */
+    project: string | null;
+    /** It is in Home Assistant, which also sends its updates. */
+    homeAssistant?: boolean;
+    /** The same board on our own fabric, from before Home Assistant sent the updates. */
+    twin?: number | null;
 }
 
 export interface PairedApp {
@@ -74,12 +85,12 @@ export class FabricClient {
     }
 
     nodes = () => this.call<FabricNode[]>("GET", "nodes");
-    status = (id: number) => this.call<NodeStatus>("GET", `nodes/${id}`);
+    status = (id: NodeId) => this.call<NodeStatus>("GET", `nodes/${id}`);
     pair = (code: string, name: string) => this.call<{ id: number; name: string }>("POST", "nodes", JSON.stringify({ code, name }));
     /** `forget`: only here, for a device that no longer exists. */
-    remove = (id: number, forget = false) => this.call<unknown>("DELETE", `nodes/${id}${forget ? "?forget=1" : ""}`);
-    openPairing = (id: number, minutes: number) => this.call<PairingWindow>("POST", `nodes/${id}/pairing`, JSON.stringify({ minutes }));
-    closePairing = (id: number) => this.call<unknown>("DELETE", `nodes/${id}/pairing`);
+    remove = (id: NodeId, forget = false) => this.call<unknown>("DELETE", `nodes/${id}${forget ? "?forget=1" : ""}`);
+    openPairing = (id: NodeId, minutes: number) => this.call<PairingWindow>("POST", `nodes/${id}/pairing`, JSON.stringify({ minutes }));
+    closePairing = (id: NodeId) => this.call<unknown>("DELETE", `nodes/${id}/pairing`);
 
     async call<T>(method: string, path: string, body?: BodyInit): Promise<T> {
         const res = await this.#request(method, path, body);
@@ -115,6 +126,8 @@ export class FabricClient {
 
 export function describePush(push: PushStatus): string {
     switch (push.state) {
+        case "building":
+            return "building the update…";
         case "waiting":
             return "waiting for the device to fetch it…";
         case "downloading":

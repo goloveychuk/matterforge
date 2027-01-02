@@ -30,8 +30,3 @@ export async function createProject(template: DeviceTemplate, config: DeviceConf
     await refreshLibrary();
     return name;
 }
-
-export async function linkBoard(project: string, node: number): Promise<void> {
-    await projects.link(project, node);
-    await refreshLibrary();
-}

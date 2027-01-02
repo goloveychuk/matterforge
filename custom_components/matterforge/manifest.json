@@ -1,6 +1,7 @@
 {
   "domain": "matterforge",
   "name": "MatterForge",
+  "after_dependencies": ["matter"],
   "codeowners": ["@goloveychuk"],
   "config_flow": true,
   "dependencies": ["frontend", "http", "panel_custom"],

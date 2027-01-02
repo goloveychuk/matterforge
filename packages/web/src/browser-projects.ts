@@ -7,7 +7,6 @@ import type { DeviceTemplate } from "./templates/index.ts";
 interface Saved {
     source: string;
     modified: number;
-    nodes: number[];
 }
 
 /** One entry for each project, so that two tabs with different ones never write over each other. */
@@ -64,7 +63,7 @@ export class BrowserProjects implements ProjectStore {
                 for (let i = 2; this.#load(name); i++) {
                     name = `${template.id}-${i}`;
                 }
-                this.#save(name, { source: adopted, modified: Date.now(), nodes: [] });
+                this.#save(name, { source: adopted, modified: Date.now() });
             }
             this.#storage.removeItem(OLD_SOURCE + template.id);
         }
@@ -80,7 +79,7 @@ export class BrowserProjects implements ProjectStore {
         if (this.#load(name)) {
             throw new Error(`there is a device "${name}" already`);
         }
-        this.#save(name, { source, modified: Date.now(), nodes: [] });
+        this.#save(name, { source, modified: Date.now() });
         return this.read(name);
     }
 
@@ -100,15 +99,5 @@ export class BrowserProjects implements ProjectStore {
 
     async remove(name: string): Promise<void> {
         this.#storage.removeItem(PROJECT + name);
-    }
-
-    async link(name: string, node: number): Promise<void> {
-        this.#find(name);
-        for (const { name: other, ...project } of this.#all()) {
-            const nodes = project.nodes.filter(n => n !== node);
-            if (other === name || nodes.length !== project.nodes.length) {
-                this.#save(other, { ...project, nodes: other === name ? [...nodes, node] : nodes });
-            }
-        }
     }
 }

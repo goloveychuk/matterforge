@@ -8,6 +8,7 @@
 
 #define SLOT_SIZE 0x10000
 #define MAX_KEYS  48
+#define SECTOR    4096
 
 typedef struct {
     char name[32]; /* namespace/key, "" = free */
@@ -19,13 +20,16 @@ static struct {
     entry_t nvs[MAX_KEYS];
     uint8_t logic[2][SLOT_SIZE];
     uint8_t ota[2][IDF_OTA_SIZE];
-    int boot;
-    esp_ota_img_states_t state[2];
+    union {
+        esp_ota_select_entry_t entry;
+        uint8_t sector[SECTOR];
+    } otadata[2];
 } *s_flash;
 static esp_partition_t s_logic[2];
 static esp_partition_t s_ota[2];
+static esp_partition_t s_otadata;
 static size_t s_written;
-static int s_next_boot = -1; /* of this boot, for the next one */
+static int s_running;
 static esp_reset_reason_t s_reset;
 
 void idf_erase_all(void)
@@ -35,8 +39,8 @@ void idf_erase_all(void)
     memset(s_flash->nvs, 0, sizeof(s_flash->nvs));
     memset(s_flash->logic, 0xFF, sizeof(s_flash->logic));
     memset(s_flash->ota, 0xFF, sizeof(s_flash->ota));
-    s_flash->boot = 0;
-    s_flash->state[0] = s_flash->state[1] = ESP_OTA_IMG_UNDEFINED;
+    memset(s_flash->otadata, 0xFF, sizeof(s_flash->otadata));
+    s_otadata = (esp_partition_t){.size = 2 * SECTOR, .label = "otadata", .data = s_flash->otadata[0].sector};
     for (int i = 0; i < 2; i++) {
         s_ota[i] = (esp_partition_t){.subtype = i ? ESP_PARTITION_SUBTYPE_APP_OTA_1 : ESP_PARTITION_SUBTYPE_APP_OTA_0,
                                      .size = IDF_OTA_SIZE,
@@ -51,24 +55,59 @@ uint8_t *idf_ota(int i)
     return s_flash->ota[i];
 }
 
+void idf_flash_usb(const void *firmware, size_t firmware_len, const void *logic, size_t logic_len)
+{
+    memcpy(s_flash->ota[0], firmware, firmware_len);
+    memcpy(s_flash->logic[0], logic, logic_len);
+    memset(s_flash->otadata, 0xFF, sizeof(s_flash->otadata));
+}
+
+static esp_ota_select_entry_t *otadata(int i)
+{
+    return &s_flash->otadata[i].entry;
+}
+
+static bool has_record(int i)
+{
+    return otadata(i)->ota_seq != UINT32_MAX;
+}
+
+/* bootloader_common_get_active_otadata() */
+static int active_otadata(void)
+{
+    int active = -1;
+    for (int i = 0; i < 2; i++) {
+        uint32_t state = otadata(i)->ota_state;
+        if (!has_record(i) || state == ESP_OTA_IMG_INVALID || state == ESP_OTA_IMG_ABORTED) continue;
+        if (active < 0 || otadata(i)->ota_seq > otadata(active)->ota_seq) active = i;
+    }
+    return active;
+}
+
+/* bootloader_utility_get_selected_boot_partition() and set_actual_ota_seq() */
+static int bootloader(void)
+{
+    for (int i = 0; i < 2; i++) {
+        if (otadata(i)->ota_state == ESP_OTA_IMG_PENDING_VERIFY) otadata(i)->ota_state = ESP_OTA_IMG_ABORTED;
+    }
+    int active = active_otadata();
+    if (active < 0) {
+        if (!has_record(0) && !has_record(1))
+            *otadata(0) = (esp_ota_select_entry_t){.ota_seq = 1, .ota_state = ESP_OTA_IMG_VALID};
+        return 0;
+    }
+    if (otadata(active)->ota_state == ESP_OTA_IMG_NEW) otadata(active)->ota_state = ESP_OTA_IMG_PENDING_VERIFY;
+    return (int)((otadata(active)->ota_seq - 1) % 2);
+}
+
 int idf_boot(esp_reset_reason_t why, int (*app)(void))
 {
-    esp_ota_img_states_t *state = &s_flash->state[s_flash->boot];
-    if (*state == ESP_OTA_IMG_NEW) {
-        *state = ESP_OTA_IMG_PENDING_VERIFY;
-    } else if (*state == ESP_OTA_IMG_PENDING_VERIFY) {
-        *state = ESP_OTA_IMG_ABORTED;
-        s_flash->boot = 1 - s_flash->boot;
-    }
+    s_running = bootloader();
     fflush(NULL);
     pid_t pid = fork();
     if (pid == 0) {
         s_reset = why;
         int failures = app();
-        if (s_next_boot >= 0) {
-            s_flash->boot = s_next_boot;
-            s_flash->state[s_next_boot] = ESP_OTA_IMG_NEW;
-        }
         fflush(NULL);
         _exit(failures ? 1 : 0);
     }
@@ -132,7 +171,7 @@ esp_err_t nvs_erase_key(nvs_handle_t h, const char *key)
 
 const esp_partition_t *esp_partition_find_first(esp_partition_type_t type, esp_partition_subtype_t sub, const char *label)
 {
-    (void)type, (void)sub;
+    if (type == ESP_PARTITION_TYPE_DATA && sub == ESP_PARTITION_SUBTYPE_DATA_OTA) return &s_otadata;
     return !strcmp(label, "logic_a") ? &s_logic[0] : !strcmp(label, "logic_b") ? &s_logic[1] : NULL;
 }
 
@@ -165,19 +204,23 @@ esp_err_t esp_partition_mmap(const esp_partition_t *p, size_t off, size_t len, i
 
 const esp_partition_t *esp_ota_get_running_partition(void)
 {
-    return &s_ota[s_flash->boot];
+    return &s_ota[s_running];
 }
 
 const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *from)
 {
     (void)from;
-    return &s_ota[1 - s_flash->boot];
+    return &s_ota[1 - s_running];
 }
 
 esp_err_t esp_ota_get_state_partition(const esp_partition_t *p, esp_ota_img_states_t *state)
 {
-    *state = s_flash->state[p - s_ota];
-    return ESP_OK;
+    for (int i = 0; i < 2; i++) {
+        if (!has_record(i) || (otadata(i)->ota_seq - 1) % 2 != (uint32_t)(p - s_ota)) continue;
+        *state = (esp_ota_img_states_t)otadata(i)->ota_state;
+        return ESP_OK;
+    }
+    return ESP_ERR_NOT_FOUND;
 }
 
 esp_err_t esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t *h)
@@ -185,6 +228,7 @@ esp_err_t esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t 
     (void)size;
     *h = (int)(p - s_ota);
     s_written = 0;
+    memset(s_flash->otadata[1 - active_otadata()].sector, 0xFF, SECTOR); /* esp_ota_invalidate_inactive_ota_data_slot() */
     return ESP_OK;
 }
 
@@ -209,13 +253,16 @@ esp_err_t esp_ota_abort(esp_ota_handle_t h)
 
 esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p)
 {
-    s_next_boot = (int)(p - s_ota);
+    int active = active_otadata();
+    uint32_t seq = (uint32_t)(p - s_ota) + 1;
+    while (seq < otadata(active)->ota_seq) seq += 2;
+    *otadata(1 - active) = (esp_ota_select_entry_t){.ota_seq = seq, .ota_state = ESP_OTA_IMG_NEW};
     return ESP_OK;
 }
 
 esp_err_t esp_ota_mark_app_valid_cancel_rollback(void)
 {
-    s_flash->state[s_flash->boot] = ESP_OTA_IMG_VALID;
+    otadata(active_otadata())->ota_state = ESP_OTA_IMG_VALID;
     return ESP_OK;
 }
 

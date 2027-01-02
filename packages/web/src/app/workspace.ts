@@ -6,6 +6,7 @@ import { WasmBuilder } from "../build/wasm-builder.ts";
 import { adoptTarget, readConfig, type DeviceConfig } from "../device-config.ts";
 import { DslEvaluator } from "../dsl/client.ts";
 import type { Diagnostic } from "../dsl/evaluate.ts";
+import type { NodeId } from "../ota/fabric.ts";
 import { OpenProject } from "../projects.ts";
 import {
     generateProjectKey,
@@ -321,7 +322,7 @@ export const canBuild = (s: Workspace) => !!s.project && (onServer || (!!s.ir &&
 
 /** Server mode: a board that gets the build as an update, and who wants to know how it goes. */
 interface Receiver {
-    node: number;
+    node: NodeId;
     show: ShowSteps;
 }
 
@@ -362,7 +363,7 @@ interface Made {
     from: Built["from"];
 }
 
-async function buildOnServer(project: OpenProject, debug: boolean, show: ShowSteps, node?: number): Promise<Made> {
+async function buildOnServer(project: OpenProject, debug: boolean, show: ShowSteps, node?: NodeId): Promise<Made> {
     const key = await ensureKey();
     await project.flush();
     // An edit from now on makes the build stale, also if it is saved before the server reads the file

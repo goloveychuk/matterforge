@@ -69,6 +69,9 @@ typedef struct {
 
 /* Loads sw_ver / max_seq / product_id and resolves a firmware rollback of a previous apply. After mf_logic_init. */
 esp_err_t mf_ota_init(void);
+/* With the bundle_seq of the logic that boots, after mf_ota_init() and before Matter starts. Firmware that was flashed
+ * over USB has no version of its own, and NVS can still have the one from before: it takes that of its logic. */
+void mf_ota_logic_selected(uint64_t bundle_seq);
 
 /* Opens the single OTA session. `expected_len` = total payload bytes (Matter PayloadSize). */
 esp_err_t mf_ota_begin(size_t expected_len, const char **err);
@@ -84,7 +87,8 @@ void mf_ota_abort(void);
 /* ota_seq of the open session once its header was validated, else 0. */
 uint32_t mf_ota_session_seq(void);
 
-/* Version of the last applied update that was not rolled back (Matter BasicInformation SoftwareVersion), never 0. */
+/* Version of the last applied update that was not rolled back, or of what was flashed over USB since (Matter
+ * BasicInformation SoftwareVersion), never 0. */
 uint32_t mf_ota_get_sw_ver(void);
 /* fctry mf/product_id, else CONFIG_DEVICE_PRODUCT_ID. */
 uint16_t mf_ota_get_product_id(void);

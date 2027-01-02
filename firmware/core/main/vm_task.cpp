@@ -83,14 +83,20 @@ static esp_err_t start_bundle(int slot, const mf_logic_view_t *view, char *msg, 
     return ESP_OK;
 }
 
-static void boot_load(void)
+/* Notifies `starter` once the logic is selected */
+static void boot_load(TaskHandle_t starter)
 {
     char msg[160];
     for (int attempt = 0; attempt < MF_LOGIC_SLOT_COUNT; attempt++) {
         int slot;
         mf_logic_view_t view;
         const char *err = NULL;
-        if (mf_logic_select_boot(&slot, &view, &err) != ESP_OK) {
+        esp_err_t selected = mf_logic_select_boot(&slot, &view, &err);
+        if (attempt == 0) {
+            if (selected == ESP_OK) mf_ota_logic_selected(view.bundle_seq);
+            xTaskNotifyGive(starter);
+        }
+        if (selected != ESP_OK) {
             ESP_LOGW(TAG, "no runnable logic bundle (%s): Core idles until an update",
                      err ? err : "?");
             break;
@@ -135,9 +141,9 @@ static void watchdog_rollback(void)
     mf_logic_unmap(bad);
 }
 
-static void vm_task(void *)
+static void vm_task(void *starter)
 {
-    boot_load();
+    boot_load(static_cast<TaskHandle_t>(starter));
     mf_event_t ev;
     for (;;) {
         int64_t next = mf_vm_timer_next_due_us();
@@ -162,7 +168,9 @@ void vm_task_start(void)
     static uint8_t storage[VM_QUEUE_LEN * sizeof(mf_event_t)];
     if (!g_vm_queue) g_vm_queue = xQueueCreateStatic(VM_QUEUE_LEN, sizeof(mf_event_t), storage, &q);
     /* 8 KB: boot-time Ed25519 verification runs here before the VM starts */
-    xTaskCreate(vm_task, "vm_task", 8192, nullptr, 4, nullptr);
+    if (xTaskCreate(vm_task, "vm_task", 8192, xTaskGetCurrentTaskHandle(), 4, nullptr) != pdPASS) return;
+    /* Its priority alone is no guarantee: erasing flash lets others run */
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 }
 
 int vm_running_slot(int64_t *loaded_at_us)

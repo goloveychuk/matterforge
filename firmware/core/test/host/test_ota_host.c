@@ -6,6 +6,7 @@
  *   - MTLG header, Section 1 cluster and signature checks (mf_logic_check_image[_ex])
  *   - whole updates and deltas through the real mf_ota.c and logic_slots.c on simulated flash (stub/idf.c), where every
  *     boot is a process of its own: what is in flash afterwards, and firmware, logic and SoftwareVersion after a rollback
+ *     and after a flash over USB
  *
  *   firmware/core/test/host/run.sh
  */
@@ -413,7 +414,8 @@ static blob_t load(const char *name)
 }
 
 static int g_slot;
-static uint32_t g_expect_seq, g_expect_ver;
+static uint64_t g_expect_seq;
+static uint32_t g_expect_ver;
 static blob_t g_payload;
 static size_t g_chunk;
 static const char *g_refusal; /* part of the error, NULL = accepted */
@@ -428,6 +430,7 @@ static void start_device(void)
     CHECK(mf_logic_init() == ESP_OK);
     CHECK(mf_ota_init() == ESP_OK);
     esp_err_t selected = mf_logic_select_boot(&g_slot, &view, &err);
+    if (selected == ESP_OK) mf_ota_logic_selected(view.bundle_seq);
     CHECK((selected == ESP_OK ? view.bundle_seq : 0) == g_expect_seq);
     CHECK(mf_ota_get_sw_ver() == g_expect_ver);
 }
@@ -517,8 +520,21 @@ static int app_update_on_trial(void)
     return g_failures;
 }
 
+/* The power fails in the middle of a download */
+static int app_cut_off(void)
+{
+    const char *err;
+    size_t used;
+    bool more;
+    start_device();
+    confirm();
+    CHECK(mf_ota_begin(g_payload.len, &err) == ESP_OK);
+    CHECK(mf_ota_write(g_payload.data, g_payload.len / 2, &used, &more, &err) == ESP_OK);
+    return g_failures;
+}
+
 /* `seq` is the logic that must run after this boot (0 = none), `ver` the version that must be reported */
-static void boot(esp_reset_reason_t why, int (*app)(void), uint32_t seq, uint32_t ver)
+static void boot(esp_reset_reason_t why, int (*app)(void), uint64_t seq, uint32_t ver)
 {
     g_expect_seq = seq;
     g_expect_ver = ver;
@@ -636,12 +652,82 @@ static void test_rollback(blob_t base)
     printf("firmware, logic and SoftwareVersion go back together OK\n");
 }
 
+static void flash_usb(blob_t firmware, uint64_t seq)
+{
+    const uint32_t on_off[] = {0x0006};
+    uint8_t mtlg[512];
+    idf_flash_usb(firmware.data, firmware.len, mtlg, build_mtlg(mtlg, seq, on_off, 1));
+}
+
+/* Downloads, and with `app_update` also applies, an update while `runs` / `ver` is on the device */
+static void update(int (*app)(void), blob_t firmware, uint32_t seq, bool with_logic, uint32_t runs, uint32_t ver)
+{
+    const uint32_t on_off[] = {0x0006};
+    uint8_t mtlg[512];
+    size_t n = with_logic ? build_mtlg(mtlg, seq, on_off, 1) : 0;
+    g_payload.data = malloc(MF_OTA_HEADER_LEN + firmware.len + n);
+    g_payload.len = build_envelope(g_payload.data, with_logic ? "MFOT" : "MFFW", seq, firmware.data,
+                                   (uint32_t)firmware.len, mtlg, (uint32_t)n, 1u << mf_cluster_canonical_bit(0x0006));
+    boot(ESP_RST_SW, app, runs, ver);
+    free(g_payload.data);
+}
+
+static void test_usb(blob_t base)
+{
+    g_chunk = 1024;
+    new_device(base);
+    flash_usb(base, 20);
+    boot(ESP_RST_SW, app_healthy, 20, 20);
+    boot(ESP_RST_SW, app_idle, 20, 20);
+
+    /* An update that is rolled back leaves the flashed version, one that works has its own */
+    update(app_update, base, 30, true, 20, 20);
+    boot(ESP_RST_SW, app_idle, 30, 30);
+    boot(ESP_RST_PANIC, app_idle, 20, 20);
+    boot(ESP_RST_SW, app_idle, 20, 20);
+    update(app_update, base, 40, true, 20, 20);
+    boot(ESP_RST_SW, app_healthy, 40, 40);
+
+    /* An older build over a newer one */
+    flash_usb(base, 10);
+    boot(ESP_RST_SW, app_healthy, 10, 10);
+    boot(ESP_RST_SW, app_idle, 10, 10);
+
+    /* Over an update that never booted: it looks like one that was rolled back */
+    update(app_update, base, 50, true, 10, 10);
+    flash_usb(base, 45);
+    boot(ESP_RST_SW, app_healthy, 45, 45);
+    boot(ESP_RST_SW, app_idle, 45, 45);
+
+    /* Firmware alone has another version than the logic, in either partition, also after a download that came to nothing
+     * and took the otadata of the other partition with it */
+    update(app_update, base, 60, false, 45, 45);
+    boot(ESP_RST_SW, app_healthy, 45, 60);
+    update(app_cut_off, base, 70, true, 45, 60);
+    boot(ESP_RST_SW, app_idle, 45, 60);
+    update(app_update, base, 80, false, 45, 60);
+    boot(ESP_RST_SW, app_healthy, 45, 80);
+    update(app_cut_off, base, 90, true, 45, 80);
+    boot(ESP_RST_SW, app_idle, 45, 80);
+
+    /* No logic, or none with a version that Matter can report */
+    new_device(base);
+    nvs_set_u32("mf_ota", "sw_ver", 7);
+    boot(ESP_RST_SW, app_idle, 0, 7);
+    flash_usb(base, 0);
+    boot(ESP_RST_SW, app_idle, 0, 7);
+    flash_usb(base, (1ull << 32) + 5);
+    boot(ESP_RST_SW, app_idle, (1ull << 32) + 5, 7);
+    printf("SoftwareVersion after a USB flash, and after updates on top of it OK\n");
+}
+
 static void test_device(void)
 {
     blob_t base = load("base.bin"), whole = load("update.mfot"), delta = load("update.mfd1");
     test_delta(base, whole, delta);
     test_refusals(base, delta);
     test_rollback(base);
+    test_usb(base);
     free(base.data);
     free(whole.data);
     free(delta.data);

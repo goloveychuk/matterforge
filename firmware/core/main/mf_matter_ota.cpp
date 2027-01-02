@@ -2,7 +2,8 @@
  * Matter side of the unified OTA engine:
  *
  *   MfConfigurationManager  BasicInformation SoftwareVersion(String) = mf_ota sw_ver (NVS mf_ota/sw_ver, never 0),
- *                           so every update advances the version DefaultOTARequestor reports.
+ *                           so every update advances the version DefaultOTARequestor reports. After a USB flash it is
+ *                           the bundle_seq of the logic, known once vm_task_start() returns.
  *   MfOtaImageProcessor     strips the CSA 0x1BEEF11E header (OTAImageHeaderParser), checks PayloadSize + SHA-256
  *                           ImageDigest, and streams the payload into mf_ota_begin/write/finalize/apply. Unlike the
  *                           stock ESP32 OTAImageProcessorImpl it never writes an unsigned 0xE9 image.

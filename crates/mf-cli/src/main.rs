@@ -8,6 +8,7 @@ mod project;
 mod projects;
 mod sdks;
 mod serve;
+mod versions;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;

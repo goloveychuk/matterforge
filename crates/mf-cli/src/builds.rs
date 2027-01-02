@@ -7,11 +7,13 @@ use std::time::Instant;
 
 use anyhow::{anyhow, ensure, Context, Result};
 use mf_build::{Build, Report, Request};
+use mf_bundle::MatterOtaOptions;
 use mf_js::{ModuleResolver, SdkSource};
 use serde::Serialize;
 
 use crate::projects::Projects;
 use crate::sdks::Sdks;
+use crate::versions::Versions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +61,8 @@ pub struct File {
 pub struct Job {
     pub id: u64,
     pub target: String,
+    /// What a device that runs it reports. Known once the build has it.
+    pub version: Option<u32>,
     pub finished: bool,
     pub error: Option<String>,
     steps: Vec<Step>,
@@ -66,6 +70,13 @@ pub struct Job {
     report: Option<Report>,
     files: Vec<File>,
     total_ms: u64,
+}
+
+/// What a board says about itself.
+pub struct Receiver {
+    pub vendor_id: u16,
+    pub product_id: u16,
+    pub version: u32,
 }
 
 #[derive(Default)]
@@ -162,6 +173,7 @@ impl Builds {
         steps: &Steps<'_>,
     ) -> Result<()> {
         let inputs = projects.build_inputs(project)?;
+        self.update(project, |job| job.version = Some(inputs.sequence));
         let out = self.dir.join(project);
         std::fs::create_dir_all(&out).with_context(|| out.display().to_string())?;
 
@@ -266,6 +278,9 @@ impl Builds {
                 entry.job.report = Some(firmware.report);
                 entry.build = Some(Arc::new(build));
             }
+            if let Err(e) = projects.versions.add(inputs.sequence, project) {
+                log::warn!("boards with this build have to be linked by hand: {e:#}");
+            }
             Ok(((), detail))
         })?;
         if let Some(send) = send {
@@ -283,6 +298,50 @@ impl Builds {
         job.files.iter().find(|file| file.name == name)?;
         let path = self.dir.join(project).join(name);
         Some(std::fs::read(&path).with_context(|| path.display().to_string()))
+    }
+
+    /// The `update.ota` of a build for boards that run exactly `receiver.version`, as a delta or whole. `None`: there is
+    /// no delta. All our boards have the same product, so the version is what keeps it from the others.
+    pub fn update_for(
+        &self,
+        versions: &Versions,
+        project: &str,
+        id: u64,
+        receiver: &Receiver,
+        delta: bool,
+    ) -> Result<Option<Vec<u8>>> {
+        let file = self.file(project, id, "update.ota");
+        let file = file.context("that build is gone: build it again")??;
+        let whole = mf_bundle::parse_matter_ota(&file)?;
+        let (version, running) = (whole.header.software_version, receiver.version);
+        ensure!(
+            version > running,
+            "the board runs version {running} and only accepts newer ones, not {version}"
+        );
+        let payload = if delta {
+            let base = versions.firmware(running);
+            let Some(base) = base.filter(|base| mf_bundle::takes_delta(base)) else {
+                return Ok(None);
+            };
+            let delta = mf_bundle::make_delta(&base, &whole.payload)?;
+            if delta.len() >= whole.payload.len() {
+                return Ok(None);
+            }
+            delta
+        } else {
+            whole.payload
+        };
+        let options = MatterOtaOptions {
+            min_applicable_version: Some(running),
+            max_applicable_version: Some(running),
+            ..MatterOtaOptions::new(
+                receiver.vendor_id,
+                receiver.product_id,
+                version,
+                &whole.header.software_version_string,
+            )
+        };
+        Ok(Some(mf_bundle::pack_matter_ota(&payload, &options)?))
     }
 
     /// The last build, if it is still that one.
@@ -340,5 +399,68 @@ impl Steps<'_> {
                 Err(e)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::versions::tests::firmware;
+
+    #[test]
+    fn an_update_fits_only_boards_with_the_version_it_was_made_for() {
+        let dir = std::env::temp_dir().join(format!("mf-builds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let builds = Builds::new(Sdks::open(None, &dir).unwrap(), None, &dir);
+        let versions = Versions::open(&dir.join("firmware"));
+        versions.set_firmware(50, "lamp", &firmware(1)).unwrap();
+
+        let payload = firmware(2);
+        let options = MatterOtaOptions::new(1, 2, 60, "60");
+        let file = mf_bundle::pack_matter_ota(&payload, &options).unwrap();
+        std::fs::create_dir_all(dir.join("builds/lamp")).unwrap();
+        std::fs::write(dir.join("builds/lamp/update.ota"), &file).unwrap();
+        let id = builds.start("lamp").unwrap();
+        builds.update("lamp", |job| {
+            job.files = vec![File {
+                name: "update.ota".into(),
+                bytes: file.len() as u64,
+                offset: None,
+            }]
+        });
+        let update = |version: u32, delta: bool| {
+            let receiver = Receiver {
+                vendor_id: 0xFFF1,
+                product_id: 0x8000,
+                version,
+            };
+            let file = builds.update_for(&versions, "lamp", id, &receiver, delta);
+            file.map(|file| file.map(|file| mf_bundle::parse_matter_ota(&file).unwrap()))
+        };
+
+        let whole = update(50, false).unwrap().unwrap();
+        assert_eq!(whole.payload, payload);
+        let header = &whole.header;
+        assert_eq!(
+            (header.min_applicable_version, header.max_applicable_version),
+            (Some(50), Some(50))
+        );
+        assert_eq!(
+            (header.vendor_id, header.product_id, header.software_version),
+            (0xFFF1, 0x8000, 60)
+        );
+
+        let delta = update(50, true).unwrap().unwrap();
+        assert!(delta.payload.len() < payload.len());
+        assert_eq!(
+            mf_bundle::apply_delta(&firmware(1), &delta.payload).unwrap(),
+            payload
+        );
+        assert_eq!(delta.header.max_applicable_version, Some(50));
+
+        assert!(update(1, true).unwrap().is_none(), "unknown firmware");
+        assert!(update(1, false).unwrap().is_some());
+        assert!(update(60, false).is_err(), "not newer");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -31,5 +31,5 @@ CONFIG_CUSTOM_COMMISSIONABLE_DATA_PROVIDER=y
 CONFIG_CUSTOM_DEVICE_INSTANCE_INFO_PROVIDER=y
 
 # Unified OTA (mf_ota): Matter BasicInformation SoftwareVersion is the signed monotonic ota_seq kept in NVS
-# (mf_ota/sw_ver, default 1); the compile-time number below only seeds builds that never received an update.
+# (mf_ota/sw_ver, default 1), or the bundle_seq of the logic after a USB flash; the number below is not reported.
 CONFIG_DEVICE_SOFTWARE_VERSION_NUMBER=1

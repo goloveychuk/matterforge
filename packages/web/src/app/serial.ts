@@ -7,8 +7,7 @@ import { SerialLink } from "../serial/link.ts";
 import { TARGETS, type Mcu } from "../targets.ts";
 import type { Onboarding } from "../ui/console.ts";
 import { errorMessage, formatBytes } from "../util/format.ts";
-import { refreshLibrary } from "./library.ts";
-import { onServer, server, settings } from "./session.ts";
+import { homeAssistant, onServer, server, settings } from "./session.ts";
 import { Store } from "./store.ts";
 import { log, notify, notifyError, openTab, sconsole } from "./ui.ts";
 import { ensureBuilt, workspace, type Built } from "./workspace.ts";
@@ -106,10 +105,9 @@ export async function installOverUsb() {
     if (!done) {
         return;
     }
-    if (node !== undefined) {
-        void refreshLibrary();
+    if (node !== undefined || homeAssistant) {
         void server.flashed(project, built, node).catch(err => log(`the first update of the board will not be a delta: ${errorMessage(err)}`, "warn"));
-        log("pair the board with Home Assistant or Apple Home: it then also joins the MatterForge fabric by itself");
+        log(homeAssistant ? "pair the board with Home Assistant: it then shows up here" : "pair the board with Home Assistant or Apple Home: it then also joins the MatterForge fabric by itself");
     }
     if (built.target.debug && serial.get().state !== "monitoring") {
         openTab("logs");
@@ -117,7 +115,7 @@ export async function installOverUsb() {
     }
 }
 
-/** The factory data that makes a board join the fabric by itself. No other file has that key. */
+/** The factory data that makes a board join the fabric by itself. No other file has that key. Nothing in Home Assistant. */
 async function joinFabric(project: string, built: Built, mac: string) {
     try {
         return await server.prepareBoard(project, built, mac);

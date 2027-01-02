@@ -17,8 +17,8 @@ use mf_matter::{Fabric, Node, NodeId, PushId, PushState};
 use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server};
 
-use crate::builds::Builds;
-use crate::projects::Projects;
+use crate::builds::{Builds, Receiver};
+use crate::projects::{HomeAssistantBoard, Projects};
 use crate::sdks::Sdks;
 
 const MAX_BODY: u64 = 1 << 20;
@@ -52,6 +52,10 @@ pub struct ServeArgs {
     /// For what can be made again: SDKs and builds (default: ~/.matterforge/cache).
     #[arg(long)]
     cache: Option<PathBuf>,
+    /// Home Assistant has the boards on its Matter fabric, and sends them what is built here. Boards that are flashed do not
+    /// join ours, which is only used if it has devices from before.
+    #[arg(long)]
+    home_assistant: bool,
     /// Stop when standard input closes, so that the server never outlives the program that started it.
     #[arg(long)]
     exit_with_stdin: bool,
@@ -88,9 +92,13 @@ pub fn run(args: ServeArgs) -> Result<()> {
         Some(cache) => cache,
         None => crate::fabric::home()?.join("cache"),
     };
-    let projects = Projects::open(&args.projects)?;
+    let projects = Projects::open(&args.projects, &cache)?;
     let builds = Builds::new(Sdks::open(args.sdks.as_deref(), &cache)?, args.ld, &cache);
-    let fabric = Fabric::open(&dir)?;
+    let fabric = if !args.home_assistant || Fabric::has_devices(&dir) {
+        Some(Fabric::open(&dir)?)
+    } else {
+        None
+    };
     let token = token(&dir)?;
     let server = Server::http((Ipv4Addr::LOCALHOST, args.port))
         .map_err(|e| anyhow!("listening on port {}: {e}", args.port))?;
@@ -107,6 +115,7 @@ pub fn run(args: ServeArgs) -> Result<()> {
 
     let api = Arc::new(Api {
         fabric,
+        boards_join: !args.home_assistant,
         token,
         web,
         projects,
@@ -123,6 +132,7 @@ pub fn run(args: ServeArgs) -> Result<()> {
 
 /// The same after a restart, so that an open page keeps working.
 fn token(dir: &Path) -> Result<String> {
+    std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
     let path = dir.join(TOKEN_FILE);
     if let Ok(token) = std::fs::read_to_string(&path) {
         if token.trim().len() == 32 {
@@ -145,7 +155,9 @@ fn token(dir: &Path) -> Result<String> {
 }
 
 struct Api {
-    fabric: Fabric,
+    fabric: Option<Fabric>,
+    /// Boards that are flashed join the fabric.
+    boards_join: bool,
     token: String,
     web: Option<PathBuf>,
     projects: Projects,
@@ -180,6 +192,20 @@ impl Reply {
 
     fn error(status: u16, message: impl std::fmt::Display) -> Self {
         Self::json(status, &json!({ "error": message.to_string() }))
+    }
+}
+
+impl Reply {
+    fn file(file: Option<Result<Vec<u8>>>, missing: &str) -> Self {
+        match file {
+            Some(Ok(body)) => Self {
+                status: 200,
+                content_type: "application/octet-stream",
+                body,
+            },
+            Some(Err(e)) => Self::error(502, format!("{e:#}")),
+            None => Self::error(404, missing),
+        }
     }
 }
 
@@ -243,15 +269,13 @@ impl Api {
                 .parse()
                 .ok()
                 .and_then(|id| self.builds.file(project, id, name));
-            return match file {
-                Some(Ok(body)) => Reply {
-                    status: 200,
-                    content_type: "application/octet-stream",
-                    body,
-                },
-                Some(Err(e)) => Reply::error(502, format!("{e:#}")),
-                None => Reply::error(404, "that build is gone: build it again"),
-            };
+            return Reply::file(file, "that build is gone: build it again");
+        }
+        if let (Method::Get, ["projects", project, "build", id, "for", running, kind]) =
+            (call.method, &route.split('/').collect::<Vec<_>>()[..])
+        {
+            let update = self.update_for(project, id, running, kind);
+            return Reply::file(update.transpose(), "there is no delta for that board");
         }
         match self.route(call.method, route, forget, bytes) {
             Some(Ok(value)) => Reply::json(200, &value),
@@ -271,11 +295,12 @@ impl Api {
         let (id, action) = match parts[..] {
             ["nodes"] => {
                 return match method {
-                    Method::Get => Some(Ok(self.nodes())),
+                    Method::Get => Some(self.nodes()),
                     Method::Post => Some(self.pair(&body)),
                     _ => None,
                 }
             }
+            ["boards"] if *method == Method::Post => return Some(self.link_boards(&body)),
             ["projects", project, "build"] => {
                 return match method {
                     Method::Get => Some(Ok(json!(self.builds.last(project)))),
@@ -298,40 +323,94 @@ impl Api {
             (Method::Get, "") => self.status(id),
             (Method::Delete, "") => self.remove(id, forget),
             (Method::Post, "pairing") => self.open_pairing(id, &body),
-            (Method::Delete, "pairing") => self.fabric.close_pairing(id).map(|()| json!({})),
+            (Method::Delete, "pairing") => self.close_pairing(id),
             _ => return None,
         })
     }
 
+    fn fabric(&self) -> Result<&Fabric> {
+        let fabric = self.fabric.as_ref();
+        fabric.context("Home Assistant has the boards: there is no fabric here")
+    }
+
     /// Does not ask the devices, so a page can call it every second.
-    fn nodes(&self) -> Value {
+    fn nodes(&self) -> Result<Value> {
+        let Some(fabric) = &self.fabric else {
+            return Ok(json!([]));
+        };
+        let links = self.projects.links()?;
         let pushes = self.pushes.lock().unwrap_or_else(|e| e.into_inner());
         let describe = |node: &Node| {
-            let push = pushes
-                .get(&node.id)
-                .map(|id| match self.fabric.push_state(*id) {
-                    Ok(state) => {
-                        let mut json = push_json(*id, &state);
-                        if let Ok((sent, whole)) = self.fabric.push_size(*id) {
-                            json["bytes"] = json!(sent);
-                            json["wholeBytes"] = json!(whole);
-                        }
-                        json
+            let push = pushes.get(&node.id).map(|id| match fabric.push_state(*id) {
+                Ok(state) => {
+                    let mut json = push_json(*id, &state);
+                    if let Ok((sent, whole)) = fabric.push_size(*id) {
+                        json["bytes"] = json!(sent);
+                        json["wholeBytes"] = json!(whole);
                     }
-                    Err(e) => push_json(*id, &PushState::Failed(format!("{e:#}"))),
-                });
-            json!({ "id": node.id, "name": node.name, "joined": node.joined, "push": push })
+                    json
+                }
+                Err(e) => push_json(*id, &PushState::Failed(format!("{e:#}"))),
+            });
+            let project = links.get(&node.id.to_string());
+            json!({ "id": node.id, "name": node.name, "joined": node.joined, "push": push, "project": project })
         };
-        self.fabric.nodes().iter().map(describe).collect()
+        Ok(fabric.nodes().iter().map(describe).collect())
+    }
+
+    /// Takes the boards that Home Assistant has, and answers which project each of them runs. `rootKey` tells our fabric
+    /// from others on them.
+    fn link_boards(&self, body: &[u8]) -> Result<Value> {
+        let boards: Vec<HomeAssistantBoard> = serde_json::from_slice(body)?;
+        let root_key = self.fabric.as_ref().map(Fabric::root_public_key);
+        Ok(json!({
+            "projects": self.projects.link_boards(&boards)?,
+            "rootKey": root_key.transpose()?.map(hex::encode),
+        }))
+    }
+
+    /// `running` is `<vendor>-<product>-<version>` of the board, and `kind` is `delta` or `whole`.
+    fn update_for(
+        &self,
+        project: &str,
+        build: &str,
+        running: &str,
+        kind: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        let numbers: Vec<u32> = running
+            .split('-')
+            .map(str::parse)
+            .collect::<Result<_, _>>()?;
+        let [vendor, product, version] = numbers[..] else {
+            return Err(anyhow!("expected vendor, product and version"));
+        };
+        let receiver = Receiver {
+            vendor_id: vendor.try_into()?,
+            product_id: product.try_into()?,
+            version,
+        };
+        let delta = match kind {
+            "delta" => true,
+            "whole" => false,
+            _ => return Err(anyhow!("expected delta or whole")),
+        };
+        let versions = &self.projects.versions;
+        self.builds
+            .update_for(versions, project, build.parse()?, &receiver, delta)
+    }
+
+    fn close_pairing(&self, id: NodeId) -> Result<Value> {
+        self.fabric()?.close_pairing(id)?;
+        Ok(json!({}))
     }
 
     fn remove(&self, id: NodeId, forget: bool) -> Result<Value> {
         if forget {
-            self.fabric.forget(id)?;
+            self.fabric()?.forget(id)?;
         } else {
-            self.fabric.remove(id)?;
+            self.fabric()?.remove(id)?;
         }
-        self.projects.unlink(id)?;
+        self.projects.unlink(&id.to_string())?;
         Ok(json!({}))
     }
 
@@ -339,7 +418,7 @@ impl Api {
         let body: Value = serde_json::from_slice(body).context("expected JSON")?;
         let code = body["code"].as_str().context("`code` is missing")?;
         let name = body["name"].as_str().filter(|name| !name.is_empty());
-        let node = self.fabric.pair(code, name)?;
+        let node = self.fabric()?.pair(code, name)?;
         Ok(json!({ "id": node.id, "name": node.name }))
     }
 
@@ -353,7 +432,7 @@ impl Api {
         let run = move || {
             let send = |update: Vec<u8>| -> Result<()> {
                 let node = node.context("no device")?;
-                let push = api.fabric.push(node, update)?;
+                let push = api.fabric()?.push(node, update)?;
                 let mut pushes = api.pushes.lock().unwrap_or_else(|e| e.into_inner());
                 pushes.insert(node, push);
                 Ok(())
@@ -370,34 +449,45 @@ impl Api {
         Ok(json!({ "id": id }))
     }
 
-    /// Makes a board that is about to be flashed a device of the fabric. Its factory data has the key for that, which
-    /// is not kept here.
+    /// Makes a board that is about to be flashed a device of the fabric, unless Home Assistant has the boards. Its factory
+    /// data has the key for that, which is not kept here.
     fn flash(&self, project: &str, body: &[u8]) -> Result<Value> {
+        if !self.boards_join {
+            return Ok(json!({ "node": null, "fctry": null }));
+        }
         let body: Value = serde_json::from_slice(body).context("expected JSON")?;
         let mac = body["mac"].as_str().context("`mac` is missing")?;
         let build = body["build"].as_u64().context("`build` is missing")?;
         let build = self.builds.built(project, build)?;
-        let made = self.fabric.provision(mac, build.product_name())?;
-        self.projects.link(project, made.id)?;
+        let made = self.fabric()?.provision(mac, build.product_name())?;
+        self.projects.link(project, &made.id.to_string())?;
         let fctry = build.fctry_for(&made.identity)?;
         Ok(json!({ "node": made.id, "fctry": hex::encode(fctry) }))
     }
 
-    /// Notes what a board got over USB, for a delta next time.
+    /// Notes what a board gets over USB or from Home Assistant, for a delta next time. With a `node`, it is one of ours.
     fn flashed(&self, project: &str, body: &[u8]) -> Result<Value> {
         let body: Value = serde_json::from_slice(body).context("expected JSON")?;
-        let node = body["node"].as_u64().context("`node` is missing")?;
         let build = body["build"].as_u64().context("`build` is missing")?;
+        let job = self.builds.last(project).filter(|job| job.id == build);
+        let version = job.and_then(|job| job.version);
+        let version = version.context("that build is gone")?;
         let firmware = self.builds.file(project, build, "firmware.bin");
         let firmware = firmware.context("that build is gone")??;
-        self.fabric.set_firmware(node, &firmware)?;
+        match body["node"].as_u64() {
+            Some(node) => self.fabric()?.set_firmware(node, &firmware)?,
+            None => self
+                .projects
+                .versions
+                .set_firmware(version, project, &firmware)?,
+        }
         Ok(json!({}))
     }
 
     fn status(&self, id: NodeId) -> Result<Value> {
-        let status = self.fabric.status(id)?;
-        let apps: Vec<Value> = self
-            .fabric
+        let fabric = self.fabric()?;
+        let status = fabric.status(id)?;
+        let apps: Vec<Value> = fabric
             .paired_with(id)?
             .iter()
             .map(|app| {
@@ -421,7 +511,7 @@ impl Api {
         let body: Value = serde_json::from_slice(body).context("expected JSON")?;
         let minutes = body["minutes"].as_u64().unwrap_or(15);
         let minutes = u8::try_from(minutes).context("`minutes` is too large")?;
-        let window = self.fabric.open_pairing(id, minutes)?;
+        let window = self.fabric()?.open_pairing(id, minutes)?;
         let expires = window.expires_at.duration_since(UNIX_EPOCH)?;
         Ok(json!({
             "qr": window.qr,
@@ -506,10 +596,11 @@ mod tests {
         let keys = dir.join("fabric");
         let fabric = Fabric::open(&keys).unwrap();
         Api {
-            fabric,
+            fabric: Some(fabric),
+            boards_join: true,
             token: token(&keys).unwrap(),
             web: Some(web),
-            projects: Projects::open(&dir.join("projects")).unwrap(),
+            projects: Projects::open(&dir.join("projects"), dir).unwrap(),
             builds: Builds::new(Sdks::open(None, dir).unwrap(), None, dir),
             pushes: Mutex::default(),
         }

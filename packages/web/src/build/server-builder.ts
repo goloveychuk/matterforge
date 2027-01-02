@@ -1,6 +1,6 @@
 /** Server mode: crates/mf-cli/src/builds.rs builds, and this follows. A build goes on when the page is closed. */
 
-import type { FabricClient } from "../ota/fabric.ts";
+import type { FabricClient, NodeId } from "../ota/fabric.ts";
 import { fromHex } from "../util/format.ts";
 import type { BuildReport, Built, ShowSteps, Step } from "./builder.ts";
 
@@ -26,7 +26,7 @@ export class ServerBuilder {
     }
 
     /** Builds the saved files of a project. `debug`: with verbose logs. `node`: a device that gets the result as an update. */
-    async build(project: string, options: { debug?: boolean; node?: number }, show: ShowSteps): Promise<Built> {
+    async build(project: string, options: { debug?: boolean; node?: NodeId }, show: ShowSteps): Promise<Built> {
         const { id } = await this.#server.call<{ id: number }>("POST", `projects/${project}/build`, JSON.stringify(options));
         return this.#follow(project, id, show);
     }
@@ -37,14 +37,14 @@ export class ServerBuilder {
         return job ? this.#follow(project, job.id, show) : undefined;
     }
 
-    /** Makes a board a device of the fabric, and returns the factory data that only this board gets. */
-    async prepareBoard(project: string, built: Built, mac: string): Promise<{ node: number; fctry: Uint8Array }> {
-        const made = await this.#server.call<{ node: number; fctry: string }>("POST", `projects/${project}/flash`, JSON.stringify({ build: built.id, mac }));
-        return { node: made.node, fctry: fromHex(made.fctry) };
+    /** Makes a board a device of the fabric, and returns the factory data that only this board gets. Not in Home Assistant. */
+    async prepareBoard(project: string, built: Built, mac: string): Promise<{ node: number; fctry: Uint8Array } | undefined> {
+        const made = await this.#server.call<{ node: number; fctry: string } | { node: null }>("POST", `projects/${project}/flash`, JSON.stringify({ build: built.id, mac }));
+        return made.node === null ? undefined : { node: made.node, fctry: fromHex(made.fctry) };
     }
 
     /** A board has the build now: its next update can be a delta. */
-    async flashed(project: string, built: Built, node: number): Promise<void> {
+    async flashed(project: string, built: Built, node?: number): Promise<void> {
         await this.#server.call("POST", `projects/${project}/flashed`, JSON.stringify({ build: built.id, node }));
     }
 

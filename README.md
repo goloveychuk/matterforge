@@ -60,8 +60,8 @@ The web IDE works in two modes. Both make the same firmware, with [`crates/mf-bu
 | Where | the [public site](https://goloveychuk.github.io/matterforge/), or `packages/web/dist` on any static host | Home Assistant, or `matterforge serve` |
 | `device.ts` and signing keys | in the browser | folders on the server |
 | Builds | in the browser: `mf-build` as wasm, `ld.wasm` | on the server: `mf-build`, native GNU ld. They go on when the page is closed |
-| Flashing over USB | yes | yes, from the browser. The board then joins MatterForge's fabric by itself |
-| Updates over Matter | `update.ota` for other apps | yes, as a delta |
+| Flashing over USB | yes | yes, from the browser. With `matterforge serve`, the board then joins MatterForge's fabric by itself |
+| Updates over Matter | `update.ota` for other apps | yes, as a delta: in Home Assistant over its own fabric, else over MatterForge's |
 
 On the server, `device.ts` can also import other files of its folder. The live preview in the browser cannot, and shows an
 error for that; the build works.
@@ -76,15 +76,17 @@ as a **delta**: only the difference to the firmware that the device runs. If onl
 the logic (some 15 KB) instead of 1.7 MB. The device rebuilds the complete update in its free slot, checks the signature of
 that, and restarts.
 
-- The sender needs the firmware that the device runs. The fabric directory has what each device got from `matterforge serve`,
-  Home Assistant or `matterforge fabric push`, and what the page of `matterforge serve` flashed. Without it, or if the device
-  refuses the delta, the whole update is sent.
-- The device has to be on MatterForge's fabric: one flashed from the page of `matterforge serve` or Home Assistant joins by
-  itself, others are paired with a code (below).
+- The sender needs the firmware that the device runs. The fabric directory has what each device got from `matterforge serve`
+  or `matterforge fabric push`, and what the page of `matterforge serve` flashed; Home Assistant has the last builds that were
+  sent or flashed there. Without it, or if the device refuses the delta, the whole update is sent.
+- In [Home Assistant](#home-assistant), the device only has to be paired with that. Otherwise it has to be on MatterForge's
+  fabric: one flashed from the page of `matterforge serve` joins by itself, others are paired with a code (below).
+- A device reports the sequence of its build as its version, also after flashing over USB (firmware built before
+  2 January 2027: 1, until its first update).
 - Firmware built before 1 January 2027, 19:30 needs one whole update first.
 - The flash of the device is always written completely, which takes it a moment, and the new firmware is on trial for 30 s.
   If it or its logic fails in that time, both go back together. The next update has to wait for the end of the trial.
-- Home Assistant and other Matter providers send the whole `update.ota`.
+- Other Matter providers send the whole `update.ota`.
 - The CLI and the server need a GNU ld for riscv32-esp-elf. The one in the SDKs only starts on Linux with glibc;
   `scripts/build-ld.sh aarch64-macos` (or `x86_64-macos`, `aarch64-linux`, `x86_64-linux`) makes one in Docker, which is found in
   `dist/ld` and, as `riscv32-esp-elf-ld`, in `~/.matterforge/bin`.
@@ -164,20 +166,37 @@ click. Only administrators see it. It needs Home Assistant 2026.11 or newer, on 
 | | |
 |---|---|
 | Sources and signing keys | `/config/matterforge/<name>/`, in the layout of `matterforge init` |
-| Keys of the Matter fabric | `/config/.storage/matterforge/fabric/` |
 
-- **Backups of Home Assistant include both**, and whoever has them controls the devices.
-- **To keep the devices of `matterforge serve` on a computer**, stop it and the integration, copy the content of
-  `~/.matterforge/fabric` to the directory above, and start the integration. Use a fabric in one place only. Signing keys go in
-  with **Import** in the Settings of the device.
+- **Backups of Home Assistant include them**, and whoever has the signing keys can make updates that the devices take.
+- Signing keys of `matterforge serve` on a computer go in with **Import** in the Settings of the device.
 - **USB flashing needs `https://`**: browsers only give pages on `https://` and `localhost` access to USB. Everything else works
   over `http://homeassistant.local:8123`.
 - **Each version is pinned to its firmware SDKs**, by URL and SHA-256. At the first build for a target, Home Assistant downloads
   the SDK (about 20 MB) from the GitHub release of that version, and keeps it unpacked (80 MB) in `/config/.cache`, which backups
   leave out. New firmware only comes with an update of the integration.
-- Thread devices need IPv6 in the network of Home Assistant, and a container needs `--network host`.
 
-The integration ([`custom_components/matterforge`](custom_components/matterforge)) runs `matterforge serve` as a child process and
+### Updates in Home Assistant
+
+Home Assistant sends them over the Matter fabric that it has anyway: the integration gives the file to its Matter Server, which
+passes it on to the board. There is nothing to pair but the board with Home Assistant, and it then shows up in MatterForge by
+itself. The code is in [`boards.py`](custom_components/matterforge/boards.py).
+
+- **Turn on "Enable test-net DCL"** in the configuration of the Matter Server app (`--enable-test-net-dcl` without the app), and
+  restart it. It only pairs and updates boards without a certification with that. It has to be Matter Server 1.4 (app 9.2) or
+  newer.
+- What a board runs is told by its version. For a board that was built elsewhere, or reports version 1, choose it once under
+  "Other boards in Home Assistant".
+- All boards have the same vendor and product for Matter. So each update is only for the version that the board runs, and Home
+  Assistant does not offer it to others. Those with version 1 cannot be told apart: one can show an update that is for another.
+  It refuses that one, as it has another signature.
+- After an update that failed or went back, Home Assistant can still show it as available, and offer it to the board once more
+  by itself some minutes later.
+- The Matter Server keeps every file that it got: some 20 KB for a delta, 1.7 MB for a whole update.
+- **Boards from version 0.2 and older** are on MatterForge's own fabric too, whose keys are in
+  `/config/.storage/matterforge/fabric/`. Those that are also in Home Assistant now get their updates from there, and can leave
+  the old fabric in their menu. Those that are not still get them as before. Without such boards, there is no fabric.
+
+The integration ([`custom_components/matterforge`](custom_components/matterforge)) runs `matterforge serve --home-assistant` as a child process and
 passes the requests of administrators on to it. [`scripts/package-ha.sh`](scripts/package-ha.sh) makes the zip, with the servers,
 their linkers, the web IDE, and the packages that `device.ts` imports. Between releases, the SDKs are in the zip too; `MF_SDKS="esp32c6-thread" scripts/package-ha.sh` takes only
 those that you need.

@@ -47,7 +47,11 @@ static inline esp_err_t nvs_flash_init_partition(const char *part) { return part
 
 /* Partitions */
 typedef enum { ESP_PARTITION_TYPE_APP, ESP_PARTITION_TYPE_DATA } esp_partition_type_t;
-typedef enum { ESP_PARTITION_SUBTYPE_APP_OTA_0 = 0x10, ESP_PARTITION_SUBTYPE_APP_OTA_1 = 0x11 } esp_partition_subtype_t;
+typedef enum {
+    ESP_PARTITION_SUBTYPE_DATA_OTA = 0x00,
+    ESP_PARTITION_SUBTYPE_APP_OTA_0 = 0x10,
+    ESP_PARTITION_SUBTYPE_APP_OTA_1 = 0x11
+} esp_partition_subtype_t;
 typedef struct {
     esp_partition_subtype_t subtype;
     size_t size;
@@ -70,9 +74,16 @@ typedef enum {
     ESP_OTA_IMG_NEW,
     ESP_OTA_IMG_PENDING_VERIFY,
     ESP_OTA_IMG_VALID,
+    ESP_OTA_IMG_INVALID,
     ESP_OTA_IMG_ABORTED,
-    ESP_OTA_IMG_UNDEFINED
+    ESP_OTA_IMG_UNDEFINED = 0xFFFFFFFFU
 } esp_ota_img_states_t;
+typedef struct {
+    uint32_t ota_seq;
+    uint8_t seq_label[20];
+    uint32_t ota_state;
+    uint32_t crc;
+} esp_ota_select_entry_t;
 #define OTA_WITH_SEQUENTIAL_WRITES 0
 const esp_partition_t *esp_ota_get_running_partition(void);
 const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *from);
@@ -104,8 +115,11 @@ static inline SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; 
 #define xSemaphoreGive(m)       ((void)(m))
 
 /* The test's side: a boot is a child process, so everything but flash and NVS starts anew. Returns its exit status. Like
- * the bootloader, it goes back to the other image if a new one was not confirmed in its first boot. */
+ * the bootloader, it goes back to the other image if a new one was not confirmed in its first boot, and gives an image that
+ * it finds with an empty otadata the number 1 and the state "valid" before that starts. */
 #define IDF_OTA_SIZE 0x40000
 void idf_erase_all(void);
 uint8_t *idf_ota(int i); /* the flash of ota_0 / ota_1 */
+/* Like a flash over USB: firmware to ota_0, logic to logic_a, and an empty otadata. The rest stays, also NVS. */
+void idf_flash_usb(const void *firmware, size_t firmware_len, const void *logic, size_t logic_len);
 int idf_boot(esp_reset_reason_t why, int (*app)(void));

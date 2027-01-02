@@ -8,16 +8,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, ensure, Context, Result};
 use mf_bundle::SigningKey;
-use mf_matter::NodeId;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tiny_http::Method;
 
 use crate::project::{self, Project, KEY_FILE, SEQ_FILE, STATE_DIR};
+use crate::versions::Versions;
 
 const SOURCE: &str = "device.ts";
 const TARGET_FILE: &str = "target";
-/// Which project the firmware of a device of the fabric was built from.
+/// Which project the firmware of a board was built from.
 const NODES_FILE: &str = ".devices.json";
 /// Removed projects: they have the signing key, without which their devices take no more updates.
 const TRASH: &str = ".trash";
@@ -32,17 +33,28 @@ pub struct BuildInputs {
     pub discriminator: u16,
 }
 
+/// A board as Home Assistant knows it.
+#[derive(Deserialize)]
+pub struct HomeAssistantBoard {
+    id: String,
+    version: Option<u32>,
+    /// The same board on our own fabric.
+    twin: Option<u64>,
+}
+
 pub struct Projects {
     dir: PathBuf,
+    pub versions: Versions,
     /// Requests run on their own threads.
     lock: Mutex<()>,
 }
 
 impl Projects {
-    pub fn open(dir: &Path) -> Result<Self> {
+    pub fn open(dir: &Path, cache: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
         Ok(Self {
             dir: dir.to_path_buf(),
+            versions: Versions::open(&cache.join("firmware")),
             lock: Mutex::new(()),
         })
     }
@@ -60,7 +72,7 @@ impl Projects {
             (Method::Get, [name, "key", "backup"]) => self.key(name, true),
             (Method::Put, [name, "key"]) => self.set_key(name, body),
             (Method::Post, [name, "key"]) => self.new_key(name),
-            (Method::Put, [name, "nodes", node]) => self.link_locked(name, node.parse().ok()?),
+            (Method::Put, [name, "nodes", node]) => self.link_locked(name, node),
             _ => return None,
         })
     }
@@ -84,20 +96,46 @@ impl Projects {
         })
     }
 
-    /// A device that runs this project.
-    pub fn link(&self, name: &str, node: NodeId) -> Result<Value> {
+    /// A board that runs this project: the number of a device of our fabric, or the id of one of Home Assistant.
+    pub fn link(&self, name: &str, node: &str) -> Result<Value> {
         let _guard = self.guard();
         self.link_locked(name, node)
     }
 
     /// For a device that left the fabric.
-    pub fn unlink(&self, node: NodeId) -> Result<()> {
+    pub fn unlink(&self, node: &str) -> Result<()> {
         let _guard = self.guard();
         let mut nodes = self.nodes()?;
-        if nodes.remove(&node).is_some() {
+        if nodes.remove(node).is_some() {
             self.save_nodes(&nodes)?;
         }
         Ok(())
+    }
+
+    /// The project of every board that has one.
+    pub fn links(&self) -> Result<BTreeMap<String, String>> {
+        let _guard = self.guard();
+        self.nodes()
+    }
+
+    /// [`Self::links`] with these boards, as far as they can be told: a board reports the sequence of its build.
+    pub fn link_boards(&self, boards: &[HomeAssistantBoard]) -> Result<BTreeMap<String, String>> {
+        let _guard = self.guard();
+        let mut nodes = self.nodes()?;
+        let before = nodes.clone();
+        for board in boards.iter().filter(|board| is_board(&board.id)) {
+            let built = board.version.and_then(|v| self.versions.project(v));
+            let built = built.filter(|project| self.find(project).is_ok());
+            let twin = || nodes.get(&board.twin?.to_string()).cloned();
+            let linked = || nodes.get(&board.id).cloned();
+            if let Some(project) = built.or_else(linked).or_else(twin) {
+                nodes.insert(board.id.clone(), project);
+            }
+        }
+        if nodes != before {
+            self.save_nodes(&nodes)?;
+        }
+        Ok(nodes)
     }
 
     fn guard(&self) -> MutexGuard<'_, ()> {
@@ -105,7 +143,6 @@ impl Projects {
     }
 
     fn list(&self) -> Result<Value> {
-        let nodes = self.nodes()?;
         let mut projects = Vec::new();
         for entry in std::fs::read_dir(&self.dir)? {
             let name = entry?.file_name().to_string_lossy().into_owned();
@@ -117,12 +154,10 @@ impl Projects {
                 continue;
             }
             let modified = meta.modified()?.duration_since(UNIX_EPOCH)?.as_millis();
-            let linked = nodes.iter().filter(|(_, project)| **project == name);
             projects.push(json!({
                 "name": name,
                 "modified": modified as u64,
                 "source": std::fs::read_to_string(&source).unwrap_or_default(),
-                "nodes": linked.map(|(node, _)| *node).collect::<Vec<_>>(),
             }));
         }
         projects.sort_by_key(|p| p["name"].as_str().unwrap_or_default().to_lowercase());
@@ -182,6 +217,7 @@ impl Projects {
         let mut nodes = self.nodes()?;
         nodes.retain(|_, project| project != name);
         self.save_nodes(&nodes)?;
+        self.versions.forget(name)?;
         Ok(json!({}))
     }
 
@@ -281,15 +317,16 @@ impl Projects {
         Some(target.trim().to_string())
     }
 
-    fn link_locked(&self, name: &str, node: NodeId) -> Result<Value> {
+    fn link_locked(&self, name: &str, node: &str) -> Result<Value> {
         self.find(name)?;
+        ensure!(is_board(node), "there is no board \"{node}\"");
         let mut nodes = self.nodes()?;
-        nodes.insert(node, name.to_string());
+        nodes.insert(node.to_string(), name.to_string());
         self.save_nodes(&nodes)?;
         Ok(json!({}))
     }
 
-    fn nodes(&self) -> Result<BTreeMap<NodeId, String>> {
+    fn nodes(&self) -> Result<BTreeMap<String, String>> {
         let path = self.dir.join(NODES_FILE);
         match std::fs::read(&path) {
             Ok(json) => serde_json::from_slice(&json).with_context(|| path.display().to_string()),
@@ -298,7 +335,7 @@ impl Projects {
         }
     }
 
-    fn save_nodes(&self, nodes: &BTreeMap<NodeId, String>) -> Result<()> {
+    fn save_nodes(&self, nodes: &BTreeMap<String, String>) -> Result<()> {
         replace(
             &self.dir.join(NODES_FILE),
             &serde_json::to_string_pretty(nodes)?,
@@ -320,6 +357,12 @@ fn is_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && !name.starts_with('.') && name.bytes().all(allowed)
 }
 
+/// A number, or what custom_components/matterforge/boards.py makes.
+fn is_board(id: &str) -> bool {
+    let allowed = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    (1..=64).contains(&id.len()) && id.bytes().all(allowed)
+}
+
 fn text<'a>(body: &'a Value, field: &str) -> Result<&'a str> {
     body[field]
         .as_str()
@@ -337,7 +380,7 @@ fn now() -> u64 {
 }
 
 /// Never leaves half a file.
-fn replace(path: &Path, content: &str) -> Result<()> {
+pub fn replace(path: &Path, content: &str) -> Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".new");
     let write = || {
@@ -357,7 +400,7 @@ mod tests {
         fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("mf-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
-            Self(Projects::open(&dir).unwrap())
+            Self(Projects::open(&dir, &dir.join(".cache")).unwrap())
         }
 
         fn call(&self, method: Method, path: &str, body: Value) -> Result<Value> {
@@ -455,6 +498,44 @@ mod tests {
     }
 
     #[test]
+    fn boards_of_home_assistant_are_linked_by_what_they_run() {
+        let s = Scratch::new("boards");
+        for name in ["lamp", "fan", "gone"] {
+            let made = json!({ "name": name, "source": "" });
+            s.call(Method::Post, "", made).unwrap();
+        }
+        let link = |version: u32, twin: Option<u64>| {
+            let board = HomeAssistantBoard {
+                id: "ha-1-5".into(),
+                version: Some(version),
+                twin,
+            };
+            let links = s.0.link_boards(&[board]).unwrap();
+            links.get("ha-1-5").cloned()
+        };
+        assert_eq!(link(1, None), None);
+
+        // From before, by hand on our own fabric
+        s.call(Method::Put, "fan/nodes/7", Value::Null).unwrap();
+        assert_eq!(link(1, Some(7)).as_deref(), Some("fan"));
+        // By hand
+        s.call(Method::Put, "lamp/nodes/ha-1-5", Value::Null)
+            .unwrap();
+        assert_eq!(link(1, Some(7)).as_deref(), Some("lamp"));
+        // Flashed with another one
+        s.0.versions.add(100, "fan").unwrap();
+        assert_eq!(link(100, None).as_deref(), Some("fan"));
+        assert_eq!(link(101, None).as_deref(), Some("fan"), "stays");
+
+        s.0.versions.add(102, "gone").unwrap();
+        std::fs::remove_dir_all(s.0.dir.join("gone")).unwrap();
+        assert_eq!(link(102, None).as_deref(), Some("fan"));
+        assert!(s
+            .call(Method::Put, "lamp/nodes/HA%2F..", Value::Null)
+            .is_err());
+    }
+
+    #[test]
     fn keys_survive_replacement_and_removal() {
         let s = Scratch::new("keys");
         let made = json!({ "name": "lamp", "source": "" });
@@ -485,11 +566,12 @@ mod tests {
         assert!(s.call(Method::Put, "lamp/key", backup.clone()).is_err());
 
         s.call(Method::Put, "lamp/nodes/7", Value::Null).unwrap();
-        let list = s.call(Method::Get, "", Value::Null).unwrap();
-        assert_eq!(list[0]["nodes"], json!([7]));
+        assert_eq!(s.0.links().unwrap()["7"], "lamp");
+        s.0.versions.add(9, "lamp").unwrap();
         s.call(Method::Delete, "lamp", Value::Null).unwrap();
         assert_eq!(s.call(Method::Get, "", Value::Null).unwrap(), json!([]));
-        assert!(s.0.nodes().unwrap().is_empty());
+        assert!(s.0.links().unwrap().is_empty());
+        assert_eq!(s.0.versions.project(9), None);
         let trash = std::fs::read_dir(s.0.dir.join(TRASH)).unwrap();
         let kept = trash.last().unwrap().unwrap().path();
         assert!(kept.join(".matterforge/signing.key").is_file());

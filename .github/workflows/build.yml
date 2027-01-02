@@ -250,6 +250,10 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: package-lock.json
+      - name: Home Assistant integration
+        run: |
+          pipx run uv run --no-project --python 3.14 --with-requirements tests/home-assistant/requirements.txt \
+            pytest tests/home-assistant
       - name: npm test
         run: |
           npm ci --no-audit --no-fund

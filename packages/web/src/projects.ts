@@ -1,6 +1,6 @@
 /** Device projects: on the server (crates/mf-cli/src/projects.rs) folders with a device.ts, which other editors can change too. */
 
-import type { FabricClient } from "./ota/fabric.ts";
+import type { FabricClient, NodeId } from "./ota/fabric.ts";
 import type { KeyBackup, KeyServer, PublicKey } from "./storage/keys.ts";
 
 export interface ProjectInfo {
@@ -8,8 +8,6 @@ export interface ProjectInfo {
     /** Unix time in ms. */
     modified: number;
     source: string;
-    /** Devices of the fabric that run it. */
-    nodes: number[];
 }
 
 export interface ProjectSource {
@@ -27,8 +25,6 @@ export interface ProjectStore {
     read(name: string): Promise<ProjectSource>;
     write(name: string, source: string, revision: string): Promise<{ revision: string; conflict?: undefined } | { conflict: ProjectSource }>;
     remove(name: string): Promise<unknown>;
-    /** The device `node` runs the project. */
-    link(name: string, node: number): Promise<unknown>;
 }
 
 export class ProjectsClient implements ProjectStore, KeyServer {
@@ -49,7 +45,8 @@ export class ProjectsClient implements ProjectStore, KeyServer {
         this.#call<{ revision: string; conflict?: undefined } | { conflict: ProjectSource }>("PUT", `/${name}`, { source, revision });
     /** The server keeps the folder in .trash. */
     remove = (name: string) => this.#call<unknown>("DELETE", `/${name}`);
-    link = (name: string, node: number) => this.#call<unknown>("PUT", `/${name}/nodes/${node}`);
+    /** The board `node` runs the project. */
+    link = (name: string, node: NodeId) => this.#call<unknown>("PUT", `/${name}/nodes/${node}`);
 
     loadKey = (name: string) => this.#call<PublicKey>("GET", `/${name}/key`);
     backupKey = (name: string) => this.#call<KeyBackup>("GET", `/${name}/key/backup`);

@@ -33,7 +33,7 @@ const token = settings.get("serverToken") ?? "";
 export const homeAssistant = homeAssistantHost();
 export const fabric = new FabricClient(homeAssistant?.send ?? token);
 export const server = new ServerBuilder(fabric);
-const serverProjects = new ProjectsClient(fabric);
+export const serverProjects = new ProjectsClient(fabric);
 
 async function findServer(): Promise<boolean> {
     if (homeAssistant) {

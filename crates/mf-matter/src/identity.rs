@@ -4,7 +4,7 @@ use core::num::NonZeroU8;
 
 use rs_matter::acl::{AclEntry, AuthMode, Target};
 use rs_matter::cert::gen::VALID_FOREVER;
-use rs_matter::cert::MAX_CERT_TLV_AND_ASN1_LEN;
+use rs_matter::cert::{CertRef, MAX_CERT_TLV_AND_ASN1_LEN};
 use rs_matter::crypto::{
     CanonAeadKey, CanonAeadKeyRef, CanonPkcPublicKey, CanonPkcSecretKey, CanonPkcSecretKeyRef,
     Crypto, PublicKey as _, Rng as _, SecretKey as _, SigningSecretKey as _,
@@ -13,6 +13,7 @@ use rs_matter::dm::Privilege;
 use rs_matter::error::Error;
 use rs_matter::onboard::cac::RcacGenerator;
 use rs_matter::onboard::noc::NocGenerator;
+use rs_matter::tlv::TLVElement;
 use rs_matter::Matter;
 
 use crate::provider::{PROVIDER_CLUSTER, PROVIDER_ENDPOINT};
@@ -75,6 +76,10 @@ pub(crate) fn issue<C: Crypto>(
         public_key: public_key.access().to_vec(),
         cert: cert.to_vec(),
     })
+}
+
+pub(crate) fn public_key(cert: &[u8]) -> Result<Vec<u8>, Error> {
+    Ok(CertRef::new(TLVElement::new(cert)).pubkey()?.to_vec())
 }
 
 pub(crate) fn install<C: Crypto>(

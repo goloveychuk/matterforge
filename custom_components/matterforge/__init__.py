@@ -20,14 +20,15 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
+from .boards import BoardError, Boards
 from .const import DOMAIN, STATIC_URL, WWW
-from .server import Server
+from .server import Server, ServerError
 
 _LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-type MatterForgeConfigEntry = ConfigEntry[Server]
+type MatterForgeConfigEntry = ConfigEntry[Boards]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -61,7 +62,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MatterForgeConfigEntry) 
     """Start the server and show the panel."""
     server = Server(hass, async_get_clientsession(hass))
     await server.start()
-    entry.runtime_data = server
+    entry.runtime_data = Boards(hass, entry, server)
 
     async def stop(_: Event) -> None:
         await server.stop()
@@ -88,12 +89,12 @@ async def async_unload_entry(
 ) -> bool:
     """Remove the panel and stop the server."""
     frontend.async_remove_panel(hass, DOMAIN)
-    await entry.runtime_data.stop()
+    await entry.runtime_data.server.stop()
     return True
 
 
 class ApiView(HomeAssistantView):
-    """Passes requests of administrators on to the server."""
+    """Passes requests of administrators on to the server, except for those about boards of Home Assistant."""
 
     url = "/api/matterforge/{path:.+}"
     name = "api:matterforge"
@@ -110,11 +111,17 @@ class ApiView(HomeAssistantView):
             return self.json(
                 {"error": "MatterForge is not running"}, HTTPStatus.SERVICE_UNAVAILABLE
             )
-        server: Server = entries[0].runtime_data
+        boards: Boards = entries[0].runtime_data
+        content = await request.read()
         try:
-            status, content_type, body = await server.request(
-                request.method, path, request.query_string, await request.read()
+            answer = await boards.answer(request.method, path, content)
+            if answer is not None:
+                return self.json(answer)
+            status, content_type, body = await boards.server.request(
+                request.method, path, request.query_string, content
             )
+        except (BoardError, ServerError, ValueError) as err:
+            return self.json({"error": str(err)}, HTTPStatus.BAD_GATEWAY)
         except (ClientError, TimeoutError) as err:
             return self.json(
                 {"error": f"The server does not answer: {err}"}, HTTPStatus.BAD_GATEWAY

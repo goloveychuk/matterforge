@@ -170,6 +170,28 @@ esp_err_t mf_ota_init(void)
     return ESP_OK;
 }
 
+/* Its own state does not tell: the bootloader marks an image that it finds with an empty otadata as valid, like a
+ * confirmed update. But it gives that one the number 1, and every update gets a higher one. */
+static bool flashed_over_usb(void)
+{
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
+    esp_ota_select_entry_t first;
+    return mf_logic_running_ota() == MF_LOGIC_BOUND_OTA_0 && p &&
+           esp_partition_read(p, 0, &first, sizeof(first)) == ESP_OK && first.ota_seq == 1;
+}
+
+void mf_ota_logic_selected(uint64_t bundle_seq)
+{
+    if (bundle_seq == 0 || bundle_seq > UINT32_MAX || bundle_seq == s_sw_ver || !flashed_over_usb()) return;
+    ESP_LOGI(TAG, "flashed over USB: SoftwareVersion %" PRIu32 " -> %" PRIu64, s_sw_ver, bundle_seq);
+    s_sw_ver = (uint32_t)bundle_seq;
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_u32(h, "sw_ver", s_sw_ver);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
 void mf_ota_firmware_confirmed(void)
 {
     nvs_handle_t h;

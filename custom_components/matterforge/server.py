@@ -1,17 +1,24 @@
-"""Runs `matterforge serve`, which holds the Matter fabric and the device projects, and builds their firmware."""
+"""Runs `matterforge serve`, which holds the device projects and builds their firmware."""
 
 import asyncio
 from collections import deque
 import contextlib
+from http import HTTPStatus
+import json
 import logging
 from pathlib import Path
 import platform
 import socket
+from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.exceptions import (
+    ConfigEntryError,
+    ConfigEntryNotReady,
+    HomeAssistantError,
+)
 
 from .const import BIN, DOMAIN, PACKAGES, SDKS
 
@@ -46,6 +53,10 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+class ServerError(HomeAssistantError):
+    """The server refused a request, and said why."""
 
 
 class Server:
@@ -104,6 +115,24 @@ class Server:
         ) as response:
             return response.status, response.content_type, await response.read()
 
+    async def json(self, method: str, path: str, body: Any = None) -> Any:
+        """Ask the API."""
+        content = b"" if body is None else json.dumps(body).encode()
+        status, _, answer = await self.request(method, path, "", content)
+        value = json.loads(answer)
+        if status != HTTPStatus.OK:
+            raise ServerError(value["error"])
+        return value
+
+    async def file(self, path: str) -> bytes | None:
+        """Get a file, or None if there is no such."""
+        status, _, answer = await self.request("GET", path, "", b"")
+        if status == HTTPStatus.NOT_FOUND:
+            return None
+        if status != HTTPStatus.OK:
+            raise ServerError(json.loads(answer)["error"])
+        return answer
+
     async def _start(self) -> None:
         binary, linker = await self._hass.async_add_executor_job(
             _prepare, self._fabric.parent
@@ -127,6 +156,8 @@ class Server:
             PACKAGES,
             "--sdks",
             SDKS,
+            # The fabric is only for boards from before this was here
+            "--home-assistant",
             # If Home Assistant is killed, the pipe closes
             "--exit-with-stdin",
             stdin=asyncio.subprocess.PIPE,

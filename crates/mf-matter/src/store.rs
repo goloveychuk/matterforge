@@ -78,6 +78,12 @@ pub(crate) fn exists(dir: &Path) -> bool {
     dir.join(IDENTITY_FILE).exists() || dir.join(NODES_FILE).exists()
 }
 
+/// Whether the fabric in `dir` has devices. Also true if its list of them cannot be read.
+pub(crate) fn has_devices(dir: &Path) -> bool {
+    let nodes = read_json::<Nodes>(&dir.join(NODES_FILE));
+    nodes.map_or(true, |nodes| nodes.is_some_and(|n| !n.nodes.is_empty()))
+}
+
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
         create_private_dir(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -300,6 +306,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let id = store.reserve_id().unwrap();
+        assert!(!has_devices(dir.path()));
         let node = Node {
             id,
             name: "Lamp".into(),
@@ -308,6 +315,7 @@ mod tests {
             firmware: None,
         };
         store.add(node.clone()).unwrap();
+        assert!(has_devices(dir.path()));
         assert!(Store::open(dir.path()).is_err(), "locked");
         drop(store);
 

@@ -94,6 +94,7 @@ bool event_bus_in_attr_event(void);
 /* ---- vm_task ---- */
 
 extern QueueHandle_t g_vm_queue; /* mf_event_t */
+/* Returns once the logic is selected: the SoftwareVersion can depend on it, and Matter reads that when it starts */
 void vm_task_start(void);
 /* For the health gate: slot currently executing and when it was loaded (esp_timer µs), -1 = none */
 int vm_running_slot(int64_t *loaded_at_us);

@@ -1,8 +1,8 @@
 /** The start page: every device.ts, and the boards that run it. */
 
 import { useEffect, useState, type FormEvent } from "react";
-import { fleet, isIdle, pairBoard, updateBoards, watchFleet } from "../app/fleet.ts";
-import { createProject, library, linkBoard, refreshLibrary, titleOf } from "../app/library.ts";
+import { fleet, isIdle, linkBoard, pairBoard, updateBoards, watchFleet } from "../app/fleet.ts";
+import { createProject, library, refreshLibrary, titleOf } from "../app/library.ts";
 import { findInBrowser, homeAssistant, moveFromBrowser, onServer } from "../app/session.ts";
 import { useStore } from "../app/store.ts";
 import { ask, notify, notifyError, openDevice } from "../app/ui.ts";
@@ -243,15 +243,17 @@ export function Home() {
     const [adding, setAdding] = useState(false);
     useEffect(() => void refreshLibrary(), []);
     useEffect(watchFleet, []);
-    const loose = nodes.filter(node => !list?.some(p => p.nodes.includes(node.id)));
+    const loose = nodes.filter(node => !list?.some(p => p.name === node.project));
     return (
         <div className="home">
             <header className="bar">
                 {homeAssistant && <IconButton icon="menu" label="Home Assistant menu" onClick={() => homeAssistant?.toggleMenu()} />}
                 <h1 className="grow">MatterForge</h1>
-                <Button kind="quiet" onClick={() => setAdding(true)}>
-                    Add running board
-                </Button>
+                {!homeAssistant && (
+                    <Button kind="quiet" onClick={() => setAdding(true)}>
+                        Add running board
+                    </Button>
+                )}
                 {!!list?.length && (
                     <Button kind="primary" icon="plus" className="new-device" onClick={() => setTemplate(TEMPLATES[0])}>
                         New device
@@ -284,12 +286,12 @@ export function Home() {
                 )}
                 <div className="grid">
                     {list?.map(project => (
-                        <ProjectCard key={project.name} project={project} boards={nodes.filter(node => project.nodes.includes(node.id))} />
+                        <ProjectCard key={project.name} project={project} boards={nodes.filter(node => node.project === project.name)} />
                     ))}
                 </div>
                 {loose.length > 0 && list && (
                     <>
-                        <h2 className="group">Other boards on the fabric</h2>
+                        <h2 className="group">{homeAssistant ? "Other boards in Home Assistant" : "Other boards on the fabric"}</h2>
                         <div className="grid">
                             {loose.map(node => (
                                 <LooseBoard key={node.id} node={node} list={list} />

@@ -30,15 +30,6 @@ test("another tab's change is a conflict, and not lost", async () => {
     await assert.rejects(there.read("lamp"), /no device "lamp"/);
 });
 
-test("a board runs one project", async () => {
-    const projects = new BrowserProjects(storage(), []);
-    await projects.create("a", "");
-    await projects.create("b", "");
-    await projects.link("a", 7);
-    await projects.link("b", 7);
-    assert.deepEqual((await projects.list()).map(p => p.nodes), [[], [7]]);
-});
-
 test("edited templates of older versions become projects once", async () => {
     const thread = 'defineDevice({ name: "Mine", board: boards.esp32c6_devkit, radio: "thread" }, dev => {});';
     const old = storage({
