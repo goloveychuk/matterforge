@@ -44,7 +44,7 @@ enum FabricCommand {
         /// Prebuilt chip×radio SDK for the firmware.
         #[arg(long)]
         sdk: Option<PathBuf>,
-        /// Send this signed combo.mfot or firmware.mffw instead of building one.
+        /// Send this signed combo.mfot instead of building one.
         #[arg(long, conflicts_with_all = ["sdk", "key", "seq", "out"])]
         file: Option<PathBuf>,
     },

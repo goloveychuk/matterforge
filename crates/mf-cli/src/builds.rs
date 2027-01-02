@@ -180,12 +180,9 @@ impl Builds {
             let detail = format!("{} B for the 32-bit VM", bytecode.bytes.len());
             Ok((bytecode, detail))
         })?;
-        let radio = match ir.radio.as_str() {
-            "thread" if inputs.battery => "thread-mtd",
-            radio => radio,
-        };
+        let chip = mf_build::chip_for_board(&ir.board)?;
         let flavour = if debug { "-debug" } else { "" };
-        let target = format!("{}-{radio}{flavour}", mf_build::chip_for_board(&ir.board)?);
+        let target = format!("{chip}-{}{flavour}", ir.radio);
         self.update(project, |job| job.target.clone_from(&target));
         let build = steps.run(StepId::Logic, |_| {
             let request = Request {
@@ -238,13 +235,9 @@ impl Builds {
             }
             let flash = &linked.sdk.flash;
             let offset = |name: &str| match name {
-                "firmware.bin" => Some(flash.app_offset),
                 "logic.lbc" => Some(mf_linker::LOGIC_A_OFFSET),
                 "fctry.bin" => Some(mf_linker::FCTRY_OFFSET),
-                "bootloader.bin" => Some(flash.bootloader_offset),
-                "partition-table.bin" => Some(flash.partition_table_offset),
-                "ota_data_initial.bin" => flash.ota_data_offset,
-                _ => None,
+                _ => flash.offset(name).ok(),
             };
             let mut list: Vec<File> = files
                 .iter()

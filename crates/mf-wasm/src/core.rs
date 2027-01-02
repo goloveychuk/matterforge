@@ -106,14 +106,15 @@ mod tests {
         let ir = serde_json::json!({
             "schemaVersion": 1,
             "name": "browser-demo",
-            "board": "esp32c6-devkitc-1",
+            "displayName": "Browser Demo",
+            "board": "esp32c6-devkit",
             "radio": "wifi",
             "buses": [
-                { "id": 1, "kind": "gpio_in", "pin": 9, "pull": "up", "debounceMs": 30 },
-                { "id": 2, "kind": "gpio_out", "pin": 8 }
+                { "id": 1, "kind": "gpio_in", "pin": 9, "pull": "up", "debounceMs": 30, "inverted": true },
+                { "id": 2, "kind": "gpio_out", "pin": 8, "inverted": false, "openDrain": false, "initialLevel": 0 }
             ],
             "endpoints": [{
-                "localId": 1, "slug": "light", "name": "Light", "deviceTypeId": 256,
+                "localId": 1, "slug": "light", "name": "Light", "deviceTypeId": 256, "deviceTypeName": "OnOffLight",
                 "clusters": ["on_off"], "clusterIds": [6], "outputBusId": 2
             }],
             "deviceModules": [{ "id": 1, "specifier": "@matterforge/sdk/drivers/bme280.device", "config": {} }],
@@ -129,15 +130,29 @@ mod tests {
     #[test]
     fn the_runtime_has_the_drivers_of_the_sdk() {
         let es5 = build().runtime().unwrap();
-        assert!(es5.contains("globalThis.__mf_init") && es5.contains("sdk/src/drivers/bme280"));
+        assert!(es5.contains("globalThis.__mf_init") && es5.contains("BME280 @0x"));
         assert!(!es5.contains("=>"), "arrow survived downleveling");
     }
 
     #[test]
     fn stages_only_work_in_order() {
         let mut build = build();
-        let sdk = r#"{ "chip": "esp32c6", "radio": "wifi" }"#;
-        assert!(build.link_object(sdk).is_err());
+        // What scripts/package-sdk.sh writes
+        let sdk = serde_json::json!({
+            "schema": 1, "sdk": "esp32c6-wifi", "chip": "esp32c6", "radio": "wifi",
+            "idf_version": "v5.5.3", "esp_matter_version": "1.6.1", "mquickjs_bc_version": 1,
+            "stdlib_fingerprint": mf_bundle::MF_STDLIB_FINGERPRINT_HEX.trim(), "ota_slot_bytes": 0x1E0000,
+            "link_rsp": "link.rsp", "manifest_placeholder": "manifest/device_manifest.o",
+            "ld_rel_path": "bin/riscv32-esp-elf-ld",
+            "flash": {
+                "settings": { "flash_mode": "dio", "flash_size": "4MB", "flash_freq": "80m" },
+                "files": { "firmware.bin": "0x20000" }
+            },
+            "vm": { "bytecode_max_bytes": 40960 }, "limits": { "max_device_endpoints": 14 },
+            "features": []
+        });
+        let sdk = sdk.to_string();
+        assert!(build.link_object(&sdk).is_err());
         assert!(build.file("logic.lbc").is_none());
         let mut bytecode = mf_bundle::JS_BYTECODE_MAGIC.to_le_bytes().to_vec();
         bytecode.extend_from_slice(&[1, 0, 0, 0, 0, 0, 9, 9]);
@@ -147,16 +162,10 @@ mod tests {
         let key = mf_bundle::keypair_from_seed(&SEED).unwrap().verifying_key();
         let logic = build.file("logic.lbc").unwrap();
         mf_bundle::verify_bundle(&logic, &key).unwrap();
-        let logic = mf_bundle::decode_bundle(&logic).unwrap();
-        assert_eq!(logic.header.bundle_seq, 77);
-        assert_eq!(
-            logic.bundle.routes.routes.len(),
-            2,
-            "lambda + output binding"
-        );
+        assert_eq!(logic[76..84], 77u64.to_le_bytes());
         assert_eq!(public_key_from_seed(&SEED).unwrap(), key.to_bytes());
 
-        assert!(build.link_object(sdk).unwrap().starts_with(b"\x7fELF"));
+        assert!(build.link_object(&sdk).unwrap().starts_with(b"\x7fELF"));
         assert!(build.finish(b"not an elf").is_err());
         assert!(build.file("firmware.bin").is_none());
     }

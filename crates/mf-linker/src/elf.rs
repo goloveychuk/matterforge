@@ -11,15 +11,15 @@
 
 use crate::{cluster_by_id, ClusterDef, LinkerError};
 
-pub const EM_RISCV: u16 = 243;
+pub(crate) const EM_RISCV: u16 = 243;
 /// `EF_RISCV_RVC` with the soft-float `ilp32` ABI (float-ABI bits = 0).
-pub const EF_RISCV_RVC: u32 = 0x1;
-pub const R_RISCV_32: u32 = 1;
+const EF_RISCV_RVC: u32 = 0x1;
+const R_RISCV_32: u32 = 1;
 
-pub const SEC_MANIFEST: &str = ".rodata.device_manifest";
-pub const SEC_MANIFEST_RELA: &str = ".rela.rodata.device_manifest";
-pub const SEC_COUNT: &str = ".rodata.device_manifest.count";
-pub const SEC_STR: &str = ".rodata.device_manifest.str";
+pub(crate) const SEC_MANIFEST: &str = ".rodata.device_manifest";
+pub(crate) const SEC_MANIFEST_RELA: &str = ".rela.rodata.device_manifest";
+pub(crate) const SEC_COUNT: &str = ".rodata.device_manifest.count";
+pub(crate) const SEC_STR: &str = ".rodata.device_manifest.str";
 pub const SYM_CLUSTERS: &str = "g_device_clusters";
 pub const SYM_COUNT: &str = "g_device_cluster_count";
 /// `sizeof(mf_cluster_reg_t)` on RV32.
@@ -51,7 +51,7 @@ const IDX_SHSTRTAB: u16 = 7;
 const SECTION_COUNT: u16 = 8;
 
 /// Deduplicate and validate cluster IDs, returning registry entries sorted by cluster ID.
-pub fn manifest_clusters<I: IntoIterator<Item = u32>>(
+fn manifest_clusters<I: IntoIterator<Item = u32>>(
     cluster_ids: I,
 ) -> Result<Vec<&'static ClusterDef>, LinkerError> {
     let mut defs: Vec<&'static ClusterDef> = Vec::new();
@@ -299,13 +299,13 @@ pub fn emit_device_manifest<I: IntoIterator<Item = u32>>(
     let mut offsets = Vec::with_capacity(sections.len());
     for s in &sections {
         let align = s.align.max(1) as usize;
-        while out.len() % align != 0 {
+        while !out.len().is_multiple_of(align) {
             out.push(0);
         }
         offsets.push(out.len() as u32);
         out.extend_from_slice(&s.data);
     }
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
     let shoff = out.len() as u32;

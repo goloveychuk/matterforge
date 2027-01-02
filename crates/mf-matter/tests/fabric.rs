@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use device::{Device, Fate, PRODUCT_ID};
-use mf_bundle::{OtaEnvelope, OtaKind};
+use mf_bundle::{ConfigSection, LogicBundle, OtaEnvelope, RoutesSection};
 use mf_matter::{Fabric, NodeId, PushId, PushState};
 use sha2::{Digest as _, Sha256};
 
@@ -53,17 +53,24 @@ fn update(version: u32, len: usize) -> Vec<u8> {
 }
 
 fn signed(version: u32, firmware: Vec<u8>) -> Vec<u8> {
+    let key = mf_bundle::generate_keypair();
+    let logic = LogicBundle {
+        bundle_seq: version.into(),
+        mquickjs_bc_version: 1,
+        config: ConfigSection::default(),
+        routes: RoutesSection::default(),
+        bytecode: Vec::new(),
+    };
     OtaEnvelope {
-        kind: OtaKind::Firmware,
         ota_seq: version,
         chip_id: 13,
         product_id: 0x9000,
         fw_stdlib_fp: [0; 8],
         fw_cluster_mask: 0,
         firmware,
-        logic: Vec::new(),
+        logic: logic.encode_signed(&key).unwrap(),
     }
-    .encode_signed(&mf_bundle::generate_keypair())
+    .encode_signed(&key)
     .unwrap()
 }
 

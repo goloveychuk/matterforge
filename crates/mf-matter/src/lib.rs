@@ -192,7 +192,7 @@ impl Fabric {
         self.ask_device(node, |reply| Request::ClosePairing { node, reply })
     }
 
-    /// Starts an update with a signed `MFOT` or `MFFW`; [`Self::push_state`] tells how it goes. It goes out as a delta if we
+    /// Starts an update with a signed `MFOT`; [`Self::push_state`] tells how it goes. It goes out as a delta if we
     /// have the firmware of the device, and again as a whole if the device does not take that.
     pub fn push(&self, node: NodeId, payload: Vec<u8>) -> Result<PushId> {
         self.ask_device(node, |reply| Request::Push {

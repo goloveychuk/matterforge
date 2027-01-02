@@ -3,7 +3,6 @@
 use std::time::Duration as StdDuration;
 
 use anyhow::{bail, Context as _, Result};
-use mf_bundle::{MatterOtaOptions, PayloadKind};
 use rs_matter::crypto::{Crypto, Rng as _};
 use rs_matter::utils::timers::{Duration, Instant, Timer};
 
@@ -20,20 +19,13 @@ const REPORTS_WITHIN: Duration = Duration::from_secs(45);
 /// For a device that takes longer, or restarts once more to go back to the old version.
 const RETURNS_WITHIN: Duration = Duration::from_secs(180);
 
-/// The version in a signed `MFFW` or `MFOT`.
-fn payload_version(payload: &[u8]) -> Result<u32> {
-    match mf_bundle::detect_payload(payload) {
-        Some(PayloadKind::Firmware | PayloadKind::Combo) => {
-            Ok(mf_bundle::decode_envelope(payload)?.header.ota_seq)
-        }
-        _ => bail!("not a signed update: expected combo.mfot or firmware.mffw"),
-    }
-}
-
 impl<C: Crypto> Ctx<'_, C> {
     /// Offers `payload` to a device, once it is clear that the device can take it. [`Ctx::follow`] does the rest.
     pub async fn offer(&self, pushes: &Pushes, node: NodeId, payload: &[u8]) -> Result<PushId> {
-        let version = payload_version(payload)?;
+        let version = mf_bundle::decode_envelope(payload)
+            .context("not a signed update like combo.mfot")?
+            .header
+            .ota_seq;
         let status = self.status(node).await?;
         if version <= status.version {
             bail!(
@@ -48,18 +40,14 @@ impl<C: Crypto> Ctx<'_, C> {
             );
         }
         // The header has the ids the device reports, which are not those of the project
-        let options = MatterOtaOptions::new(
-            status.vendor_id,
-            status.product_id,
-            version,
-            &version.to_string(),
-        );
-        let image = mf_bundle::pack_matter_ota(payload, &options)?;
+        let pack = |payload: &[u8]| {
+            mf_bundle::pack_matter_ota(payload, status.vendor_id, status.product_id, version)
+        };
+        let image = pack(payload);
         let delta = self
             .delta(node, payload)
             .filter(|delta| delta.len() < payload.len())
-            .map(|delta| mf_bundle::pack_matter_ota(&delta, &options))
-            .transpose()?;
+            .map(|delta| pack(&delta));
         let mut file = [0; 16];
         self.crypto.rand()?.fill_bytes(&mut file);
         pushes.start(

@@ -16,7 +16,6 @@ use tiny_http::Method;
 use crate::project::{self, Project, KEY_FILE, SEQ_FILE, STATE_DIR};
 
 const SOURCE: &str = "device.ts";
-const TARGET_FILE: &str = "target";
 /// Which project the firmware of a device of the fabric was built from.
 const NODES_FILE: &str = ".devices.json";
 /// Removed projects: they have the signing key, without which their devices take no more updates.
@@ -24,8 +23,6 @@ const TRASH: &str = ".trash";
 
 pub struct BuildInputs {
     pub device: PathBuf,
-    /// From before device.ts could say so: its `thread` means `thread-mtd`.
-    pub battery: bool,
     pub key: SigningKey,
     pub sequence: u32,
     pub passcode: u32,
@@ -74,9 +71,6 @@ impl Projects {
         let (passcode, discriminator) = project.pairing_credentials()?;
         Ok(BuildInputs {
             device: dir.join(SOURCE),
-            battery: self
-                .target(name)
-                .is_some_and(|target| target.contains("-thread-mtd")),
             key,
             sequence: project.next_bundle_seq()?.try_into()?,
             passcode,
@@ -151,7 +145,6 @@ impl Projects {
             "name": name,
             "source": source,
             "revision": revision(&source),
-            "target": self.target(name),
         }))
     }
 
@@ -163,13 +156,7 @@ impl Projects {
         if current["revision"] != body["revision"] && current["source"] != body["source"] {
             return Ok(json!({ "conflict": current }));
         }
-        let dir = self.find(name)?;
-        replace(&dir.join(SOURCE), source)?;
-        match std::fs::remove_file(dir.join(STATE_DIR).join(TARGET_FILE)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
+        replace(&self.find(name)?.join(SOURCE), source)?;
         Ok(json!({ "revision": revision(source) }))
     }
 
@@ -271,14 +258,6 @@ impl Projects {
             std::fs::rename(path, path.with_extension(format!("key.{}", now())))?;
         }
         Ok(())
-    }
-
-    /// Older versions kept the target here, and only there told Thread devices on batteries from others. The page carries
-    /// that over into device.ts, and the next save removes the file.
-    fn target(&self, name: &str) -> Option<String> {
-        let path = self.dir.join(name).join(STATE_DIR).join(TARGET_FILE);
-        let target = std::fs::read_to_string(path).ok()?;
-        Some(target.trim().to_string())
     }
 
     fn link_locked(&self, name: &str, node: NodeId) -> Result<Value> {
@@ -393,42 +372,6 @@ mod tests {
         assert_eq!(answer["conflict"]["source"], "from an editor");
         let now = s.call(Method::Get, "lamp", Value::Null).unwrap();
         assert_eq!(now["source"], "from an editor");
-        assert_eq!(now["target"], Value::Null);
-    }
-
-    #[test]
-    fn legacy_targets_are_read_once_and_removed_on_save() {
-        let s = Scratch::new("legacy-target");
-        let made = json!({ "name": "lamp", "source": "1", "target": "esp32c6-thread-mtd" });
-        let first = s.call(Method::Post, "", made).unwrap();
-        assert_eq!(first["target"], Value::Null);
-        let target = s.0.dir.join("lamp").join(STATE_DIR).join(TARGET_FILE);
-        assert!(!target.exists());
-        std::fs::write(&target, "esp32c6-thread-mtd\n").unwrap();
-        let legacy = s.call(Method::Get, "lamp", Value::Null).unwrap();
-        assert_eq!(legacy["target"], "esp32c6-thread-mtd");
-        let list = s.call(Method::Get, "", Value::Null).unwrap();
-        assert_eq!(list[0]["source"], "1");
-        assert!(list[0].get("target").is_none());
-        assert!(s
-            .0
-            .route(&Method::Put, &["lamp", "target"], b"{}")
-            .is_none());
-
-        let conflict = json!({ "source": "2", "revision": "stale" });
-        assert!(s
-            .call(Method::Put, "lamp", conflict)
-            .unwrap()
-            .get("conflict")
-            .is_some());
-        assert!(target.exists());
-        let edit = json!({ "source": "2", "revision": legacy["revision"] });
-        s.call(Method::Put, "lamp", edit).unwrap();
-        assert!(!target.exists());
-        assert_eq!(
-            s.call(Method::Get, "lamp", Value::Null).unwrap()["target"],
-            Value::Null
-        );
     }
 
     #[test]

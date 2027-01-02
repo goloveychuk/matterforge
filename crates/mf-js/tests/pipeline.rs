@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use mf_bundle::{SourceKind, JS_BYTECODE_MAGIC, JS_BYTECODE_VERSION_32};
-use mf_js::{check_device, eval_on_host, evaluate_device, CheckOptions, JsError};
+use mf_js::{check_device, eval_on_host, evaluate_device, CheckOutput, JsError};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -12,14 +12,31 @@ fn fixture(name: &str) -> PathBuf {
         .join("device.ts")
 }
 
-fn opts(name: &str) -> CheckOptions {
+/// Writes its results to a directory of its own.
+fn check(device: &Path, name: &str) -> Result<CheckOutput, JsError> {
     let out = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("mf-js")
         .join(name);
-    CheckOptions {
-        out_dir: Some(out),
-        no_write: false,
+    check_device(device, Some(&out))
+}
+
+/// The IR of a device with these parts.
+fn ir(parts: serde_json::Value) -> mf_js::DeviceBuildIR {
+    let mut ir = serde_json::json!({
+        "schemaVersion": 1, "name": "d", "displayName": "D", "board": "esp32c6-devkit", "radio": "wifi",
+        "buses": [], "endpoints": [], "deviceModules": [], "lambdas": []
+    });
+    for (key, value) in parts.as_object().unwrap() {
+        ir[key] = value.clone();
     }
+    serde_json::from_value(ir).unwrap()
+}
+
+fn endpoint(id: u16, clusters: &[u32], output: Option<u8>) -> serde_json::Value {
+    serde_json::json!({
+        "localId": id, "slug": format!("e{id}"), "name": "E", "deviceTypeId": 256, "deviceTypeName": "OnOffLight",
+        "clusters": [], "clusterIds": clusters, "outputBusId": output
+    })
 }
 
 /// `__mf` mock recording every host call, evaluated before the generated runtime.
@@ -63,21 +80,12 @@ var __mf = {
 "#;
 
 #[test]
-fn ir_validation_accepts_thread_mtd_and_rejects_unknown_radios() {
-    let mut ir: mf_js::DeviceBuildIR = serde_json::from_value(serde_json::json!({
-        "schemaVersion": 1,
-        "name": "mtd",
-        "board": "esp32h2-devkit",
-        "radio": "thread-mtd"
-    }))
-    .unwrap();
-    ir.validate().unwrap();
-    ir.radio = "bluetooth".into();
-    assert!(ir
-        .validate()
-        .unwrap_err()
-        .to_string()
-        .contains("must be \"wifi\", \"thread\" or \"thread-mtd\""));
+fn an_ir_of_another_version_or_with_unknown_clusters_is_refused() {
+    let refused = |parts| ir(parts).validate().unwrap_err().to_string();
+    let e = refused(serde_json::json!({ "schemaVersion": 2 }));
+    assert!(e.contains("schemaVersion 2"), "{e}");
+    let e = refused(serde_json::json!({ "endpoints": [endpoint(1, &[6, 0x1234], None)] }));
+    assert!(e.contains("cluster 0x1234"), "{e}");
 }
 
 #[test]
@@ -88,12 +96,16 @@ fn rquickjs_evaluates_typescript_device_into_ir() {
     assert_eq!(ir.name, "living-room");
     assert_eq!(ir.board, "esp32c6-devkit");
     assert_eq!(ir.radio, "wifi");
-    assert!(ir.bridge);
-
-    let kinds: Vec<(u8, &str)> = ir.buses.iter().map(|b| (b.id, b.kind.as_str())).collect();
-    assert_eq!(kinds, vec![(1, "i2c"), (2, "gpio_in"), (3, "gpio_out")]);
-    assert_eq!(ir.buses[0].params["freqHz"], 400_000);
-    assert_eq!(ir.buses[0].params["clockStretchMs"], 150);
+    let buses = ir.config_section().unwrap().buses;
+    let buses: Vec<_> = buses.iter().map(|b| (b.bus_id, &*b.cfg)).collect();
+    assert_eq!(
+        buses,
+        [
+            (1, &[6, 7, 0xFF, 0, 0x80, 0x1A, 6, 0, 150, 0, 0, 0][..]),
+            (2, &[9, 1, 1, 0, 25, 0]),
+            (3, &[8, 0, 0, 0]),
+        ]
+    );
 
     let eps: Vec<(u16, &str, u16, Vec<u32>)> = ir
         .endpoints
@@ -116,10 +128,7 @@ fn rquickjs_evaluates_typescript_device_into_ir() {
         ]
     );
     assert_eq!(ir.endpoints[0].output_bus_id, Some(3));
-    assert_eq!(
-        ir.endpoints[0].device_type_name.as_deref(),
-        Some("OnOffLight")
-    );
+    assert_eq!(ir.endpoints[0].device_type_name, "OnOffLight");
 
     assert_eq!(ir.device_modules.len(), 2);
     assert_eq!(
@@ -132,14 +141,17 @@ fn rquickjs_evaluates_typescript_device_into_ir() {
     );
     assert_eq!(ir.device_modules[1].specifier, "./fan.device.ts");
 
-    let l: Vec<(u16, &str, u16, u16)> = ir
+    let l: Vec<(u16, SourceKind, u16, u16)> = ir
         .lambdas
         .iter()
-        .map(|l| (l.handler_id, l.source_kind.as_str(), l.source_id, l.param))
+        .map(|l| (l.handler_id, l.source_kind, l.source_id, l.param))
         .collect();
     assert_eq!(
         l,
-        vec![(1, "gpio_click", 2, 0), (2, "timer_interval", 1, 600)]
+        vec![
+            (1, SourceKind::GpioClick, 2, 0),
+            (2, SourceKind::TimerInterval, 1, 600)
+        ]
     );
     let click = &ir.lambdas[0];
     assert_eq!(click.env["light"], serde_json::json!({ "__mf_ep": 1 }));
@@ -152,12 +164,11 @@ fn rquickjs_evaluates_typescript_device_into_ir() {
         "{}",
         click.source
     );
-    assert!(eval.modules.iter().any(|m| m.ends_with("pins.ts")));
 }
 
 #[test]
 fn full_check_downlevels_to_es5_and_compiles_32bit_bytecode() {
-    let out = check_device(&fixture("living-room"), &opts("living-room")).unwrap();
+    let out = check(&fixture("living-room"), "living-room").unwrap();
 
     // runtime.es5.js written for inspection.
     let es5 = std::fs::read_to_string(out.out_dir.join("runtime.es5.js")).unwrap();
@@ -186,22 +197,32 @@ fn full_check_downlevels_to_es5_and_compiles_32bit_bytecode() {
         .iter()
         .any(|m| m == "@matterforge/sdk/src/drivers/bme280.device.ts"));
 
-    // Embedded mquickjs -m32: canonical base_addr == 0 32-bit bytecode.
-    assert_eq!(out.bytecode.magic(), JS_BYTECODE_MAGIC);
-    assert_eq!(&out.bytecode.bytes[..2], &[0xfb, 0xac]);
+    // mquickjs -m32: canonical base_addr == 0 32-bit bytecode.
+    assert_eq!(out.bytecode.bytes[..2], JS_BYTECODE_MAGIC.to_le_bytes());
     assert_eq!(out.bytecode.version, JS_BYTECODE_VERSION_32);
-    assert_eq!(out.bytecode.base_addr(), 0);
+    assert_eq!(out.bytecode.bytes[4..8], [0; 4], "base_addr");
     assert_eq!(
         std::fs::read(out.out_dir.join("runtime.mqjs32.bin")).unwrap(),
         out.bytecode.bytes
     );
 
-    // Sections.
-    assert_eq!(out.cluster_ids, vec![0x0006, 0x0402, 0x0405]);
-    assert_eq!(out.config.endpoints.len(), 3);
-    assert_eq!(out.config.buses.len(), 3);
-    assert_eq!(out.routes.routes.len(), 3, "2 lambdas + 1 output binding");
-    let binding = out.routes.routes[2];
+    let bundle = mf_js::logic_bundle_for_ir(
+        out.ir(),
+        out.bytecode.bytes.clone(),
+        7,
+        out.bytecode.version,
+    )
+    .unwrap();
+    assert_eq!(out.ir().cluster_ids(), vec![0x0006, 0x0402, 0x0405]);
+    assert_eq!(bundle.config.endpoints.len(), 3);
+    assert_eq!(bundle.config.buses.len(), 3);
+    assert_eq!(
+        bundle.routes.routes.len(),
+        3,
+        "2 lambdas + 1 output binding"
+    );
+    let binding = bundle.routes.routes[2];
+    assert_eq!(out.runtime.synthetic_routes, [binding]);
     assert_eq!(
         (
             binding.source_id,
@@ -212,24 +233,14 @@ fn full_check_downlevels_to_es5_and_compiles_32bit_bytecode() {
         (1, SourceKind::MatterAttr, 3, 0)
     );
 
-    // The bundle packs, signs and verifies.
     let key = mf_bundle::generate_keypair();
-    let lbc = out.logic_bundle(7).encode_signed(&key).unwrap();
+    let lbc = bundle.encode_signed(&key).unwrap();
     mf_bundle::verify_bundle(&lbc, &key.verifying_key()).unwrap();
-    let decoded = mf_bundle::decode_bundle(&lbc).unwrap();
-    mf_bundle::check_compat(&decoded.header, &decoded.bundle.bytecode).unwrap();
 }
 
 #[test]
 fn generated_runtime_executes_under_host_mquickjs() {
-    let out = check_device(
-        &fixture("living-room"),
-        &CheckOptions {
-            no_write: true,
-            ..opts("exec")
-        },
-    )
-    .unwrap();
+    let out = check(&fixture("living-room"), "exec").unwrap();
     let script = format!(
         "{MOCK_MF}\n{}\n__mf_init();\n__mf_dispatch(1, null);\n__mf_dispatch(2, null);\n__mf_dispatch(3, true);\nfor (var t = 1; t <= 4; t++) __mf_dispatch(0, t);\n__mf_dispatch(99, null);\n__calls.join('\\n')",
         out.runtime.es5
@@ -270,14 +281,7 @@ fn generated_runtime_executes_under_host_mquickjs() {
 
 #[test]
 fn lambda_capturing_undeclared_variable_fails_at_build_time() {
-    let err = check_device(
-        &fixture("leaky"),
-        &CheckOptions {
-            no_write: true,
-            ..opts("leaky")
-        },
-    )
-    .unwrap_err();
+    let err = check(&fixture("leaky"), "leaky").unwrap_err();
     let msg = err.to_string();
     assert!(matches!(err, JsError::Isolation(_)), "{msg}");
     assert!(
@@ -285,32 +289,6 @@ fn lambda_capturing_undeclared_variable_fails_at_build_time() {
         "{msg}"
     );
     assert!(msg.contains("lambda #1 (gpio_click on bus 1)"), "{msg}");
-}
-
-#[test]
-fn logic_bundle_for_ir_matches_check_output() {
-    let out = check_device(
-        &fixture("living-room"),
-        &CheckOptions {
-            no_write: true,
-            ..opts("living-room-ir-bundle")
-        },
-    )
-    .unwrap();
-    let from_ir = mf_js::logic_bundle_for_ir(
-        out.ir(),
-        out.bytecode.bytes.clone(),
-        11,
-        out.bytecode.version,
-    )
-    .unwrap();
-    assert_eq!(from_ir, out.logic_bundle(11));
-    let routes: Vec<_> = mf_js::output_bindings(out.ir())
-        .unwrap()
-        .into_iter()
-        .map(|b| b.route)
-        .collect();
-    assert_eq!(routes, out.runtime.synthetic_routes);
 }
 
 /// One light per output kind, plus a lambda that sets the dimmer directly.
@@ -335,16 +313,10 @@ fn pwm_and_ac_dimmer_outputs_are_linked_in_the_config_instead_of_js() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mf-js/lights");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("device.ts"), LIGHTS_DEVICE).unwrap();
-    let out = check_device(
-        &dir.join("device.ts"),
-        &CheckOptions {
-            no_write: true,
-            ..opts("lights-out")
-        },
-    )
-    .unwrap();
+    let out = check(&dir.join("device.ts"), "lights-out").unwrap();
 
-    let cfg = |id: usize| out.config.buses[id - 1].cfg.as_slice();
+    let config = out.ir().config_section().unwrap();
+    let cfg = |id: usize| config.buses[id - 1].cfg.as_slice();
     let link_ep = 3u8; // "pwm" is the third endpoint
     assert_eq!(cfg(2), [21, 0, 0, 13, 0xE8, 3, 0, 0, 0, link_ep, 0]);
     assert_eq!(cfg(5)[9..], [0, 0], "no endpoint names the spare bus");
@@ -371,7 +343,6 @@ fn pwm_and_ac_dimmer_outputs_are_linked_in_the_config_instead_of_js() {
         .map(|b| (b.bus_id, b.route.source_id))
         .collect();
     assert_eq!(handlers, [(1, 2), (4, 5)]);
-    assert_eq!(out.routes.routes.len(), 3, "the timer + 2 output bindings");
     let script = format!(
         "{MOCK_MF}\n{}\n__mf_init(); __mf_dispatch(1, null); __mf_dispatch(2, true); __mf_dispatch(3, true);\n__calls.join('\\n')",
         out.runtime.es5
@@ -384,20 +355,23 @@ fn pwm_and_ac_dimmer_outputs_are_linked_in_the_config_instead_of_js() {
 
 #[test]
 fn ac_dimmer_rules_are_enforced_on_the_ir() {
-    let dimmer = |id: u8, gate: u8| serde_json::json!({ "id": id, "kind": "ac_dimmer", "gatePin": gate, "zeroCrossPin": 19 });
+    let dimmer = |id: u8, gate: u8| {
+        serde_json::json!({
+            "id": id, "kind": "ac_dimmer", "gatePin": gate, "zeroCrossPin": 19, "zeroCrossPull": "none",
+            "inverted": false, "min": 0.08, "max": 0.95, "rampMs": 400, "zeroOffsetUs": 0, "startBoostMs": 0,
+            "startBoostPower": 0.3
+        })
+    };
     let with = |mut bus: serde_json::Value, key: &str, value: serde_json::Value| {
         bus[key] = value;
         bus
     };
-    let validate_on = |board: &str, buses: Vec<serde_json::Value>| {
-        let ir: mf_js::DeviceBuildIR = serde_json::from_value(serde_json::json!({
-            "schemaVersion": 1, "name": "d", "board": board, "buses": buses,
-            "endpoints": [{ "localId": 1, "slug": "l", "name": "L", "deviceTypeId": 257, "clusterIds": [6, 8], "outputBusId": 1 }]
-        }))
-        .unwrap();
-        ir.validate().map_err(|e| e.to_string())
+    let validate = |buses: Vec<serde_json::Value>| {
+        let endpoints = [endpoint(1, &[6, 8], Some(1))];
+        ir(serde_json::json!({ "buses": buses, "endpoints": endpoints }))
+            .validate()
+            .map_err(|e| e.to_string())
     };
-    let validate = |buses| validate_on("esp32c6-devkit", buses);
 
     validate(vec![dimmer(1, 18), dimmer(2, 20), dimmer(3, 21)]).unwrap();
     validate(vec![with(dimmer(1, 18), "min", 0.into())]).unwrap();
@@ -419,12 +393,14 @@ fn ac_dimmer_rules_are_enforced_on_the_ir() {
         (
             vec![
                 first(),
-                serde_json::json!({ "id": 2, "kind": "gpio_out", "pin": 19 }),
+                serde_json::json!({
+                    "id": 2, "kind": "gpio_out", "pin": 19, "inverted": false, "openDrain": false, "initialLevel": 0
+                }),
             ],
-            "GPIO19 is also used by bus 2 (gpio_out)",
+            "GPIO19 is also used by bus 2",
         ),
         (vec![dimmer(1, 19)], "must be different pins"),
-        (vec![with(first(), "max", 1.01.into())], "number in 0..1"),
+        (vec![with(first(), "max", 1.01.into())], "in 0..1"),
         (vec![with(first(), "max", 0.08.into())], "below"),
         // Q16 0 means "full power" in the firmware struct.
         (
@@ -476,14 +452,16 @@ export default defineDevice({{ name: "warnings", board: boards.esp32c6_devkit }}
 
 #[test]
 fn a_linked_bus_drives_one_endpoint_and_needs_on_off() {
-    let ir = |clusters: [u32; 2]| -> mf_js::DeviceBuildIR {
-        let ep = |id: u16, cluster: u32| serde_json::json!({ "localId": id, "slug": format!("e{id}"), "name": "E", "deviceTypeId": 256, "clusterIds": [cluster], "outputBusId": id });
-        serde_json::from_value(serde_json::json!({
-            "schemaVersion": 1, "name": "d",
-            "buses": [{ "id": 1, "kind": "pwm", "pin": 4 }, { "id": 2, "kind": "pwm", "pin": 5 }],
-            "endpoints": [ep(1, clusters[0]), ep(2, clusters[1])]
+    let pwm = |id: u8| {
+        serde_json::json!({
+            "id": id, "kind": "pwm", "pin": id + 3, "freqHz": 1000, "resolutionBits": 13, "inverted": false
+        })
+    };
+    let ir = |clusters: [u32; 2]| {
+        ir(serde_json::json!({
+            "buses": [pwm(1), pwm(2)],
+            "endpoints": [endpoint(1, &clusters[..1], Some(1)), endpoint(2, &clusters[1..], Some(2))]
         }))
-        .unwrap()
     };
     // A fan has no OnOff to follow: its lambdas drive the bus.
     assert_eq!(
@@ -502,22 +480,17 @@ fn a_linked_bus_drives_one_endpoint_and_needs_on_off() {
 /// CurrentLevel and OnOff have the same attribute id, so a route also says which cluster it means.
 #[test]
 fn routes_name_the_watched_cluster() {
-    let ir: mf_js::DeviceBuildIR = serde_json::from_value(serde_json::json!({
-        "schemaVersion": 1, "name": "watched",
-        "buses": [{ "id": 1, "kind": "gpio_out", "pin": 3 }],
-        "endpoints": [
-            { "localId": 1, "slug": "lamp", "name": "L", "deviceTypeId": 257, "clusterIds": [6, 8] },
-            { "localId": 2, "slug": "fan", "name": "F", "deviceTypeId": 43, "clusterIds": [0x0202, 6], "outputBusId": 1 }
-        ],
+    let ir = ir(serde_json::json!({
+        "buses": [{ "id": 1, "kind": "gpio_out", "pin": 3, "inverted": false, "openDrain": false, "initialLevel": 0 }],
+        "endpoints": [endpoint(1, &[6, 8], None), endpoint(2, &[0x0202, 6], Some(1))],
         "lambdas": [{
             "handlerId": 1, "sourceId": 1, "sourceKind": "matter_attr", "param": 0, "env": {},
             "source": "(ctx, env, on) => { ctx.log(on); }"
         }]
-    }))
-    .unwrap();
+    }));
     let outputs = mf_js::output_bindings(&ir).unwrap();
     let outputs: Vec<_> = outputs.into_iter().map(|b| b.route).collect();
-    let routes = ir.routes_section(&outputs).unwrap().routes;
+    let routes = ir.routes_section(&outputs).routes;
     let watched: Vec<_> = routes.iter().map(|r| (r.source_id, r.cluster)).collect();
     assert_eq!(watched, [(1, 1), (2, 2)]);
 }

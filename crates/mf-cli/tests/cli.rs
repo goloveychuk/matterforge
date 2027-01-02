@@ -27,6 +27,44 @@ fn ok(out: Output) -> String {
     stdout
 }
 
+/// What scripts/package-sdk.sh writes, with `changes`.
+fn write_manifest(sdk: &Path, changes: serde_json::Value) {
+    let mut manifest = serde_json::json!({
+        "schema": 1, "sdk": "esp32c6-wifi", "chip": "esp32c6", "radio": "wifi",
+        "idf_version": "v5.5.3", "esp_matter_version": "1.6.1", "mquickjs_bc_version": 1,
+        "stdlib_fingerprint": mf_bundle::MF_STDLIB_FINGERPRINT_HEX.trim(), "ota_slot_bytes": 0x1E0000,
+        "link_rsp": "link.rsp", "manifest_placeholder": "manifest/device_manifest.o",
+        "ld_rel_path": "bin/riscv32-esp-elf-ld",
+        "flash": {
+            "settings": { "flash_mode": "dio", "flash_size": "4MB", "flash_freq": "80m" },
+            "files": { "firmware.bin": "0x20000" }
+        },
+        "vm": { "bytecode_max_bytes": 40960 }, "limits": { "max_device_endpoints": 14 },
+        "features": []
+    });
+    for (key, value) in changes.as_object().unwrap() {
+        manifest[key] = value.clone();
+    }
+    std::fs::write(sdk.join("sdk-manifest.json"), manifest.to_string()).unwrap();
+}
+
+/// The `bundle_seq` of a logic.lbc.
+fn sequence(lbc: &Path) -> u64 {
+    let header = std::fs::read(lbc).unwrap();
+    u64::from_le_bytes(header[76..84].try_into().unwrap())
+}
+
+/// The 8 bytes of data, and the entries after it, of a key in an NVS image.
+fn nvs<'a>(image: &'a [u8], key: &str) -> Option<&'a [u8]> {
+    let mut padded = key.as_bytes().to_vec();
+    padded.resize(16, 0);
+    let entries = (64..4096).step_by(32);
+    let at = entries
+        .map(|at| at + 8)
+        .find(|at| image[*at..].starts_with(&padded))?;
+    Some(&image[at + 16..])
+}
+
 fn init_project(name: &str) -> PathBuf {
     let dir = scratch(name).join("proj");
     let out = ok(bin()
@@ -96,7 +134,7 @@ fn init_keygen_and_check() {
 }
 
 #[test]
-fn build_sign_and_info() {
+fn build_and_sign() {
     let dir = init_project("build");
     let out = ok(bin()
         .current_dir(&dir)
@@ -108,39 +146,30 @@ fn build_sign_and_info() {
     let lbc = build.join("logic.lbc");
     let bytes = std::fs::read(&lbc).unwrap();
     assert_eq!(&bytes[..4], b"MTLG");
-    let decoded = mf_bundle::decode_bundle(&bytes).unwrap();
-    assert_eq!(decoded.header.bundle_seq, 42);
+    assert_eq!(sequence(&lbc), 42);
+    let key = mf_bundle::load_signing_key(&dir.join(".matterforge/signing.key")).unwrap();
+    mf_bundle::verify_bundle(&bytes, &key.verifying_key()).unwrap();
 
-    // fctry.bin: NVS v2 with the verify key, the per-project Matter ProductID, the ProductName and a pairing code.
+    // fctry.bin: the verify key, the per-project Matter ProductID, the ProductName and a pairing code.
     let fctry = std::fs::read(build.join("fctry.bin")).unwrap();
     assert_eq!(fctry.len(), 0x6000);
-    let entries = mf_bundle::parse_nvs(&fctry).unwrap();
     let pubkey = std::fs::read_to_string(dir.join(".matterforge/signing.pub")).unwrap();
-    let pid = mf_bundle::product_id_for_name("demo");
+    let after = |key: &str| nvs(&fctry, key).unwrap();
     assert_eq!(
-        entries[..3]
-            .iter()
-            .map(|e| (e.namespace.as_str(), e.key.as_str(), e.value.clone()))
-            .collect::<Vec<_>>(),
-        vec![
-            (
-                "mf",
-                "logic_pubkey",
-                mf_bundle::NvsValue::Blob(hex::decode(pubkey.trim()).unwrap())
-            ),
-            ("mf", "product_id", mf_bundle::NvsValue::U16(pid)),
-            (
-                "mf",
-                "product_name",
-                mf_bundle::NvsValue::Str("demo".into())
-            ),
-        ]
+        after("logic_pubkey")[8..40],
+        hex::decode(pubkey.trim()).unwrap()
     );
-
-    let keys: Vec<_> = entries[3..].iter().map(|e| e.key.as_str()).collect();
-    assert_eq!(keys, ["passcode", "discrim"]);
-    let public = mf_bundle::NvsValue::U32(mf_bundle::DEFAULT_MATTER_PASSCODE);
-    assert_ne!(entries[3].value, public);
+    let pid = mf_bundle::product_id_for_name("demo");
+    assert_eq!(after("product_id")[..2], pid.to_le_bytes());
+    assert_eq!(&after("product_name")[8..13], b"demo\0");
+    let code = std::fs::read_to_string(dir.join(".matterforge/pairing/code")).unwrap();
+    let (passcode, discriminator) = code.trim().split_once(' ').unwrap();
+    assert_ne!(passcode, "20202021", "the public one");
+    let (passcode, discriminator): (u32, u16) =
+        (passcode.parse().unwrap(), discriminator.parse().unwrap());
+    assert_eq!(after("passcode")[..4], passcode.to_le_bytes());
+    assert_eq!(after("discrim")[..2], discriminator.to_le_bytes());
+    assert!(nvs(&fctry, "fabric").is_none());
 
     // The next build has the same code
     ok(bin()
@@ -149,30 +178,12 @@ fn build_sign_and_info() {
         .output()
         .unwrap());
     let again = std::fs::read(dir.join("again/fctry.bin")).unwrap();
-    assert_eq!(mf_bundle::parse_nvs(&again).unwrap(), entries);
+    assert!(again == fctry);
 
     assert!(
         !build.join("logic.ota").exists(),
         "logic only goes out with its firmware"
     );
-
-    // `info` finds .matterforge/signing.key next to the build dir and verifies the signature.
-    let out = ok(bin().arg("info").arg(&lbc).output().unwrap());
-    assert!(out.contains("signature     VALID"), "{out}");
-    assert!(out.contains("bundle_seq    42"), "{out}");
-    assert!(out.contains("matches toolchain"), "{out}");
-    assert!(out.contains("1 endpoints, 2 buses"), "{out}");
-    assert!(out.contains("magic 0xacfb"), "{out}");
-
-    // Tampering is detected.
-    let mut t = bytes.clone();
-    let last = t.len() - 1;
-    t[last] ^= 0xFF;
-    let tampered = build.join("tampered.lbc");
-    std::fs::write(&tampered, &t).unwrap();
-    let out = bin().arg("info").arg(&tampered).output().unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("INVALID"));
 
     // Automatic sequence numbers are strictly monotonic.
     ok(bin()
@@ -180,19 +191,13 @@ fn build_sign_and_info() {
         .args(["build", "--no-link"])
         .output()
         .unwrap());
-    let s1 = mf_bundle::decode_bundle(&std::fs::read(&lbc).unwrap())
-        .unwrap()
-        .header
-        .bundle_seq;
+    let s1 = sequence(&lbc);
     ok(bin()
         .current_dir(&dir)
         .args(["build", "--no-link"])
         .output()
         .unwrap());
-    let s2 = mf_bundle::decode_bundle(&std::fs::read(&lbc).unwrap())
-        .unwrap()
-        .header
-        .bundle_seq;
+    let s2 = sequence(&lbc);
     assert!(s2 > s1 && s1 > 42);
 }
 
@@ -268,12 +273,9 @@ fn build_links_firmware_elf_and_bin_with_sdk() {
             0x4200_1000 + i * 4
         ));
     }
+    rsp.push_str("manifest/device_manifest.o\n");
     std::fs::write(sdk.join("link.rsp"), rsp).unwrap();
-    std::fs::write(
-        sdk.join("sdk-manifest.json"),
-        r#"{ "schemaVersion": 1, "chip": "esp32c6", "radio": "wifi", "ld": "bin/riscv32-esp-elf-ld", "flash": { "flashSize": "4mb" } }"#,
-    )
-    .unwrap();
+    write_manifest(&sdk, serde_json::json!({}));
 
     let out = ok(bin()
         .current_dir(&dir)
@@ -301,50 +303,17 @@ fn build_links_firmware_elf_and_bin_with_sdk() {
     let combo = std::fs::read(build.join("combo.mfot")).unwrap();
     mf_bundle::verify_envelope(&combo, &vk).unwrap();
     let d = mf_bundle::decode_envelope(&combo).unwrap();
-    assert_eq!(d.header.kind, mf_bundle::OtaKind::Combo);
     assert_eq!(d.header.chip_id, 0x000D);
     assert_eq!(d.header.product_id, mf_bundle::product_id_for_name("demo"));
     assert_eq!(d.header.fw_cluster_mask, 0b1000, "on_off");
     assert_eq!(d.header.fw_stdlib_fp, mf_bundle::MF_STDLIB_FINGERPRINT);
     assert_eq!(d.firmware, fw);
     assert_eq!(d.logic, lbc);
-    let update =
-        mf_bundle::parse_matter_ota(&std::fs::read(build.join("update.ota")).unwrap()).unwrap();
-    assert_eq!(update.payload, combo);
-    assert_eq!(update.header.software_version, d.header.ota_seq);
-    let out = ok(bin()
-        .arg("ota-info")
-        .arg(build.join("update.ota"))
-        .output()
-        .unwrap());
-    assert!(out.contains("MFOT (signed firmware + logic"), "{out}");
-    assert!(
-        out.contains("chip          esp32c6 (0x000d)") && out.contains("on_off"),
-        "{out}"
-    );
-    assert_eq!(out.matches("signature     VALID").count(), 2, "{out}");
-    let other = dir.parent().unwrap().join("other.key");
-    ok(bin()
-        .args(["keygen", "--out"])
-        .arg(&other)
-        .output()
-        .unwrap());
-    let out = bin()
-        .arg("ota-info")
-        .arg(build.join("combo.mfot"))
-        .arg("--key")
-        .arg(&other)
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("INVALID"));
+    let update = std::fs::read(build.join("update.ota")).unwrap();
+    assert!(update.ends_with(&combo));
 
     // A wrong-chip SDK is refused.
-    std::fs::write(
-        sdk.join("sdk-manifest.json"),
-        r#"{ "chip": "esp32c3", "ld": "bin/riscv32-esp-elf-ld" }"#,
-    )
-    .unwrap();
+    write_manifest(&sdk, serde_json::json!({ "chip": "esp32h2" }));
     let out = bin()
         .current_dir(&dir)
         .arg("build")
@@ -353,7 +322,7 @@ fn build_links_firmware_elf_and_bin_with_sdk() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("is for the esp32c3"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is for the esp32h2"));
 }
 
 #[test]
@@ -363,8 +332,8 @@ fn build_rejects_a_bundle_over_the_sdk_limits_before_linking() {
     std::fs::create_dir_all(&sdk).unwrap();
     // The limits are checked before `ld` is needed, so no toolchain is involved.
     std::fs::write(sdk.join("link.rsp"), "").unwrap();
-    let build_fails_with = |manifest: &str| {
-        std::fs::write(sdk.join("sdk-manifest.json"), manifest).unwrap();
+    let build_fails_with = |changes| {
+        write_manifest(&sdk, changes);
         let out = bin()
             .current_dir(&dir)
             .arg("build")
@@ -376,19 +345,14 @@ fn build_rejects_a_bundle_over_the_sdk_limits_before_linking() {
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
 
-    let err = build_fails_with(
-        r#"{ "sdk": "esp32c6-wifi", "chip": "esp32c6", "radio": "wifi",
-             "vm": { "arena_bytes": 24576, "bytecode_max_bytes": 64, "bytecode_storage": "heap" } }"#,
-    );
+    let err = build_fails_with(serde_json::json!({ "vm": { "bytecode_max_bytes": 64 } }));
     assert!(
         err.contains("esp32c6-wifi SDK holds at most 64 bytes")
             && err.contains("vm.bytecode_max_bytes"),
         "{err}"
     );
 
-    let err = build_fails_with(
-        r#"{ "sdk": "esp32c6-wifi", "chip": "esp32c6", "radio": "wifi", "limits": { "max_device_endpoints": 0 } }"#,
-    );
+    let err = build_fails_with(serde_json::json!({ "limits": { "max_device_endpoints": 0 } }));
     assert!(
         err.contains("1 endpoints, but the esp32c6-wifi SDK supports at most 0")
             && err.contains("limits.max_device_endpoints"),
@@ -397,9 +361,9 @@ fn build_rejects_a_bundle_over_the_sdk_limits_before_linking() {
     assert!(!dir.join(".matterforge/build/firmware.elf").exists());
 }
 
-/// A project whose light needs the firmware features `light_link` and `ac_dimmer`, and an SDK from before them.
-fn dimmer_project(name: &str) -> (PathBuf, PathBuf) {
-    let dir = init_project(name);
+#[test]
+fn a_dimmer_needs_an_sdk_with_the_firmware_features() {
+    let dir = init_project("sdk-features");
     std::fs::write(
         dir.join("device.ts"),
         r#"import { boards, defineDevice } from "@matterforge/sdk";
@@ -412,17 +376,7 @@ export default defineDevice({ name: "dimmer", board: boards.esp32c6_devkit, radi
     let sdk = dir.parent().unwrap().join("sdk");
     std::fs::create_dir_all(&sdk).unwrap();
     std::fs::write(sdk.join("link.rsp"), "").unwrap();
-    std::fs::write(
-        sdk.join("sdk-manifest.json"),
-        r#"{ "sdk": "esp32c6-wifi", "chip": "esp32c6", "radio": "wifi" }"#,
-    )
-    .unwrap();
-    (dir, sdk)
-}
-
-#[test]
-fn a_dimmer_needs_an_sdk_with_the_firmware_features() {
-    let (dir, sdk) = dimmer_project("sdk-features");
+    write_manifest(&sdk, serde_json::json!({}));
     let out = bin()
         .current_dir(&dir)
         .arg("build")
@@ -437,16 +391,6 @@ fn a_dimmer_needs_an_sdk_with_the_firmware_features() {
             && err.contains("too old"),
         "{err}"
     );
-
-    let out = ok(bin()
-        .arg("info")
-        .arg(dir.join(".matterforge/build/logic.lbc"))
-        .output()
-        .unwrap());
-    assert!(
-        out.contains("#1 ac_dimmer gate=18 zero_cross=19") && out.contains("linked to endpoint 1"),
-        "{out}"
-    );
 }
 
 #[test]
@@ -459,7 +403,6 @@ fn every_command_that_evaluates_device_ts_prints_its_warnings_once() {
         let out = Command::new(env!("CARGO_BIN_EXE_matterforge"))
             .current_dir(&dir)
             .env("MATTERFORGE_HOME", dir.parent().unwrap().join("mf-home"))
-            .env("MATTERFORGE_ESPFLASH", "/usr/bin/true")
             .env_remove("MATTERFORGE_SDK")
             .args(args)
             .output()

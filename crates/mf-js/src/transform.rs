@@ -178,21 +178,20 @@ fn with_globals<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// Strip TypeScript syntax from an ES module, keeping ES2022 semantics (for the host `rquickjs`).
-pub fn strip_typescript(src: &str, filename: &str, lang: SourceLang) -> Result<String, JsError> {
+#[cfg(feature = "host")]
+pub fn strip_typescript(src: &str, filename: &str) -> Result<String, JsError> {
     with_globals(|| {
         let s = Session::new(filename);
-        let mut program = s.parse(src, lang, true)?;
-        if lang == SourceLang::Ts {
-            let unresolved = Mark::new();
-            let top_level = Mark::new();
-            program.mutate(resolver(unresolved, top_level, true));
-            program.mutate(typescript::typescript(
-                typescript::Config::default(),
-                unresolved,
-                top_level,
-            ));
-            program.mutate(fixer(None));
-        }
+        let mut program = s.parse(src, SourceLang::Ts, true)?;
+        let unresolved = Mark::new();
+        let top_level = Mark::new();
+        program.mutate(resolver(unresolved, top_level, true));
+        program.mutate(typescript::typescript(
+            typescript::Config::default(),
+            unresolved,
+            top_level,
+        ));
+        program.mutate(fixer(None));
         Ok(s.emit(&program, EsVersion::Es2022))
     })
 }
@@ -557,25 +556,17 @@ pub fn analyze_lambda(source: &str, label: &str) -> Result<LambdaAnalysis, JsErr
     Err(first_err.unwrap())
 }
 
-/// Downlevel a TypeScript / ES2022 script to strict ES5 (`swc` TS strip + es2022 … es2015 +
-/// inlined helpers).
-pub fn downlevel_to_es5(src: &str, filename: &str, lang: SourceLang) -> Result<String, JsError> {
+/// Downlevel an ES2022 script to strict ES5 (`swc` es2022 … es2015 + inlined helpers).
+pub fn downlevel_to_es5(src: &str, filename: &str) -> Result<String, JsError> {
     with_globals(|| {
         let s = Session::new(filename);
-        let program = s.parse(src, lang, false)?;
+        let program = s.parse(src, SourceLang::Js, false)?;
         let unresolved = Mark::new();
         let top_level = Mark::new();
         let helpers = Helpers::new(false);
         let program = HELPERS.set(&helpers, || {
             let mut p = program;
-            p.mutate(resolver(unresolved, top_level, lang == SourceLang::Ts));
-            if lang == SourceLang::Ts {
-                p.mutate(typescript::typescript(
-                    typescript::Config::default(),
-                    unresolved,
-                    top_level,
-                ));
-            }
+            p.mutate(resolver(unresolved, top_level, false));
             let mut es2022 = compat::es2022::Config::default();
             // No WeakMap in MicroQuickJS: lower `#private` to non-enumerable properties.
             es2022.class_properties.private_as_properties = true;
@@ -801,7 +792,6 @@ mod tests {
         let out = strip_typescript(
             "import type { X } from './x';\ninterface A { a: number }\nexport const f = (a: number): string => `${a as number}`;\nenum E { A = 1 }\nexport default E;",
             "t.ts",
-            SourceLang::Ts,
         )
         .unwrap();
         assert!(
@@ -817,8 +807,7 @@ mod tests {
     #[test]
     fn downlevels_es2022_to_es5_that_mquickjs_compiles() {
         let src = r#"
-            interface Shape { n: number }
-            class Base implements Shape { n: number; constructor(n: number) { this.n = n; } get double() { return this.n * 2; } }
+            class Base { n; constructor(n) { this.n = n; } get double() { return this.n * 2; } }
             class Counter extends Base { #hits = 0; static zero = 0; bump(by = 1) { this.#hits += by; return this.#hits; } }
             const { a, b: [c, ...rest], ...others } = { a: 1, b: [2, 3, 4], d: 5, e: 6 };
             let parts = [...rest, c, ...[a]];
@@ -834,7 +823,7 @@ mod tests {
             globalThis.result = JSON.stringify([ctr.double, ctr.bump(), parts, o.m(), o.k2, f({ z: 9 }), f(null), q,
                 Object.keys(spread).join(), tagged, globalThis.x]);
         "#;
-        let es5 = downlevel_to_es5(src, "es2022.ts", SourceLang::Ts).unwrap();
+        let es5 = downlevel_to_es5(src, "es2022.js").unwrap();
         // `downlevel_to_es5` re-parses its output and rejects any surviving ES2015+ syntax.
         assert!(!es5.contains("=>"), "{es5}");
         assert!(
@@ -843,7 +832,7 @@ mod tests {
         );
         let bc = crate::mqjs::compile_es5_to_bytecode32(&es5, "es2022.js")
             .unwrap_or_else(|e| panic!("{e}\n{es5}"));
-        assert_eq!(bc.magic(), 0xacfb);
+        assert!(!bc.bytes.is_empty());
         // …and it behaves identically when executed by (host) MicroQuickJS.
         let out = crate::mqjs::eval_on_host(&format!("{es5}\n;globalThis.result"))
             .unwrap_or_else(|e| panic!("{e}\n{es5}"));

@@ -1,4 +1,4 @@
-//! Compiles the embedded `bellard/mquickjs` host compiler (`mqjs -m32` equivalent) against the
+//! Compiles the `bellard/mquickjs` host compiler (`mqjs -m32` equivalent) against the
 //! canonical 64-bit MatterForge stdlib tables in `shared/mquickjs/generated/`.
 //!
 //! mquickjs exports the same C API names as QuickJS-NG (`JS_Eval`, `JS_NewContext`, …), which

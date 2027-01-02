@@ -1,4 +1,4 @@
-//! Embedded `bellard/mquickjs` 64->32-bit bytecode compiler (`JS_PrepareBytecode64to32`).
+//! The `bellard/mquickjs` 64->32-bit bytecode compiler (`JS_PrepareBytecode64to32`).
 
 use std::ffi::{c_char, CString};
 use std::sync::Mutex;
@@ -26,7 +26,6 @@ extern "C" {
         out_cap: usize,
     ) -> i32;
     fn mf_mqjs_free(p: *mut u8);
-    fn mf_mqjs_header32_size() -> usize;
 }
 
 /// Serialize access: mquickjs keeps no global mutable state, but the cost is negligible
@@ -40,20 +39,6 @@ pub struct Bytecode32 {
     pub bytes: Vec<u8>,
     /// `JS_BYTECODE_VERSION_32` reported by the compiler.
     pub version: u16,
-}
-
-impl Bytecode32 {
-    pub fn magic(&self) -> u16 {
-        u16::from_le_bytes([self.bytes[0], self.bytes[1]])
-    }
-
-    pub fn base_addr(&self) -> u32 {
-        u32::from_le_bytes(self.bytes[4..8].try_into().unwrap())
-    }
-
-    pub fn header_len() -> usize {
-        unsafe { mf_mqjs_header32_size() }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -144,10 +129,11 @@ mod tests {
         let bc =
             compile_es5_to_bytecode32("var x = 1 + 2; function f(a) { return a * x; }", "t.js")
                 .unwrap();
-        assert_eq!(bc.magic(), mf_bundle::JS_BYTECODE_MAGIC);
+        assert!(bc
+            .bytes
+            .starts_with(&mf_bundle::JS_BYTECODE_MAGIC.to_le_bytes()));
         assert_eq!(bc.version, mf_bundle::JS_BYTECODE_VERSION_32);
-        assert_eq!(bc.base_addr(), 0);
-        assert_eq!(Bytecode32::header_len(), 16);
+        assert_eq!(bc.bytes[4..8], [0; 4], "base_addr");
         assert!(bc.bytes.len() > 16);
         // Deterministic output.
         let again =

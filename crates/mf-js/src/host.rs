@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
-use rquickjs::{Context, Ctx, Function, Module, Object, Promise, Runtime, Value};
+use rquickjs::{Context, Ctx, Function, Module, Object, Promise, Runtime, Undefined, Value};
 
 use crate::ir::DeviceBuildIR;
 use crate::modules::{ModuleId, ModuleSource, SDK};
@@ -25,19 +25,14 @@ const TIME_LIMIT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub struct HostEvaluation {
     pub ir: DeviceBuildIR,
-    /// The raw JSON produced by `JSON.stringify(default export)`.
+    /// What the SDK returned.
     pub ir_json: String,
     /// Build warnings of the SDK (`getBuildWarnings`): strapping, USB and console pins, lowered I2C clocks, …
     pub warnings: Vec<String>,
-    /// `console.*` output captured from device.ts / SDK code.
-    pub console: Vec<String>,
-    /// The name of every module loaded while evaluating.
-    pub modules: Vec<String>,
 }
 
 struct Shared {
     resolver: ModuleResolver,
-    loaded: RefCell<Vec<String>>,
     last_error: RefCell<Option<JsError>>,
 }
 
@@ -77,16 +72,13 @@ impl Loader for HostLoader {
         let id = ModuleId::from_name(name);
         let result = self.0.resolver.load(&id).and_then(|(src, lang)| {
             if lang == SourceLang::Ts {
-                strip_typescript(&src, &id.name(), lang)
+                strip_typescript(&src, &id.name())
             } else {
                 Ok(src)
             }
         });
         match result {
-            Ok(src) => {
-                self.0.loaded.borrow_mut().push(id.name());
-                Module::declare(ctx.clone(), name, src)
-            }
+            Ok(src) => Module::declare(ctx.clone(), name, src),
             Err(e) => {
                 let msg = e.to_string();
                 self.0.last_error.borrow_mut().replace(e);
@@ -142,7 +134,6 @@ pub fn evaluate_device(device_ts: &Path) -> Result<HostEvaluation, JsError> {
         .unwrap_or_else(|| PathBuf::from("."));
     let shared = Rc::new(Shared {
         resolver: ModuleResolver::new(&project_dir),
-        loaded: RefCell::new(Vec::new()),
         last_error: RefCell::new(None),
     });
 
@@ -153,7 +144,6 @@ pub fn evaluate_device(device_ts: &Path) -> Result<HostEvaluation, JsError> {
     rt.set_max_stack_size(4 << 20);
     rt.set_loader(HostResolver(shared.clone()), HostLoader(shared.clone()));
     let ctx = Context::full(&rt).map_err(|e| JsError::Other(format!("rquickjs context: {e}")))?;
-    let console: Rc<RefCell<Vec<String>>> = Rc::default();
 
     let result = ctx.with(|ctx| -> Result<(String, Vec<String>), JsError> {
         let fail = |ctx: &Ctx<'_>, e: rquickjs::Error, what: &str| -> JsError {
@@ -163,11 +153,8 @@ pub fn evaluate_device(device_ts: &Path) -> Result<HostEvaluation, JsError> {
             JsError::Host(format!("{what}: {}", describe_exception(ctx, e)))
         };
         let g = ctx.globals();
-        let log_sink = console.clone();
-        let host_log = Function::new(ctx.clone(), move |level: String, msg: String| {
-            log_sink.borrow_mut().push(format!("[{level}] {msg}"));
-        })
-        .map_err(|e| fail(&ctx, e, "host setup"))?;
+        let host_log = Function::new(ctx.clone(), |msg: String| eprintln!("device.ts: {msg}"))
+            .map_err(|e| fail(&ctx, e, "host setup"))?;
         g.set("__mf_host_log", host_log)
             .map_err(|e| fail(&ctx, e, "host setup"))?;
         ctx.eval::<(), _>(PRELUDE)
@@ -187,7 +174,7 @@ pub fn evaluate_device(device_ts: &Path) -> Result<HostEvaluation, JsError> {
             default = p.finish().map_err(|e| fail(&ctx, e, &name))?;
         }
         let json = ctx
-            .json_stringify(default.clone())
+            .json_stringify_replacer_space(default.clone(), Undefined, 2)
             .map_err(|e| fail(&ctx, e, "JSON.stringify(default export)"))?
             .ok_or_else(|| JsError::Host("default export is not JSON-serializable".into()))?;
         let json = json
@@ -205,13 +192,9 @@ pub fn evaluate_device(device_ts: &Path) -> Result<HostEvaluation, JsError> {
         ))
     })?;
     ir.validate()?;
-    let console = console.borrow().clone();
-    let modules = shared.loaded.borrow().clone();
     Ok(HostEvaluation {
         ir,
         ir_json,
         warnings,
-        console,
-        modules,
     })
 }

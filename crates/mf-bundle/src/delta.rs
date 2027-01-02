@@ -5,8 +5,8 @@
 //! "MFD1" | u32 base_len | u8 base_id[32] | u32 update_len | patch
 //! ```
 //!
-//! The patch turns `firmware.bin` of the device (`base_len` bytes, told by its [`firmware_id`]) into a complete `MFFW` or
-//! `MFOT`, which the device then checks as if it had been sent whole: nothing here is signed. The device's decoder is
+//! The patch turns `firmware.bin` of the device (`base_len` bytes, told by its [`firmware_id`]) into a complete `MFOT`,
+//! which the device then checks as if it had been sent whole: nothing here is signed. The device's decoder is
 //! `firmware/core/components/logic_loader/mf_delta.c`.
 //!
 //! The patch is a list of records, until `update_len` bytes are made:
@@ -25,8 +25,8 @@ use sha2::{Digest, Sha256};
 use crate::ota_envelope::{ESP_IMAGE_HEADER_LEN, ESP_IMAGE_MAGIC};
 use crate::{BundleError, Result};
 
-pub const MF_DELTA_MAGIC: [u8; 4] = *b"MFD1";
-pub const MF_DELTA_HEADER_LEN: usize = 44;
+const MF_DELTA_MAGIC: [u8; 4] = *b"MFD1";
+const MF_DELTA_HEADER_LEN: usize = 44;
 /// In every firmware that takes a delta (an error message of `mf_ota.c`).
 const SUPPORT_MARKER: &[u8] = b"mf-delta-1";
 
@@ -62,7 +62,7 @@ pub fn takes_delta(firmware: &[u8]) -> bool {
         .any(|w| w == SUPPORT_MARKER)
 }
 
-/// `update` (a signed `MFFW` or `MFOT`) for a device that runs `base`. It is applied once here, so what comes out works.
+/// `update` (a signed `MFOT`) for a device that runs `base`. It is applied once here, so what comes out works.
 pub fn make_delta(base: &[u8], update: &[u8]) -> Result<Vec<u8>> {
     let id = firmware_id(base)?;
     let len = |n: usize| u32::try_from(n).map_err(|_| bad("too large for a delta"));
@@ -440,8 +440,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        keypair_from_seed, ConfigSection, EndpointConfig, LogicBundle, OtaEnvelope, OtaKind,
-        RoutesSection, JS_BYTECODE_MAGIC, JS_BYTECODE_VERSION_32, MF_STDLIB_FINGERPRINT,
+        keypair_from_seed, ConfigSection, EndpointConfig, LogicBundle, OtaEnvelope, RoutesSection,
+        JS_BYTECODE_MAGIC, JS_BYTECODE_VERSION_32, MF_STDLIB_FINGERPRINT,
     };
 
     fn random(n: usize, mut seed: u32) -> impl Iterator<Item = u8> {
@@ -533,12 +533,17 @@ mod tests {
             }],
             buses: Vec::new(),
         };
-        let logic = LogicBundle::new(20, true, config, RoutesSection::default(), bytecode)
-            .encode_signed(&key)
-            .unwrap();
+        let logic = LogicBundle {
+            bundle_seq: 20,
+            mquickjs_bc_version: JS_BYTECODE_VERSION_32,
+            config,
+            routes: RoutesSection::default(),
+            bytecode,
+        }
+        .encode_signed(&key)
+        .unwrap();
         let (base, firmware) = firmwares();
         let update = OtaEnvelope {
-            kind: OtaKind::Combo,
             ota_seq: 20,
             chip_id: 0x0D,
             product_id: 0x9A31,

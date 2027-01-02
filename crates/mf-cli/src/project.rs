@@ -91,7 +91,7 @@ impl Project {
         let dir = self.state_dir().join(PAIRING_DIR);
         let path = dir.join("code");
         std::fs::create_dir_all(&dir)?;
-        // Projects from before this file do not ignore it
+        // That of `init` does not have it
         std::fs::write(dir.join(".gitignore"), "*\n")?;
         std::fs::write(&path, format!("{passcode} {discriminator}\n"))
             .with_context(|| path.display().to_string())?;
@@ -101,17 +101,6 @@ impl Project {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
         Ok(())
-    }
-
-    /// For `info`: look for `.matterforge/signing.key` next to a `logic.lbc` (build dir) or in cwd.
-    pub fn discover_key_near(lbc: &Path) -> Option<SigningKey> {
-        let abs = std::fs::canonicalize(lbc).ok()?;
-        abs.ancestors()
-            .skip(1)
-            .flat_map(|d| [d.join(KEY_FILE), d.join(STATE_DIR).join(KEY_FILE)])
-            .chain(std::iter::once(PathBuf::from(STATE_DIR).join(KEY_FILE)))
-            .find(|p| p.is_file())
-            .and_then(|p| mf_bundle::load_signing_key(&p).ok())
     }
 }
 
