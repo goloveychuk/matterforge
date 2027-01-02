@@ -20,7 +20,7 @@ The web IDE works in two modes. Both make the same firmware, with [`crates/mf-bu
 
 | | Web only | Server |
 |---|---|---|
-| Where | the [public site](https://goloveychuk.github.io/matterforge/), or `packages/web/dist` on any static host | Home Assistant, or `matterforge serve` |
+| Where | the [public site](https://goloveychuk.github.io/matterforge/), or `packages/web/dist` on any static host with `https://` | Home Assistant, or `matterforge serve` |
 | `device.ts` and signing keys | in the browser | folders on the server |
 | Builds | in the browser: `mf-build` as wasm, `ld.wasm` | on the server: `mf-build`, native GNU ld. They go on when the page is closed |
 | Flashing over USB | yes | yes, from the browser. The board then joins MatterForge's fabric by itself |
@@ -88,8 +88,9 @@ the IDE asks. Signing keys are in `<name>/.matterforge` too, and a deleted devic
 
 - **The link controls the devices.** The server only listens on this computer and needs the token in the link, which is kept in
   the fabric directory.
-- **Devices and keys that an older version left in the browser** show up under "Still in this browser", to be moved to the server.
-  Those of another address, like the public site, are exported there and imported in the Settings of the device.
+- **Signing keys from web only mode**, like on the public site, are exported there and imported here, in the Settings of the
+  device. If an older version left devices in the browser at this address, move them to the server with version 0.2.0 first: later
+  ones no longer show them.
 - SDKs are taken from `~/.matterforge/sdk/<target>` and `dist/sdks/<target>`, or downloaded with `--sdks <list>`.
 - While the server runs, `matterforge fabric` cannot use the same fabric.
 - Development: `node packages/web/build.ts --serve`, while `matterforge serve` runs on its default port.
@@ -155,6 +156,7 @@ wiring, automations), **Install** and the USB logs. It is made for phones first:
 - **Build debug** makes the same firmware with verbose logs, about 50 KB larger. After installing it over USB, the logs open.
 - **Install** over USB, over Matter (server mode) or as a file builds first if something changed.
 - In web only mode, devices are in the local storage of the browser, and their signing keys in its IndexedDB: export the keys.
+  Building needs `https://` or `localhost`.
 
 State and actions are in [`src/app`](packages/web/src/app), outside of [React](https://react.dev), so that builds and updates go on
 whatever is on the screen; the components are in [`src/ui`](packages/web/src/ui).
@@ -169,64 +171,33 @@ their [esm.sh](https://esm.sh) builds, downloaded once and checked against the S
 pinned as well: the page has their SHA-256 from the build and refuses all others, so build it again after packaging an SDK. Only
 type checking needs `npm ci` (`npm run typecheck`).
 
-## CI / GitHub Pages
+## Building and releases
 
-The Core firmware is published as link-only SDKs named `<mcu>-<radio>[-debug]`, one per valid MCU × radio × debug
-combination listed once in [`scripts/sdk-matrix.sh`](scripts/sdk-matrix.sh) (`--names` prints them, `--json` the CI
-matrix). Today that is
-`esp32c6` × {`wifi`, `thread`, `thread-mtd`} and `esp32h2` × {`thread`, `thread-mtd`}, each × {release, `-debug`};
-radio support depends on the chip, so only valid rows are listed. The scripts and `packages/web/src/targets.ts` derive
-the chip and radio from the name. The defaults chain is per radio; per-target overrides live in `*.<mcu>` sibling
-fragments that IDF applies right after the fragment they extend, and component versions are locked per target in
-`firmware/core/dependencies.lock.<mcu>` (same versions on both chips).
+```sh
+npm ci && npm run build          # packages/sdk, which cargo embeds: first
+cargo build --release -p mf-cli  # the matterforge command
+npm test && cargo test --workspace
 
-ESP32-H2 has 320 KB of SRAM against the C6's 512 KB, so `firmware/core/sdkconfig.defaults.core.esp32h2` moves the
-bytecode copy to an exact-size heap block, shrinks the JS arena to 24 KB, caps a device at 6 endpoints and moves
-BLE-controller, FreeRTOS and flash-driver code out of IRAM (the MTD SDK also trims the radio buffers). That leaves
-about 180 KB of heap (MTD) / 170 KB (FTD) instead of 72 KB; each SDK's `sdk-manifest.json` exports the resulting
-`vm` capacities and `limits.max_device_endpoints`, which the CLI and web IDE check before flashing.
+# The web IDE. The tools need Docker
+crates/mf-wasm/build-pkg.sh && scripts/build-wasm-tools.sh && node packages/web/build.ts
+# A firmware SDK. Needs Docker and GNU tar
+scripts/release-sdk.sh esp32c6-wifi
+```
 
-[`.github/workflows/build.yml`](.github/workflows/build.yml) (push to `main`, `v*` tags, manual dispatch) runs in
-parallel:
+The firmware is published as SDKs to link with, named `<chip>-<radio>[-debug]`. [`scripts/sdk-matrix.sh`](scripts/sdk-matrix.sh)
+lists them: `esp32c6` with `wifi`, `thread` and `thread-mtd`, and `esp32h2` with `thread` and `thread-mtd`. The `-debug` ones have
+verbose logs. [firmware/core/README.md](firmware/core/README.md) describes what is in them, and what is different on the
+ESP32-H2, which has less RAM.
 
-- **`sdk`**, one matrix job per SDK: [`scripts/release-sdk.sh <sdk>`](scripts/release-sdk.sh) = `scripts/build-core.sh`
-  → `scripts/package-sdk.sh` (its standalone relink of the all-12 manifest is the link smoke test) →
-  `scripts/package-web-sdk.sh` → the release archive (both archives compressed with `pigz`). Run it locally to
-  reproduce one leg (needs Docker + GNU tar).
-- **`wasm-tools`** (`ld.wasm` / `mquickjs.wasm`), **`mf-wasm`** (`crates/mf-wasm`, prebuilt `wasm-bindgen` pinned by
-  `Cargo.lock`) and **`test`** (`cargo test --workspace`, `npm test`), none of which need the firmware caches. `cargo` embeds `packages/sdk`, so
-  `npm ci && npm run build` comes before it, there as well as on your computer.
-- Then **`site`** merges the SDKs into one `index.json` (`package-web-sdk.sh --index`) + `SHA256SUMS`, builds the web
-  IDE, attests, and feeds `deploy` (Pages, `main`) / `release` (`v*` tags).
+[`build.yml`](.github/workflows/build.yml) builds all of this on every push to `main`, and deploys the
+[web IDE](https://goloveychuk.github.io/matterforge/) with every SDK. A `v*` tag makes a release of:
 
-Caching: each SDK has its own ccache (variants share almost nothing), saved under a run-scoped key even when the leg fails.
-The IDF component cache is shared per MCU (keyed on its `dependencies.lock.<mcu>`). `wasm-tools` skips its build if nothing
-that it reads has changed, except for tags; bump `OUTPUT_CACHE_VERSION` in the workflow to build it again.
+- `<sdk>-sdk.tar.gz`, for `matterforge build --sdk <dir>`, with a linker for x86_64 Linux
+- `<sdk>-web-sdk.tar.gz`, the same without the linker, which Home Assistant downloads
+- `matterforge.zip`, the Home Assistant integration
 
-- **Web IDE:** <https://goloveychuk.github.io/matterforge/>, deployed with every SDK (`sdks/index.json`), so it links
-  and flashes entirely in the browser (WebSerial). The `-debug` SDKs are selectable targets.
-- **Artifacts** (each run) / **Release assets** (`v*` tags): `<mcu>-<radio>[-debug]-sdk.tar.gz`, the linkable SDK
-  including `bin/riscv32-esp-elf-ld` (linux-x86_64) for `matterforge build --sdk <dir>`, plus `SHA256SUMS`. The
-  `web-sdks` artifact holds the browser archives + `index.json`; a release has them as `<sdk>-web-sdk.tar.gz`, for the Home
-  Assistant integration of that version (`matterforge.zip`, artifact `ha-integration`).
-- **Provenance:** every SDK archive, `SHA256SUMS` and every file of the Pages site (web SDKs, `ld.wasm`,
-  `mquickjs.wasm`, the IDE bundle) gets a Sigstore-signed [SLSA build provenance](https://slsa.dev/spec/v1.0/provenance)
-  attestation from `actions/attest`, binding its sha256 to this repo, the exact commit, the workflow file and the run.
-  Verify a download (needs the [GitHub CLI](https://cli.github.com/)):
+Each file has a [build provenance](https://slsa.dev/spec/v1.0/provenance) attestation:
 
-  ```sh
-  gh attestation verify esp32c6-thread-sdk.tar.gz --repo goloveychuk/matterforge
-  # stricter: only accept release builds made by this workflow from a v* tag
-  gh attestation verify esp32c6-thread-sdk.tar.gz --repo goloveychuk/matterforge \
-    --signer-workflow goloveychuk/matterforge/.github/workflows/build.yml --source-ref refs/tags/v0.1.0
-  ```
-
-  The attestations are listed under the repo's **Actions → Attestations**; each links to the commit and run that built
-  the file.
-- The SDKs are link-only bases: CI never builds device firmware. Each device is linked locally by the CLI or in the
-  browser IDE from its `device.ts`.
-- `-debug` SDKs have verbose logs (CHIP progress, ESP-IDF info, OpenThread note) and are about 50 KB larger.
-- `MF_CACHE_DIR=<dir>` makes `build-core.sh`, `package-sdk.sh` and `build-wasm-tools.sh` bind-mount
-  `<dir>/{ccache,idf-cache,build,emsdk}` instead of the named Docker volumes (CI caches all but the build dirs with
-  `actions/cache`); `MF_CCACHE_MAXSIZE` overrides the 30G ccache limit (CI: 2G per SDK); `IDF_IMAGE` overrides the
-  `espressif/idf:v5.5.3` image (CI pins it by digest).
+```sh
+gh attestation verify esp32c6-thread-sdk.tar.gz --repo goloveychuk/matterforge
+```

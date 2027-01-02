@@ -1,11 +1,10 @@
 import { boards, defineDevice, sht4x } from "@matterforge/sdk";
 
 /**
- * Battery Thread temperature sensor ("thread-mtd": a Minimal Thread Device, which never routes):
+ * Thread temperature sensor ("thread-mtd": a Minimal Thread Device, which never routes):
  * - Sensirion SHT4x on I2C (GPIO6 SDA / GPIO7 SCL), one low-repeatability reading per minute
- * - no bridge endpoints, no LEDs: the radio sleeps between readings
  */
-export default defineDevice({ name: "Thread Temp", board: boards.esp32c6_devkit, radio: "thread-mtd", bridge: false }, dev => {
+export default defineDevice({ name: "Thread Temp", board: boards.esp32c6_devkit, radio: "thread-mtd" }, dev => {
     const i2c = dev.i2c({ sda: 6, scl: 7 });
     const sensor = dev.use(sht4x({ bus: i2c, id: "garden", name: "Garden", precision: "low", pollIntervalMs: 60_000 }));
 

@@ -20,7 +20,7 @@ import {
 } from "@codemirror/view";
 import type { Diagnostic } from "../dsl/evaluate.ts";
 
-export interface DeviceEditor {
+interface DeviceEditor {
     view: EditorView;
     getSource(): string;
     /** In one step, which undo takes back. */

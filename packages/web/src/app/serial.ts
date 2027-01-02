@@ -4,7 +4,7 @@ import { builtFile } from "../build/builder.ts";
 import { BOARDS } from "../device-config.ts";
 import { flashImages, FULL_FLASH_LAYOUT, nvsEraseImage, type FlashImage } from "../serial/flasher.ts";
 import { SerialLink } from "../serial/link.ts";
-import { TARGETS, type Mcu } from "../targets.ts";
+import type { Mcu } from "../targets.ts";
 import type { Onboarding } from "../ui/console.ts";
 import { errorMessage, formatBytes } from "../util/format.ts";
 import { refreshLibrary } from "./library.ts";
@@ -130,11 +130,10 @@ async function joinFabric(project: string, built: Built, mac: string) {
 /** Forgets Matter fabrics and the Thread network, and nothing else. */
 export async function factoryReset() {
     const { board } = workspace.get().config;
-    const chip = TARGETS.find(t => board && t.chip === BOARDS[board].chip)?.chip;
-    if (!chip) {
+    if (!board) {
         notify("Set the board in device.ts first", "warn");
     } else if (link.port || (await choosePort())) {
-        await flash(chip, async () => async () => [nvsEraseImage()]);
+        await flash(BOARDS[board].chip, async () => async () => [nvsEraseImage()]);
     }
 }
 

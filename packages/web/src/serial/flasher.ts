@@ -1,16 +1,8 @@
 /**
- * WebSerial flasher on espressif/esptool-js 0.7.1:
+ * Writes images to a board with esptool-js, over Web Serial.
  *
- * - Full flash (USB): bootloader 0x0, partition table 0x8000, ota_data 0x16000, fctry 0x18000, firmware.bin 0x20000,
- *   logic.lbc 0x3E0000 (stub flasher, deflate, MD5 read-back verification).
- * - Factory reset: the `nvs` partition (0x9000) is overwritten with 0xFF, dropping Matter fabrics, the Thread
- *   dataset and the endpoint map. A device that still holds a fabric keeps BLE commissioning off, so a re-flash
- *   without it cannot be paired again.
- *
- * The images can depend on the MAC address of the board (`flashImages` with a function).
- *
- * Resets go through `hardResetPort` (esptool-js#279 workaround); USB-Serial/JTAG uses esptool-js's own
- * UsbJtagSerialReset sequence to enter the ROM bootloader.
+ * A device that still holds a fabric keeps BLE commissioning off, so it cannot be paired again after a full flash without a
+ * factory reset (`nvsEraseImage`).
  */
 
 import { ESPLoader, HardReset, Transport, type IEspLoaderTerminal } from "esptool-js";
@@ -24,36 +16,32 @@ export interface FlashImage {
     data: Uint8Array;
 }
 
-export interface FlashProgress {
+interface FlashProgress {
     image: FlashImage;
     index: number;
     count: number;
-    /** bytes of this image written */
-    written: number;
-    total: number;
     /** 0..1 across all images (by size) */
     overall: number;
 }
 
-export interface FlashCallbacks {
+interface FlashCallbacks {
     log(line: string): void;
     progress(p: FlashProgress): void;
 }
 
-export interface FlashResult {
+interface FlashResult {
     chip: string;
     bytes: number;
     ms: number;
 }
 
-/** Flash order and offsets of a full flash; images that are absent are skipped (with a warning). */
-export const FULL_FLASH_LAYOUT: readonly { name: string; address: number; required: boolean }[] = [
-    { name: "bootloader.bin", address: FLASH.bootloader, required: true },
-    { name: "partition-table.bin", address: FLASH.partitionTable, required: true },
-    { name: "ota_data_initial.bin", address: FLASH.otaData, required: true },
-    { name: "fctry.bin", address: FLASH.fctry, required: false },
-    { name: "firmware.bin", address: FLASH.ota0, required: true },
-    { name: "logic.lbc", address: FLASH.logicA, required: false },
+export const FULL_FLASH_LAYOUT: readonly Omit<FlashImage, "data">[] = [
+    { name: "bootloader.bin", address: FLASH.bootloader },
+    { name: "partition-table.bin", address: FLASH.partitionTable },
+    { name: "ota_data_initial.bin", address: FLASH.otaData },
+    { name: "fctry.bin", address: FLASH.fctry },
+    { name: "firmware.bin", address: FLASH.ota0 },
+    { name: "logic.lbc", address: FLASH.logicA },
 ];
 
 /** 0xFF over the whole `nvs` partition: NVS treats erased pages as empty, so the next boot starts uncommissioned. */
@@ -92,16 +80,15 @@ function terminal(log: (line: string) => void): IEspLoaderTerminal {
 
 export async function flashImages(
     port: SerialPort,
-    /** A function gets the MAC address of the board. */
-    source: FlashImage[] | ((mac: string) => Promise<FlashImage[]>),
+    imagesFor: (mac: string) => Promise<FlashImage[]>,
     callbacks: FlashCallbacks,
-    options: { baudrate?: number; usbSerialJtag: boolean; chip: Mcu },
+    options: { usbSerialJtag: boolean; chip: Mcu },
 ): Promise<FlashResult> {
     const t0 = performance.now();
     const transport = new Transport(port, false);
     const loader = new ESPLoader({
         transport,
-        baudrate: options.baudrate ?? 921600,
+        baudrate: 921600,
         romBaudrate: 115200,
         terminal: terminal(callbacks.log),
         resetConstructors: { hardReset: (t: Transport) => new FixedHardReset(t, options.usbSerialJtag) },
@@ -113,7 +100,7 @@ export async function flashImages(
         if (!new RegExp(`^${expected}(?![0-9])`, "i").test(chip)) {
             throw new Error(`connected chip is ${chip}; this build targets ${expected}`);
         }
-        const images = typeof source === "function" ? await source(await loader.chip.readMac(loader)) : source;
+        const images = await imagesFor(await loader.chip.readMac(loader));
         const total = images.reduce((n, img) => n + img.data.length, 0);
         const before = images.map((_, i) => images.slice(0, i).reduce((n, img) => n + img.data.length, 0));
         await loader.writeFlash({
@@ -124,13 +111,11 @@ export async function flashImages(
             flashSize: "keep",
             eraseAll: false,
             compress: true,
-            reportProgress: (index, written, size) =>
+            reportProgress: (index, written) =>
                 callbacks.progress({
                     image: images[index],
                     index,
                     count: images.length,
-                    written,
-                    total: size,
                     overall: total ? (before[index] + written) / total : 1,
                 }),
             calculateMD5Hash: md5Hex,

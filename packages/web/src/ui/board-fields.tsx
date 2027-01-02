@@ -4,10 +4,7 @@ import { useId } from "react";
 import type { Radio } from "../../../sdk/src/ir.ts";
 import type { BoardKey } from "../../../sdk/src/boards.ts";
 import { BOARDS, type DeviceConfig } from "../device-config.ts";
-import { chipLabel, RADIOS, TARGETS } from "../targets.ts";
-
-/** Those that there is firmware for. */
-const USABLE = (Object.keys(BOARDS) as BoardKey[]).filter(key => TARGETS.some(t => t.chip === BOARDS[key].chip));
+import { chipLabel, RADIOS } from "../targets.ts";
 
 /** "ESP32-C6 · Wi-Fi" */
 export function describeConfig({ board, radio }: DeviceConfig): string {
@@ -28,8 +25,8 @@ export function BoardFields({ board, radio, onChange }: { board?: BoardKey; radi
                         onChange({ board: next, radio: radio && BOARDS[next].radios.includes(radio) ? radio : BOARDS[next].radios[0] });
                     }}
                 >
-                    {!(board && USABLE.includes(board)) && <option value={board ?? ""}>{board ? BOARDS[board].title : "Choose…"}</option>}
-                    {USABLE.map(key => (
+                    {!board && <option value="">Choose…</option>}
+                    {(Object.keys(BOARDS) as BoardKey[]).map(key => (
                         <option key={key} value={key}>
                             {BOARDS[key].title}
                         </option>

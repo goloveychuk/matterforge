@@ -1,15 +1,13 @@
 /**
  * Typed board pin maps. `defineDevice` narrows every `pin` option to the board's GPIO union and checks it again at
  * build time, so a wrong pin is a type error in the editor and a clear error from `matterforge build`.
- *
- * crates/mf-js/src/boards.rs repeats the pins of the boards that can drive AC dimmers; a test there compares the two.
  */
 
 import type { BoardId, Radio } from "./ir.ts";
 
 export interface Board<Gpio extends number = number> {
     readonly id: BoardId;
-    readonly chip: "esp32c6" | "esp32c3" | "esp32h2";
+    readonly chip: "esp32c6" | "esp32h2";
     readonly title: string;
     readonly flashSizeMb: number;
     readonly radios: readonly Radio[];
@@ -29,7 +27,7 @@ export interface Board<Gpio extends number = number> {
     readonly shared: Readonly<Record<number, string>>;
     /** ADC1 capable pins. */
     readonly adc: readonly Gpio[];
-    /** Peripheral instance limits. `acDimmer` is 0 on chips without MCPWM. */
+    /** How many a device can have. */
     readonly limits: {
         readonly i2c: number;
         readonly uart: number;
@@ -68,29 +66,6 @@ const esp32c6_devkit = {
     limits: { i2c: 2, uart: 1, rmtTx: 2, ledc: 6, acDimmer: 3 },
 } as const satisfies Board;
 
-/** Espressif ESP32-C3-DevKitM-1 (ESP32-C3-MINI-1-N4, 4 MB flash). */
-const esp32c3_devkit = {
-    id: "esp32c3-devkit",
-    chip: "esp32c3",
-    title: "ESP32-C3-DevKitM-1",
-    flashSizeMb: 4,
-    radios: ["wifi"],
-    gpio: range(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 18, 19, 20, 21),
-    reserved: {
-        11: "SPI flash (VDD_SPI)",
-        12: "SPI flash (SPIHD)",
-        13: "SPI flash (SPIWP)",
-        14: "SPI flash (SPICS0)",
-        15: "SPI flash (SPICLK)",
-        16: "SPI flash (SPID)",
-        17: "SPI flash (SPIQ)",
-    },
-    strapping: { 2: "boot mode", 8: "boot mode (on-board RGB LED)", 9: "BOOT button" },
-    shared: { 8: "on-board WS2812 RGB LED", 18: "USB D-", 19: "USB D+", 20: "UART0 RX (console)", 21: "UART0 TX (console)" },
-    adc: range(0, 1, 2, 3, 4),
-    limits: { i2c: 1, uart: 1, rmtTx: 2, ledc: 6, acDimmer: 0 },
-} as const satisfies Board;
-
 /** Espressif ESP32-H2-DevKitM-1 (ESP32-H2-MINI-1-N4, 4 MB flash). Thread and Bluetooth LE only: no Wi-Fi. */
 const esp32h2_devkit = {
     id: "esp32h2-devkit",
@@ -118,9 +93,6 @@ const esp32h2_devkit = {
     limits: { i2c: 2, uart: 1, rmtTx: 2, ledc: 6, acDimmer: 3 },
 } as const satisfies Board;
 
-export const boards = { esp32c6_devkit, esp32c3_devkit, esp32h2_devkit } as const;
+export const boards = { esp32c6_devkit, esp32h2_devkit } as const;
 
 export type BoardKey = keyof typeof boards;
-
-/** The 4 MB dual-OTA + logic partition layout (DESIGN.md §3) needs at least this much flash. */
-export const MIN_FLASH_MB = 4;

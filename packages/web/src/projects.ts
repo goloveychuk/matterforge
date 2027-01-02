@@ -16,8 +16,6 @@ export interface ProjectSource {
     name: string;
     source: string;
     revision: string;
-    /** From before the radio in device.ts could be `thread-mtd`: gone after the next save. */
-    target?: string | null;
 }
 
 /** Where projects are kept: a server, or this browser (browser-projects.ts). */
@@ -71,7 +69,7 @@ export function projectName(title: string): string {
 const SAVE_AFTER_MS = 600;
 const LOOK_EVERY_MS = 3000;
 
-export interface OpenProjectDeps {
+interface OpenProjectDeps {
     getSource(): string;
     /** In one step, so that undo brings the old text back. */
     setSource(source: string): void;

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } fr
 import { flushSync } from "react-dom";
 import { library, refreshLibrary } from "../app/library.ts";
 import { restartBoard, serial, toggleConsole } from "../app/serial.ts";
-import { settings, support } from "../app/session.ts";
+import { settings } from "../app/session.ts";
 import { useStore } from "../app/store.ts";
 import { openList, openTab, sconsole, TABS, ui, type Tab } from "../app/ui.ts";
 import { editor, workspace } from "../app/workspace.ts";
@@ -114,7 +114,7 @@ function Resizer({ height, onChange }: { height: number | undefined; onChange(he
 function Logs({ visible }: { visible: boolean }) {
     const { state, detail, hasPort, onboarding } = useStore(serial, s => s);
     const [height, setHeight] = useState(() => Number(settings.get("consoleHeight")) || undefined);
-    const hint = webSerialHint(support);
+    const hint = webSerialHint();
     useEffect(() => sconsole.shown(), [visible, height]);
     return (
         <div className="pane logs" data-pane="logs" style={{ "--logs-height": height && `${height}px` } as React.CSSProperties}>

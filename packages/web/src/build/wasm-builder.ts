@@ -4,7 +4,7 @@ import type { TargetId } from "../targets.ts";
 import type { Built, ShowSteps, Step } from "./builder.ts";
 import type { BuildRequest, WorkerMessage, WorkerRequest } from "./protocol.ts";
 
-export interface WasmBuilderDeps {
+interface WasmBuilderDeps {
     log(text: string): void;
     /** The bytes that a build for a target has to download first, if any. */
     sdk(target: TargetId, download: number | undefined): void;

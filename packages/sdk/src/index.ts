@@ -1,4 +1,4 @@
-export { boards, MIN_FLASH_MB, type Board, type BoardKey, type GpioOf } from "./boards.ts";
+export { boards, type Board, type BoardKey, type GpioOf } from "./boards.ts";
 export {
     defineDevice,
     defineModule,
@@ -18,7 +18,7 @@ export {
     type RmtTxOptions,
     type UartOptions,
 } from "./builder.ts";
-export { ATTR, CLUSTERS, type ClusterFeatures, type ClusterSlug, type FeatureMap } from "./clusters.ts";
+export { CLUSTERS, type ClusterFeatures, type ClusterSlug, type FeatureMap } from "./clusters.ts";
 export { DEVICE_TYPES, type DeviceTypeKey } from "./device-types.ts";
 export { MatterForgeError, MatterValidationError } from "./errors.ts";
 export type * from "./handles.ts";

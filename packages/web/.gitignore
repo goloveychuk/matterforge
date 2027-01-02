@@ -1,6 +1,4 @@
 node_modules/
 dist/
-# reproducible scratch output of scripts/verify-wasm-tools.ts
-.verify/
 # copies of the libraries in vendor.lock.json
 .vendor/

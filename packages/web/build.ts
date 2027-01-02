@@ -66,9 +66,6 @@ interface Lock {
 const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
 const posixPath = (path: string) => path.split(sep).join("/");
 
-/* ---------------------------------------------------------------------------------------------------------------- */
-/* libraries                                                                                                         */
-
 /** Imports of a minified esm.sh build: absolute, or of a module next to it, which tells them from similar text in strings. */
 const CDN_IMPORT = /\b(from|import)(\s*\(?\s*)"(\/[^"\n]+|\.\/[\w.-]+\.mjs)"/g;
 const EXACT = /^\/(?:@[^/@]+\/)?[^/@]+@\d[^/^~]*\/.+/;
@@ -176,9 +173,6 @@ async function vendorModule(path: string): Promise<string> {
         })
         .replace(/\n?\/\/# sourceMappingURL=.*\s*$/, "\n");
 }
-
-/* ---------------------------------------------------------------------------------------------------------------- */
-/* sources                                                                                                           */
 
 /** Import and re-export statements of our own sources: after the types are gone, and only at the start of a line. */
 const STATIC_IMPORT = /^((?:import|export)\b[^"'`;]*?\bfrom\s*|import\s*)"([^"\n]+)"/gm;
@@ -332,9 +326,6 @@ async function build(out: string, serverOnly: boolean): Promise<void> {
     const bytes = [...files.values()].reduce((sum, data) => sum + Buffer.byteLength(data), 0);
     console.log(`${relative(process.cwd(), out) || out}: ${files.size} modules, ${(bytes / 1e6).toFixed(1)} MB, ${app}`);
 }
-
-/* ---------------------------------------------------------------------------------------------------------------- */
-/* development server                                                                                                */
 
 const TYPES: Record<string, string> = {
     ".html": "text/html; charset=utf-8",

@@ -7,12 +7,12 @@ import type { DeviceModuleMain, MatterCommandArg, MatterValue, MfHost } from "./
 import { linkedOutputs, type DeviceBuildIR, type LambdaIR } from "./ir.ts";
 import { createDispatcher, createRuntime, type Dispatcher } from "./runtime.device.ts";
 
-export interface MfCall {
+interface MfCall {
     fn: keyof MfHost;
     args: unknown[];
 }
 
-export interface MockMf extends MfHost {
+interface MockMf extends MfHost {
     readonly calls: MfCall[];
     readonly logs: { level: number; msg: string }[];
     readonly kv: Map<string, string>;
@@ -140,7 +140,7 @@ export function createMockMf(): MockMf {
     return mf;
 }
 
-export interface Simulation {
+interface Simulation {
     readonly mf: MockMf;
     readonly dispatcher: Dispatcher;
     /** Dispatches every `gpio_click` lambda of a gpio_in bus. */

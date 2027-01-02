@@ -13,14 +13,13 @@ export interface Route {
     tab: Tab;
 }
 
-export interface Toast {
+interface Toast {
     id: number;
     text: string;
     level: "info" | "warn" | "error";
-    action?: { label: string; run(): void };
 }
 
-export interface Question {
+interface Question {
     title: string;
     text: string;
     yes: string;
@@ -88,8 +87,6 @@ window.addEventListener("popstate", () => {
     show(parseRoute(location.hash));
 });
 
-/* ---------------------------------------------------------------------------------------------------------------- */
-
 export const sconsole = new SerialConsole();
 
 const TOAST_MS = { info: 4000, warn: 7000, error: 9000 };
@@ -98,10 +95,10 @@ let nextToast = 1;
 /** Only into the log. */
 export const log = (text: string, level: Toast["level"] = "info") => sconsole.note(text, level);
 
-export function notify(text: string, level: Toast["level"] = "info", action?: Toast["action"]) {
+export function notify(text: string, level: Toast["level"] = "info") {
     log(text, level);
     const id = nextToast++;
-    ui.set({ toasts: [...ui.get().toasts.filter(t => t.text !== text).slice(-2), { id, text, level, action }] });
+    ui.set({ toasts: [...ui.get().toasts.filter(t => t.text !== text).slice(-2), { id, text, level }] });
     setTimeout(() => dismiss(id), TOAST_MS[level]);
 }
 

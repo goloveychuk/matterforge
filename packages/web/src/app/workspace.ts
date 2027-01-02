@@ -3,7 +3,7 @@
 import type { DeviceBuildIR } from "@matterforge/sdk";
 import type { Built as Result, ShowSteps, Step } from "../build/builder.ts";
 import { WasmBuilder } from "../build/wasm-builder.ts";
-import { adoptTarget, readConfig, type DeviceConfig } from "../device-config.ts";
+import { readConfig, type DeviceConfig } from "../device-config.ts";
 import { DslEvaluator } from "../dsl/client.ts";
 import type { Diagnostic } from "../dsl/evaluate.ts";
 import { OpenProject } from "../projects.ts";
@@ -16,7 +16,7 @@ import {
     useDefaultPairingCredentials,
     type ProjectKey,
 } from "../storage/keys.ts";
-import { chipLabel, RADIOS, targetById, targetFor, type Target } from "../targets.ts";
+import { targetById, targetFor, type Target } from "../targets.ts";
 import { createEditor } from "../ui/editor.ts";
 import { errorMessage, formatBytes } from "../util/format.ts";
 import { refreshLibrary } from "./library.ts";
@@ -83,9 +83,6 @@ const EMPTY: Workspace = {
 export const workspace = new Store<Workspace>(EMPTY);
 const { get, set } = workspace;
 
-/* ---------------------------------------------------------------------------------------------------------------- */
-/* editor and evaluation                                                                                             */
-
 const evaluator = new DslEvaluator();
 let open: OpenProject | undefined;
 let evalTimer: ReturnType<typeof setTimeout> | undefined;
@@ -125,24 +122,14 @@ async function evaluate(): Promise<void> {
     evaluated = source;
     set({ config: readConfig(source) });
     if (result.ok) {
-        const { ir } = result;
-        const target = targetFor(ir);
-        const missing: Diagnostic[] = target
-            ? []
-            : [{ severity: "error", message: `There is no firmware for ${chipLabel(ir.board.split("-")[0])} with ${RADIOS[ir.radio].label} yet: choose another board or radio` }];
-        set({ ir, diagnostics: missing, warnings: result.warnings, evalMs: result.ms });
-        if (target) {
-            wasm?.warmUp(target.id);
-        }
+        set({ ir: result.ir, diagnostics: [], warnings: result.warnings, evalMs: result.ms });
+        wasm?.warmUp(targetFor(result.ir).id);
         await refreshKey();
     } else {
         set({ ir: undefined, diagnostics: result.diagnostics, warnings: [], evalMs: result.ms });
     }
     editor.showDiagnostics(get().diagnostics, get().warnings);
 }
-
-/* ---------------------------------------------------------------------------------------------------------------- */
-/* projects                                                                                                          */
 
 let opening: Promise<unknown> = Promise.resolve();
 
@@ -203,11 +190,6 @@ async function openNow(name: string): Promise<boolean> {
             }),
         state: (text, bad) => set({ save: { text, bad } }),
     });
-    const adopted = adoptTarget(project.source, project.target);
-    if (adopted !== project.source) {
-        editor.setSource(adopted);
-        log(`${name}: the radio is now "thread-mtd" in device.ts, as it was chosen next to the editor before`);
-    }
     await evaluate();
     if (onServer) {
         void showLastBuild(open);
@@ -237,9 +219,6 @@ const flush = () => void open?.flush().catch(() => undefined);
 window.addEventListener("beforeunload", flush);
 // Phones close pages without the event above
 document.addEventListener("visibilitychange", () => document.hidden && flush());
-
-/* ---------------------------------------------------------------------------------------------------------------- */
-/* signing key                                                                                                       */
 
 /** What the signing key is kept under. */
 const keyName = () => (onServer ? open?.name : get().ir?.name);
@@ -301,23 +280,20 @@ export function setProductId(productId: string) {
     }
 }
 
-/* ---------------------------------------------------------------------------------------------------------------- */
-/* builds                                                                                                            */
-
 const wasm = onServer
     ? undefined
     : new WasmBuilder({
           log: text => set({ build: get().build && { ...get().build!, log: [...get().build!.log, text] } }),
           sdk: (target, download) => {
               const { ir } = get();
-              if (ir && target === targetFor(ir)?.id) {
+              if (ir && target === targetFor(ir).id) {
                   set({ download });
               }
           },
       });
 
 /** Whether there is something to build. The server evaluates the file itself, and can import more than this page. */
-export const canBuild = (s: Workspace) => !!s.project && (onServer || (!!s.ir && !s.diagnostics.length));
+export const canBuild = (s: Workspace) => !!s.project && (onServer || !!s.ir);
 
 /** Server mode: a board that gets the build as an update, and who wants to know how it goes. */
 interface Receiver {
@@ -386,8 +362,7 @@ async function buildHere(debug: boolean, show: ShowSteps): Promise<Made> {
         await evaluate();
     }
     const { ir, diagnostics, productId } = get();
-    const target = ir && targetFor(ir, debug);
-    if (!ir || !target) {
+    if (!ir) {
         throw new Error(`device.ts has an error: ${diagnostics[0]?.message ?? "it makes no device"}`);
     }
     const source = editor.getSource();
@@ -397,7 +372,7 @@ async function buildHere(debug: boolean, show: ShowSteps): Promise<Made> {
     const from = { source, productId, key: { publicKey: key.publicKey, passcode, discriminator } };
     const request = {
         ir,
-        target: target.id,
+        target: targetFor(ir, debug).id,
         seed: key.seed!,
         sequence: await nextBundleSeq(key),
         productId: Number.isNaN(product) ? undefined : product,

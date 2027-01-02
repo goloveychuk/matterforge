@@ -17,7 +17,7 @@ export interface Bme280Config {
     pollIntervalMs: number;
 }
 
-export interface Bme280Calibration {
+interface Bme280Calibration {
     T1: number;
     T2: number;
     T3: number;
@@ -38,7 +38,7 @@ export interface Bme280Calibration {
     H6: number;
 }
 
-export interface Bme280Raw {
+interface Bme280Raw {
     adcT: number;
     adcP: number;
     adcH: number;
@@ -54,17 +54,16 @@ export interface Bme280Reading {
     pressurePa: number;
 }
 
-export var REG_CALIB_TP = 0x88; // 0x88..0xA1, 26 bytes
-export var REG_CHIP_ID = 0xd0;
-export var REG_RESET = 0xe0;
-export var REG_CALIB_H = 0xe1; // 0xE1..0xE7, 7 bytes
-export var REG_CTRL_HUM = 0xf2;
-export var REG_STATUS = 0xf3;
-export var REG_CTRL_MEAS = 0xf4;
-export var REG_CONFIG = 0xf5;
-export var REG_DATA = 0xf7; // press[3], temp[3], hum[2]
-export var CHIP_ID = 0x60;
-export var RESET_WORD = 0xb6;
+var REG_CALIB_TP = 0x88; // 0x88..0xA1, 26 bytes
+var REG_CHIP_ID = 0xd0;
+var REG_RESET = 0xe0;
+var REG_CALIB_H = 0xe1; // 0xE1..0xE7, 7 bytes
+var REG_CTRL_HUM = 0xf2;
+var REG_CTRL_MEAS = 0xf4;
+var REG_CONFIG = 0xf5;
+var REG_DATA = 0xf7; // press[3], temp[3], hum[2]
+var CHIP_ID = 0x60;
+var RESET_WORD = 0xb6;
 
 /** Arithmetic right shift without 32-bit wrap-around (Bosch's integer formulas assume no overflow). */
 function shr(value: number, bits: number): number {

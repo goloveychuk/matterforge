@@ -22,31 +22,31 @@ import type {
     TimerId,
 } from "./device-runtime.ts";
 
-export interface RuntimeEndpoint {
+interface RuntimeEndpoint {
     localId: number;
     deviceTypeId: number;
 }
 
-export interface RuntimeBus {
+interface RuntimeBus {
     id: number;
     kind: string;
     /** `rmt_led` only. */
     ledCount?: number;
 }
 
-export interface RuntimeLambda {
+interface RuntimeLambda {
     handlerId: number;
     env: { [key: string]: unknown };
     fn: (ctx: DeviceCtx, env: any, arg: unknown) => void;
 }
 
-export interface RuntimeModule {
+interface RuntimeModule {
     id: number;
     config: unknown;
     main: DeviceModuleMain<any, unknown>;
 }
 
-export interface Runtime {
+interface Runtime {
     readonly mf: MfHost;
     hydrate(env: { [key: string]: unknown }): { [key: string]: unknown };
     ctxFor(handlerId: number): DeviceCtx;

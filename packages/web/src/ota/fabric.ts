@@ -5,7 +5,7 @@
 
 import { formatBytes } from "../util/format.ts";
 
-export interface PushStatus {
+interface PushStatus {
     id: number;
     state: "waiting" | "downloading" | "installing" | "checking" | "done" | "rolledBack" | "failed";
     /** downloading: percent, rolledBack: the version that runs, failed: why. */
@@ -24,7 +24,7 @@ export interface FabricNode {
     push: PushStatus | null;
 }
 
-export interface PairedApp {
+interface PairedApp {
     vendor: string | null;
     vendorId: number;
     label: string;

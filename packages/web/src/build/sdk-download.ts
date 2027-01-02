@@ -2,11 +2,10 @@
 
 import { BASE } from "../base.ts";
 import { toHex } from "../util/format.ts";
-import { sha256 } from "../util/sha256.ts";
 
 /** Throws unless `data` is the archive that the page was built with. */
 async function checkArchive(entry: SdkPin, data: Uint8Array): Promise<void> {
-    const digest = toHex(await sha256(data));
+    const digest = toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", data as Uint8Array<ArrayBuffer>)));
     if (digest !== entry.sha256) {
         throw new Error(
             `sdks/${entry.file} is not the SDK that this page was built with (SHA-256 ${digest.slice(0, 16)}… instead of ${entry.sha256.slice(0, 16)}…). ` +
@@ -16,6 +15,9 @@ async function checkArchive(entry: SdkPin, data: Uint8Array): Promise<void> {
 }
 
 export async function downloadArchive(entry: SdkPin, onProgress: (done: number, total: number) => void): Promise<Uint8Array> {
+    if (!crypto.subtle) {
+        throw new Error("the browser can only check the firmware SDK on https:// and http://localhost: open this page there to build");
+    }
     // The hash in the URL keeps HTTP caches from answering with the archive of another version
     const res = await fetch(new URL(`sdks/${entry.file}?${entry.sha256.slice(0, 16)}`, BASE));
     if (!res.ok || !res.body) {

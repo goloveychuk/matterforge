@@ -1,6 +1,6 @@
 /**
  * Infrared air conditioner driver (runs on the device): mirrors a Matter Thermostat endpoint onto IR frames sent with
- * `__mf.rmtTxPulses` (marks positive, spaces negative, in µs at the default 1 MHz RMT resolution).
+ * `__mf.rmtTxPulses` (marks positive, spaces negative, in µs).
  *
  * - `nec`: NEC protocol (9 ms leader, 32 bits LSB first: address, ~address, command, ~command) with a configurable
  *   command table, for ACs whose remotes send one code per key.
@@ -35,22 +35,20 @@ export interface IrAcConfig {
 }
 
 /** Matter Thermostat SystemMode values the driver maps. */
-export var MODE_OFF = 0;
-export var MODE_AUTO = 1;
+var MODE_OFF = 0;
+var MODE_AUTO = 1;
 export var MODE_COOL = 3;
 export var MODE_HEAT = 4;
-export var MODE_FAN_ONLY = 7;
-export var MODE_DRY = 8;
+var MODE_FAN_ONLY = 7;
+var MODE_DRY = 8;
 
-export var CARRIER_HZ = 38000;
+var CARRIER_HZ = 38000;
 
-/* ---------------------------------------------------------------- NEC ---------------------------------------------------------------- */
-
-export var NEC_LEADER_MARK = 9000;
-export var NEC_LEADER_SPACE = 4500;
-export var NEC_BIT_MARK = 560;
-export var NEC_ZERO_SPACE = 560;
-export var NEC_ONE_SPACE = 1690;
+var NEC_LEADER_MARK = 9000;
+var NEC_LEADER_SPACE = 4500;
+var NEC_BIT_MARK = 560;
+var NEC_ZERO_SPACE = 560;
+var NEC_ONE_SPACE = 1690;
 
 function pushByteLsbFirst(out: number[], byte: number, mark: number, zero: number, one: number) {
     for (var bit = 0; bit < 8; bit++) {
@@ -87,16 +85,14 @@ export function decodeNec(pulses: ArrayLike<number>): number[] | null {
     return [bytes[0], bytes[2]];
 }
 
-/* -------------------------------------------------------------- Daikin -------------------------------------------------------------- */
-
-export var DAIKIN_HDR_MARK = 3650;
-export var DAIKIN_HDR_SPACE = 1623;
-export var DAIKIN_BIT_MARK = 428;
-export var DAIKIN_ZERO_SPACE = 428;
-export var DAIKIN_ONE_SPACE = 1280;
-export var DAIKIN_GAP = 29000;
-export var DAIKIN_LEADER_BITS = 5;
-export var DAIKIN_STATE_LENGTH = 35;
+var DAIKIN_HDR_MARK = 3650;
+var DAIKIN_HDR_SPACE = 1623;
+var DAIKIN_BIT_MARK = 428;
+var DAIKIN_ZERO_SPACE = 428;
+var DAIKIN_ONE_SPACE = 1280;
+var DAIKIN_GAP = 29000;
+var DAIKIN_LEADER_BITS = 5;
+var DAIKIN_STATE_LENGTH = 35;
 
 /** Daikin mode nibble per Matter SystemMode. */
 function daikinMode(systemMode: number): number {
@@ -179,8 +175,6 @@ function toInt32(values: number[]): Int32Array {
     return out;
 }
 
-/* -------------------------------------------------------------- Driver -------------------------------------------------------------- */
-
 export interface IrAcApi {
     /** Schedules a transmission of the Thermostat's current mode and setpoint (coalesced over 300 ms). */
     sync(): void;
@@ -189,7 +183,7 @@ export interface IrAcApi {
 }
 
 /** Frames to send for a state, per protocol. */
-export function framesFor(config: IrAcConfig, systemMode: number, setpointC: number): Int32Array[] {
+function framesFor(config: IrAcConfig, systemMode: number, setpointC: number): Int32Array[] {
     var t = Math.round(setpointC < config.minC ? config.minC : setpointC > config.maxC ? config.maxC : setpointC);
     if (config.protocol === "daikin") {
         return [daikinPulses(daikinState(systemMode, t))];

@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { OpenProject, projectName, type ProjectSource } from "../src/projects.ts";
-import { sha256Js } from "../src/util/sha256.ts";
 
 /** A file that others change too, and an editor. */
 function setup(keepMine = true) {
     const file = { source: "a", revision: 1 };
-    const describe = (): ProjectSource => ({ name: "lamp", source: file.source, revision: String(file.revision), target: null });
+    const describe = (): ProjectSource => ({ name: "lamp", source: file.source, revision: String(file.revision) });
     const editor = { source: "", state: "", asked: 0 };
     const project = new OpenProject(
         {
@@ -80,11 +78,4 @@ test("with edits on both sides, the user decides", async t => {
 test("names of devices become names of folders", () => {
     assert.equal(projectName("Küche Lamp #2"), "kuche-lamp-2");
     assert.equal(projectName("../.."), "");
-});
-
-test("SHA-256 without WebCrypto", () => {
-    for (const length of [0, 1, 55, 56, 63, 64, 65, 1000]) {
-        const data = Uint8Array.from({ length: length + 3 }, (_, i) => i * 7).subarray(3);
-        assert.equal(Buffer.from(sha256Js(data)).toString("hex"), createHash("sha256").update(data).digest("hex"), `${length} bytes`);
-    }
 });

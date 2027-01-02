@@ -4,7 +4,7 @@ import { useEffect, type ReactNode } from "react";
 import { fleet, isIdle, updateBoards, watchFleet } from "../app/fleet.ts";
 import { library } from "../app/library.ts";
 import { choosePort, factoryReset, installOverUsb, serial, setErase } from "../app/serial.ts";
-import { onServer, support } from "../app/session.ts";
+import { onServer } from "../app/session.ts";
 import { useStore } from "../app/store.ts";
 import { ask, notify, notifyError } from "../app/ui.ts";
 import { canBuild, newPairingCode, workspace } from "../app/workspace.ts";
@@ -72,7 +72,7 @@ function OverMatter() {
 function OverUsb() {
     const { hasPort, detail, flashing, flashed, erase } = useStore(serial, s => s);
     const ready = useReady();
-    const hint = webSerialHint(support);
+    const hint = webSerialHint();
     if (hint) {
         return <Way icon="usb" title="USB cable" text={hint} />;
     }

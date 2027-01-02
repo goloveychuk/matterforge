@@ -2,7 +2,7 @@
 
 import type { Send } from "./fabric.ts";
 
-export interface HomeAssistantHost {
+interface HomeAssistantHost {
     send: Send;
     toggleMenu(): void;
 }

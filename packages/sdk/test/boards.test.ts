@@ -14,7 +14,6 @@ describe("ESP32-H2-DevKitM-1", () => {
         assert.equal(h2.flashSizeMb, 4);
         assert.deepEqual(h2.radios, ["thread", "thread-mtd"]);
         assert.deepEqual(boards.esp32c6_devkit.radios, ["wifi", "thread", "thread-mtd"]);
-        assert.deepEqual(boards.esp32c3_devkit.radios, ["wifi"]);
         assert.equal(h2.id.split("-")[0], "esp32h2", "matterforge build derives the chip from the board id prefix");
     });
 
@@ -32,14 +31,10 @@ describe("ESP32-H2-DevKitM-1", () => {
         );
     });
 
-    it("keeps thread-mtd in the IR on C6/H2 and rejects it on C3", () => {
+    it("keeps thread-mtd in the IR", () => {
         for (const board of [boards.esp32c6_devkit, h2]) {
             assert.equal(defineDevice({ name: "mtd", board, radio: "thread-mtd" }, lamp).radio, "thread-mtd");
         }
-        assert.throws(
-            () => defineDevice({ name: "c3-mtd", board: boards.esp32c3_devkit, radio: "thread-mtd" as never }, lamp),
-            /has no thread-mtd radio \(supported: wifi\)/,
-        );
     });
 
     it("keeps flash, unbonded and crystal pins out of the usable GPIOs", () => {

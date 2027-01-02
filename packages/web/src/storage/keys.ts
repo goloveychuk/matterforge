@@ -1,10 +1,6 @@
 /**
- * Per-project Ed25519 signing keys (logic.lbc + OTA envelopes), persisted in IndexedDB with JSON export/import so
- * clearing site data never locks a fleet out of OTA. The secret is the 32-byte seed — the same 64-hex format as
- * the CLI's `.matterforge/signing.key`, so keys move freely between `matterforge` and the browser.
- *
- * `bundleSeq` (logic.lbc anti-rollback counter) is stored with the key and exported too; new values are also
- * at least the current Unix time, so a restored older backup can never produce a rolled-back sequence.
+ * The signing keys of devices, in IndexedDB or on a server. A backup has the same seed as `.matterforge/signing.key` of the CLI,
+ * so keys move freely between the two.
  */
 
 import { fromHex, toHex } from "../util/format.ts";
@@ -23,7 +19,7 @@ export interface ProjectKey {
     publicKey: Uint8Array;
     createdAt: string;
     lastBundleSeq: number;
-    /** Per-device Matter commissioning credentials flashed into `fctry.bin` (`mf/passcode`, `mf/discrim`). */
+    /** The pairing code, which goes into `fctry.bin`. */
     passcode: number;
     discriminator: number;
 }
@@ -94,38 +90,7 @@ async function tx<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => ID
     });
 }
 
-// PKCS#8 wrapping of a raw Ed25519 seed (RFC 8410): SEQUENCE { v0, AlgorithmIdentifier id-Ed25519, OCTET STRING { seed } }
-const PKCS8_PREFIX = fromHex("302e020100300506032b657004220420");
-
-export async function ed25519Supported(): Promise<boolean> {
-    if (!crypto.subtle) {
-        return false;
-    }
-    return crypto.subtle
-        .generateKey({ name: "Ed25519" }, false, ["sign", "verify"])
-        .then(() => true)
-        .catch(() => false);
-}
-
-/** Derives the public key of a seed with WebCrypto (import PKCS#8, export JWK `x`). */
-export async function publicKeyFromSeed(seed: Uint8Array): Promise<Uint8Array> {
-    if (seed.length !== 32) {
-        throw new Error(`an Ed25519 seed is 32 bytes, got ${seed.length}`);
-    }
-    if (!crypto.subtle) {
-        return (await loadMfWasm()).public_key_from_seed(seed);
-    }
-    const pkcs8 = new Uint8Array(PKCS8_PREFIX.length + 32);
-    pkcs8.set(PKCS8_PREFIX);
-    pkcs8.set(seed, PKCS8_PREFIX.length);
-    const key = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, true, ["sign"]);
-    const jwk = await crypto.subtle.exportKey("jwk", key);
-    if (!jwk.x) {
-        throw new Error("WebCrypto did not export the Ed25519 public key");
-    }
-    const b64 = jwk.x.replace(/-/g, "+").replace(/_/g, "/");
-    return Uint8Array.from(atob(b64.padEnd(Math.ceil(b64.length / 4) * 4, "=")), c => c.charCodeAt(0));
-}
+const publicKeyFromSeed = async (seed: Uint8Array) => (await loadMfWasm()).public_key_from_seed(seed);
 
 export async function generateProjectKey(project: string): Promise<ProjectKey> {
     if (server) {
@@ -150,35 +115,10 @@ export async function loadProjectKey(project: string): Promise<ProjectKey | unde
     if (server) {
         return fromServer(project, await server.loadKey(project));
     }
-    const row = await tx<Partial<ProjectKey> | undefined>("readonly", s => s.get(project) as IDBRequest<Partial<ProjectKey> | undefined>);
-    if (!row || !row.seed || !row.publicKey) {
-        return undefined;
-    }
-    let passcode = row.passcode;
-    let discriminator = row.discriminator;
-    let migrated = false;
-    if (typeof passcode !== "number" || !isValidMatterPasscode(passcode) || typeof discriminator !== "number" || discriminator < 0 || discriminator > 0x0fff) {
-        const fresh = generateRandomMatterCredentials();
-        passcode = fresh.passcode;
-        discriminator = fresh.discriminator;
-        migrated = true;
-    }
-    const key: ProjectKey = {
-        project: row.project ?? project,
-        seed: new Uint8Array(row.seed),
-        publicKey: new Uint8Array(row.publicKey),
-        createdAt: row.createdAt ?? new Date().toISOString(),
-        lastBundleSeq: row.lastBundleSeq ?? 0,
-        passcode,
-        discriminator,
-    };
-    if (migrated) {
-        await saveProjectKey(key);
-    }
-    return key;
+    return tx<ProjectKey | undefined>("readonly", s => s.get(project));
 }
 
-export async function setPairingCredentials(key: ProjectKey, passcode: number, discriminator: number): Promise<ProjectKey> {
+async function setPairingCredentials(key: ProjectKey, passcode: number, discriminator: number): Promise<ProjectKey> {
     key.passcode = passcode;
     key.discriminator = discriminator;
     await saveProjectKey(key);
@@ -194,7 +134,7 @@ export async function useDefaultPairingCredentials(key: ProjectKey): Promise<Pro
     return setPairingCredentials(key, DEFAULT_MATTER_PASSCODE, DEFAULT_MATTER_DISCRIMINATOR);
 }
 
-export async function saveProjectKey(key: ProjectKey): Promise<void> {
+async function saveProjectKey(key: ProjectKey): Promise<void> {
     if (server) {
         await server.saveKey(key.project, { passcode: key.passcode, discriminator: key.discriminator });
         return;
@@ -202,11 +142,7 @@ export async function saveProjectKey(key: ProjectKey): Promise<void> {
     await tx("readwrite", s => s.put(key));
 }
 
-export async function listProjectKeys(): Promise<ProjectKey[]> {
-    return tx<ProjectKey[]>("readonly", s => s.getAll() as IDBRequest<ProjectKey[]>);
-}
-
-/** Next strictly monotonic bundle sequence for `project` (persisted before it is used). */
+/** Devices only take higher ones, so it is saved before it is used. By the clock, it is higher than any that an old backup knew. */
 export async function nextBundleSeq(key: ProjectKey): Promise<number> {
     const seq = Math.max(key.lastBundleSeq + 1, Math.floor(Date.now() / 1000));
     key.lastBundleSeq = seq;
@@ -219,19 +155,15 @@ export async function nextBundleSeq(key: ProjectKey): Promise<number> {
 
 /** The backup of a key, wherever it is kept. */
 export async function backupKey(key: ProjectKey): Promise<KeyBackup> {
-    return server ? server.backupKey(key.project) : exportKey(key);
-}
-
-export function exportKey(key: ProjectKey): KeyBackup {
-    if (!key.seed) {
-        throw new Error("the secret of this key is on the server");
+    if (server) {
+        return server.backupKey(key.project);
     }
     return {
         format: "matterforge-signing-key",
         version: 1,
         project: key.project,
         created_at: key.createdAt,
-        signing_key_hex: toHex(key.seed),
+        signing_key_hex: toHex(key.seed!),
         public_key_hex: toHex(key.publicKey),
         last_bundle_seq: key.lastBundleSeq,
         passcode: key.passcode,

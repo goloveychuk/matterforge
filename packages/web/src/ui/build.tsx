@@ -13,7 +13,7 @@ const STEPS: readonly StepId[] = ["runtime", "bytecode", "logic", "sdk", "link",
 const MARK = { pending: "○", running: "◌", done: "✓", failed: "✗" };
 
 /** Starts it and shows how it goes. */
-export function startBuild(debug: boolean) {
+function startBuild(debug: boolean) {
     openTab("install");
     void build(debug);
 }

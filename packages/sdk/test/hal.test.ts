@@ -54,8 +54,8 @@ describe("GPIO claims", () => {
 
     it("rejects pins the board does not have or reserves", () => {
         assert.throws(
-            () => defineDevice({ name: "flash-pin", board: boards.esp32c3_devkit }, dev => void dev.gpioOut({ pin: 12 as never })),
-            /gpioOut "gpio-out": pin GPIO12 is reserved on ESP32-C3-DevKitM-1 \(SPI flash \(SPIHD\)\)/,
+            () => defineDevice({ name: "flash-pin", board: boards.esp32c6_devkit }, dev => void dev.gpioOut({ pin: 28 as never })),
+            /gpioOut "gpio-out": pin GPIO28 is reserved on ESP32-C6-DevKitC-1 \(SPI flash \(SPIHD\)\)/,
         );
         assert.throws(
             () => defineDevice({ name: "no-pin", board: boards.esp32c6_devkit }, dev => void dev.gpioIn({ pin: 40 as never })),
@@ -83,11 +83,12 @@ describe("GPIO claims", () => {
     it("enforces peripheral counts", () => {
         assert.throws(
             () =>
-                defineDevice({ name: "two-i2c", board: boards.esp32c3_devkit }, dev => {
+                defineDevice({ name: "three-i2c", board: boards.esp32c6_devkit }, dev => {
                     dev.i2c({ sda: 4, scl: 5 });
                     dev.i2c({ sda: 6, scl: 7 });
+                    dev.i2c({ sda: 18, scl: 19 });
                 }),
-            /i2c "i2c" \(at .*\): ESP32-C3-DevKitM-1 has only 1 I2C controller\(s\)/,
+            /i2c "i2c" \(at .*\): ESP32-C6-DevKitC-1 has only 2 I2C controller\(s\)/,
         );
     });
 });
@@ -150,7 +151,7 @@ describe("AC dimmers", () => {
         assert.throws(() => build(PINS, { ...second, zeroOffsetUs: -50 }), /zeroOffsetUs is -50, but acDimmer "d1" .* has 0/);
     });
 
-    it("rejects values out of range and chips without MCPWM", () => {
+    it("rejects values out of range", () => {
         const bad = (options: Partial<AcDimmerOptions>, message: RegExp) => assert.throws(() => build({ ...PINS, ...options }), message);
         bad({ min: 0.5, max: 0.5 }, /min \(0\.5\) must be below max \(0\.5\)/);
         bad({ min: -0.1 }, /min must be a number in 0\.\.1, got -0\.1/);
@@ -161,10 +162,6 @@ describe("AC dimmers", () => {
         bad({ startBoostMs: 2001 }, /startBoostMs must be an integer in 0\.\.2000/);
         bad({ startBoostPower: 0 }, /startBoostPower must be above 0/);
         assert.equal(build({ ...PINS, min: 0, max: 1 }).buses.length, 1);
-        assert.throws(
-            () => defineDevice({ name: "c3-dimmer", board: boards.esp32c3_devkit }, dev => void dev.acDimmer({ gatePin: 4, zeroCrossPin: 5 })),
-            /ESP32-C3-DevKitM-1 has no MCPWM peripheral, which AC dimmers need/,
-        );
     });
 
     it("warns about a strapping or shared zero-cross pin once, and refuses a reserved one", () => {
@@ -303,7 +300,6 @@ describe("I2C addresses", () => {
     });
 
     it("shares one bus between independent modules through requireI2c", () => {
-        // Two npm modules that each only know the pins they were told about
         const climate = defineModule((dev, o: { sda: number; scl: number }) =>
             dev.use(bme280({ bus: dev.requireI2c({ sda: o.sda, scl: o.scl, freqHz: 400_000 }), id: "climate" })),
         );

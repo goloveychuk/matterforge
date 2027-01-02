@@ -3,16 +3,15 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { fleet, isIdle, pairBoard, updateBoards, watchFleet } from "../app/fleet.ts";
 import { createProject, library, linkBoard, refreshLibrary, titleOf } from "../app/library.ts";
-import { findInBrowser, homeAssistant, moveFromBrowser, onServer } from "../app/session.ts";
+import { homeAssistant, onServer } from "../app/session.ts";
 import { useStore } from "../app/store.ts";
-import { ask, notify, notifyError, openDevice } from "../app/ui.ts";
+import { ask, notifyError, openDevice } from "../app/ui.ts";
 import { removeProject, workspace } from "../app/workspace.ts";
-import type { BrowserDevice } from "../browser-devices.ts";
 import { BOARDS, readConfig } from "../device-config.ts";
 import type { FabricNode } from "../ota/fabric.ts";
 import { projectName, type ProjectInfo } from "../projects.ts";
 import { TEMPLATES, type DeviceTemplate } from "../templates.ts";
-import { ago, download, errorMessage } from "../util/format.ts";
+import { ago, errorMessage } from "../util/format.ts";
 import { BoardFields, describeConfig } from "./board-fields.tsx";
 import { BoardRow } from "./boards.tsx";
 import { BuildProgress } from "./build.tsx";
@@ -90,44 +89,6 @@ function LooseBoard({ node, list }: { node: FabricNode; list: readonly ProjectIn
                 </label>
             )}
         </article>
-    );
-}
-
-/** Before the server kept devices, the browser did. */
-function InBrowser() {
-    const [devices, setDevices] = useState<readonly BrowserDevice[]>([]);
-    useEffect(() => void findInBrowser().then(setDevices, notifyError), []);
-    const move = async (device: BrowserDevice) => {
-        try {
-            notify(`${await moveFromBrowser(device)} is on the server now`);
-            setDevices(list => list.filter(d => d !== device));
-        } catch (err) {
-            notifyError(err);
-        }
-        await refreshLibrary();
-    };
-    return (
-        devices.length > 0 && (
-            <>
-                <h2 className="group">Still in this browser</h2>
-                <p className="dim">The server keeps devices and signing keys now. Without its key, a board takes no more updates.</p>
-                <div className="grid">
-                    {devices.map(device => {
-                        const { name, key, source } = device;
-                        return (
-                            <article key={`${name} ${!!key}`} className="card">
-                                <h3>{name}</h3>
-                                {source === undefined && <p className="dim small">Its device.ts is not here: create the device, and import the key in its Settings.</p>}
-                                <div className="actions">
-                                    {source !== undefined && <Button onClick={() => void move(device)}>Move to the server</Button>}
-                                    {key && <Button onClick={() => download(`${name}.matterforge-key.json`, JSON.stringify(key, null, 2), "application/json")}>Export key</Button>}
-                                </div>
-                            </article>
-                        );
-                    })}
-                </div>
-            </>
-        )
     );
 }
 
@@ -297,7 +258,6 @@ export function Home() {
                         </div>
                     </>
                 )}
-                {onServer && list && <InBrowser />}
             </main>
             {template && <NewDevice template={template} onClose={() => setTemplate(undefined)} />}
             {adding && <AddBoard onClose={() => setAdding(false)} />}

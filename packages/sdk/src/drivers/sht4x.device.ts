@@ -22,14 +22,13 @@ export interface Sht4xReading {
     humidity: number;
 }
 
-export var CMD_MEASURE_HIGH = 0xfd;
-export var CMD_MEASURE_MEDIUM = 0xf6;
-export var CMD_MEASURE_LOW = 0xe0;
-export var CMD_READ_SERIAL = 0x89;
-export var CMD_SOFT_RESET = 0x94;
+var CMD_MEASURE_MEDIUM = 0xf6;
+var CMD_MEASURE_LOW = 0xe0;
+var CMD_READ_SERIAL = 0x89;
+var CMD_SOFT_RESET = 0x94;
 
 /** Max measurement duration in ms per command (datasheet Table 4), rounded up. */
-export function measureDelayMs(command: number): number {
+function measureDelayMs(command: number): number {
     return command === CMD_MEASURE_LOW ? 2 : command === CMD_MEASURE_MEDIUM ? 5 : 9;
 }
 

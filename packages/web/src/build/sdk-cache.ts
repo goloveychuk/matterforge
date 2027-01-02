@@ -9,29 +9,6 @@ import { downloadArchive } from "./sdk-download.ts";
 
 export const sdkPin = (target: string): SdkPin | undefined => pins.find(pin => pin.target === target);
 
-export function stripArchiveRoot(raw: Map<string, Uint8Array>, archiveRoot?: string): Map<string, Uint8Array> {
-    if (raw.has("sdk-manifest.json") && raw.has("link.rsp")) {
-        return raw;
-    }
-    let prefix = archiveRoot;
-    if (!prefix) {
-        for (const k of raw.keys()) {
-            if (k.endsWith("/sdk-manifest.json")) {
-                prefix = k.slice(0, k.length - "sdk-manifest.json".length);
-                break;
-            }
-        }
-    }
-    if (!prefix) {
-        return raw;
-    }
-    const stripped = new Map<string, Uint8Array>();
-    for (const [k, v] of raw) {
-        stripped.set(k.startsWith(prefix) ? k.slice(prefix.length) : k, v);
-    }
-    return stripped;
-}
-
 const DB_NAME = "matterforge-sdk-cache";
 const STORE = "archives";
 
@@ -83,16 +60,14 @@ async function idbPut(key: string, data: Uint8Array, replacePrefix: string): Pro
 
 const cacheName = (entry: SdkPin) => `${entry.target}-${entry.sha256.slice(0, 16)}.tar.gz`;
 
-export type CacheBackend = "opfs" | "indexeddb" | "none";
-
-export async function readCachedArchive(entry: SdkPin): Promise<{ data: Uint8Array; backend: CacheBackend } | undefined> {
+export async function readCachedArchive(entry: SdkPin): Promise<{ data: Uint8Array; source: "opfs" | "indexeddb" } | undefined> {
     const dir = await opfsDir();
     if (dir) {
         try {
             const handle = await dir.getFileHandle(cacheName(entry));
             const file = await handle.getFile();
             if (file.size === entry.bytes) {
-                return { data: new Uint8Array(await file.arrayBuffer()), backend: "opfs" };
+                return { data: new Uint8Array(await file.arrayBuffer()), source: "opfs" };
             }
         } catch {
             // not cached
@@ -101,7 +76,7 @@ export async function readCachedArchive(entry: SdkPin): Promise<{ data: Uint8Arr
     try {
         const data = await idbGet(cacheName(entry));
         if (data && data.length === entry.bytes) {
-            return { data, backend: "indexeddb" };
+            return { data, source: "indexeddb" };
         }
     } catch {
         // IndexedDB unavailable (private mode)
@@ -109,7 +84,7 @@ export async function readCachedArchive(entry: SdkPin): Promise<{ data: Uint8Arr
     return undefined;
 }
 
-async function writeCachedArchive(entry: SdkPin, data: Uint8Array): Promise<CacheBackend> {
+async function writeCachedArchive(entry: SdkPin, data: Uint8Array): Promise<void> {
     const dir = await opfsDir();
     if (dir) {
         try {
@@ -123,23 +98,22 @@ async function writeCachedArchive(entry: SdkPin, data: Uint8Array): Promise<Cach
             const writable = await handle.createWritable();
             await writable.write(data as Uint8Array<ArrayBuffer>);
             await writable.close();
-            return "opfs";
+            return;
         } catch {
             // createWritable is missing in some workers (Safari < 17): fall back
         }
     }
     try {
         await idbPut(cacheName(entry), data, `${entry.target}-`);
-        return "indexeddb";
     } catch {
-        return "none";
+        // the next build downloads it again
     }
 }
 
-export interface LoadedSdk {
+interface LoadedSdk {
     entry: SdkPin;
     files: Map<string, Uint8Array>;
-    source: "memory" | CacheBackend | "network";
+    source: "memory" | "opfs" | "indexeddb" | "network";
     /** sdk-manifest.json, which mf-wasm reads. */
     manifestJson: string;
 }
@@ -151,24 +125,18 @@ export async function loadSdk(entry: SdkPin, onProgress: (done: number, total: n
     if (hit && hit.entry.sha256 === entry.sha256) {
         return { ...hit, source: "memory" };
     }
-    let source: LoadedSdk["source"];
-    let archive: Uint8Array;
     const cached = await readCachedArchive(entry);
-    if (cached) {
-        archive = cached.data;
-        source = cached.backend;
-    } else {
-        archive = await downloadArchive(entry, onProgress);
-        source = "network";
+    const archive = cached?.data ?? (await downloadArchive(entry, onProgress));
+    if (!cached) {
         await writeCachedArchive(entry, archive);
     }
-    const files = stripArchiveRoot(untar(await gunzip(archive)), entry.archiveRoot);
+    const files = new Map(Array.from(untar(await gunzip(archive)), ([path, data]) => [path.slice(entry.archiveRoot.length), data] as const));
     const manifestBytes = files.get("sdk-manifest.json");
     if (!files.has("link.rsp") || !manifestBytes) {
         throw new Error(`sdks/${entry.file} is not a MatterForge SDK (no link.rsp / sdk-manifest.json)`);
     }
     const manifestJson = new TextDecoder().decode(manifestBytes);
-    const loaded: LoadedSdk = { entry, files, source, manifestJson };
+    const loaded: LoadedSdk = { entry, files, source: cached?.source ?? "network", manifestJson };
     memory.clear(); // ~90 MB unpacked: keep one target in memory
     memory.set(entry.target, loaded);
     return loaded;
