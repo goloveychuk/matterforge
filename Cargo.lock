@@ -1969,7 +1969,7 @@ dependencies = [
 
 [[package]]
 name = "mf-build"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "mf-bundle",
@@ -1981,7 +1981,7 @@ dependencies = [
 
 [[package]]
 name = "mf-bundle"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bsdiff",
  "crc32fast",
@@ -1995,7 +1995,7 @@ dependencies = [
 
 [[package]]
 name = "mf-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2019,7 +2019,7 @@ dependencies = [
 
 [[package]]
 name = "mf-js"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cc",
  "mf-bundle",
@@ -2035,7 +2035,7 @@ dependencies = [
 
 [[package]]
 name = "mf-linker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "espflash",
  "mf-bundle",
@@ -2048,7 +2048,7 @@ dependencies = [
 
 [[package]]
 name = "mf-matter"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2073,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "mf-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "mf-build",
  "mf-bundle",
