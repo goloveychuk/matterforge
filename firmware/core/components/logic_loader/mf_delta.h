@@ -1,5 +1,5 @@
 /*
- * Decoder of MFD1 updates: a signed MFFW / MFOT as the difference to the firmware that runs here. The format is described
+ * Decoder of MFD1 updates: a signed MFOT as the difference to the firmware that runs here. The format is described
  * in crates/mf-bundle/src/delta.rs, which makes them.
  *
  * Nobody has signed what comes in: the engine (mf_ota.c) checks the signature of what comes out. So every length is

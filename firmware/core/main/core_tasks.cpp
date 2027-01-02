@@ -1,4 +1,4 @@
-/* hw_irq_dispatch_task (HAL -> EventBus) and ota_storage_task (firmware + logic health gate, kv write-back). */
+/* hw_irq_dispatch_task (HAL -> EventBus) and ota_storage_task (firmware + logic health gate). */
 #include <stdio.h>
 
 #include "esp_heap_caps.h"
@@ -17,7 +17,7 @@ static void hw_irq_dispatch_task(void *)
 {
     mf_hal_event_t hev;
     for (;;) {
-        if (!mf_hal_next_event(&hev, portMAX_DELAY)) continue;
+        mf_hal_next_event(&hev);
         mf_event_t ev = {};
         ev.source_id = hev.bus_id;
         ev.origin = MF_ORIGIN_HARDWARE;
@@ -25,15 +25,9 @@ static void hw_irq_dispatch_task(void *)
         switch (hev.kind) {
         case MF_HAL_EV_GPIO_CLICK: ev.source_kind = MF_SRC_GPIO_CLICK; break;
         case MF_HAL_EV_UART_FRAME: ev.source_kind = MF_SRC_UART_FRAME; break;
-        default: continue; /* level changes are available through __mf.gpioRead() */
         }
         event_bus_publish(&ev);
     }
-}
-
-static void kv_shutdown_flush(void)
-{
-    mf_kv_flush(true);
 }
 
 static bool firmware_on_trial(const esp_partition_t **running)
@@ -85,10 +79,8 @@ static void ota_storage_task(void *)
 {
     const int64_t gate_us = (int64_t)CONFIG_MF_LOGIC_HEALTH_GATE_MS * 1000;
     bool firmware_decided = false;
-    esp_register_shutdown_handler(kv_shutdown_flush);
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(500));
-        mf_kv_flush(false);
         int64_t now = esp_timer_get_time(), loaded_at;
 
         /* Logic health gate: PendingVerify -> Valid after 30 s without crash or watchdog trips */

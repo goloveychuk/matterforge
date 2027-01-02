@@ -18,14 +18,10 @@ static const char *TAG = "mf_vm";
 extern const JSSTDLibraryDef js_stdlib;
 
 static uint8_t JS_ARENA[MF_VM_ARENA_SIZE] __attribute__((aligned(8)));
-#if CONFIG_MF_VM_BC_STATIC
-static uint8_t JS_BC_BUF[MF_VM_BC_MAX_SIZE] __attribute__((aligned(8)));
-#else
 /* Relocated bytecode copy: kept across mf_vm_unload() and only reallocated when a bigger bundle arrives, so reloads
  * and rollbacks to an equal or smaller bundle never touch the allocator (and cannot fail on fragmentation) */
 static uint8_t *s_bc;
 static size_t s_bc_cap;
-#endif
 
 mf_vm_timer_t g_mf_timers[MF_VM_MAX_TIMERS];
 const mf_vm_host_ops_t *g_mf_host_ops;
@@ -86,6 +82,11 @@ void mf_vm_log_write(void *opaque, const void *buf, size_t len)
     }
 }
 
+void mf_vm_extend_deadline(int64_t us)
+{
+    s_deadline_us += us;
+}
+
 static int interrupt_cb(JSContext *ctx, void *opaque)
 {
     if (esp_timer_get_time() <= s_deadline_us) return 0;
@@ -127,15 +128,11 @@ static void set_error(const char *msg)
 /* Buffer of at least `len` bytes for the relocated bytecode; only called while no JS context is alive. */
 static uint8_t *bc_reserve(size_t len)
 {
-#if CONFIG_MF_VM_BC_STATIC
-    return JS_BC_BUF;
-#else
     if (len <= s_bc_cap) return s_bc;
     heap_caps_free(s_bc);
     s_bc = heap_caps_aligned_alloc(8, len, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     s_bc_cap = s_bc ? len : 0;
     return s_bc;
-#endif
 }
 
 void mf_vm_unload(void)

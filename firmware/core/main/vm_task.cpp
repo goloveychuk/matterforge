@@ -8,7 +8,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
-#include "mf_cluster_wrappers.h"
 #include "mf_core.h"
 #include "mf_hal.h"
 
@@ -21,7 +20,6 @@ QueueHandle_t g_vm_queue;
 
 static int s_slot = MF_LOGIC_SLOT_NONE; /* slot whose bytecode is running */
 static mf_logic_view_t s_view;
-static mf_logic_config_t s_cfg;
 static volatile int64_t s_loaded_at_us;
 
 /* Parks the light outputs instead of closing them, for the bundle that starts next. Every path that ends without a
@@ -45,20 +43,6 @@ static esp_err_t start_bundle(int slot, const mf_logic_view_t *view, char *msg, 
         snprintf(msg, msg_len, "config: %s", err);
         return ESP_ERR_INVALID_ARG;
     }
-    /* Hard cluster check: never bring up a bundle whose endpoints need a cluster this firmware did not link */
-    for (uint16_t i = 0; i < cfg.endpoint_count; i++) {
-        const mf_endpoint_cfg_t *e = &cfg.endpoints[i];
-        for (uint8_t c = 0; c < e->cluster_count; c++) {
-            uint32_t id = mf_rd32(e->cluster_ids + 4 * c);
-            if (!mf_core_has_cluster(id)) {
-                snprintf(msg, msg_len,
-                         "config: endpoint '%.*s' needs cluster 0x%04lx, which is not linked into this firmware "
-                         "(send an MFOT with a relinked firmware)",
-                         e->slug_len, e->slug, (unsigned long)id);
-                return ESP_ERR_NOT_SUPPORTED;
-            }
-        }
-    }
     if (mf_hal_configure(cfg.buses, cfg.buses_len, cfg.bus_count) < 0) {
         snprintf(msg, msg_len, "config: malformed bus table");
         return ESP_ERR_INVALID_ARG;
@@ -67,7 +51,6 @@ static esp_err_t start_bundle(int slot, const mf_logic_view_t *view, char *msg, 
     if (cfg.endpoint_count && !matter_bridge_has_endpoints()) matter_bridge_instantiate(&cfg);
     light_link_sync(); /* before the VM: the lamps do not depend on it */
     event_bus_set_routes(view->routes, view->routes_len, &cfg);
-    /* The VM's own error: ESP_ERR_NO_MEM means "short of RAM", not "bad bundle" */
     esp_err_t vm_err = mf_vm_load_bytecode(view->bytecode, view->bytecode_len);
     if (vm_err != ESP_OK) {
         snprintf(msg, msg_len, "js: %s", mf_vm_last_error());
@@ -76,7 +59,6 @@ static esp_err_t start_bundle(int slot, const mf_logic_view_t *view, char *msg, 
     }
     s_slot = slot;
     s_view = *view;
-    s_cfg = cfg;
     s_loaded_at_us = esp_timer_get_time();
     mf_vm_reset_watchdog_trips();
     matter_bridge_set_vm_ready(true);

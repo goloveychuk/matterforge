@@ -30,11 +30,6 @@ typedef struct {
     uint16_t route_index;
     uint32_t cluster_id;
 } watch_t;
-#define ANY_CLUSTER       0xFFFFFFFFu
-#define ANY_BUT_LEVEL_HUE 0xFFFFFFFEu
-#define ON_OFF            0x0006u
-#define LEVEL_CONTROL     0x0008u
-#define COLOR_CONTROL     0x0300u
 static watch_t *s_watches;
 static uint16_t s_watch_count;
 static portMUX_TYPE s_watch_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -62,19 +57,13 @@ bool event_bus_publish(const mf_event_t *ev)
     return true;
 }
 
-static bool covers(uint32_t watched, uint32_t cluster_id)
-{
-    if (watched == ANY_BUT_LEVEL_HUE) return cluster_id != LEVEL_CONTROL && cluster_id != COLOR_CONTROL;
-    return watched == ANY_CLUSTER || watched == cluster_id;
-}
-
 bool event_bus_watched(uint16_t local_ep, uint32_t cluster_id)
 {
     bool found = false;
     taskENTER_CRITICAL(&s_watch_mux);
     for (uint16_t i = 0; i < s_watch_count && !found; i++) {
         const watch_t &w = s_watches[i];
-        found = w.local_ep == local_ep && covers(w.cluster_id, cluster_id);
+        found = w.local_ep == local_ep && w.cluster_id == cluster_id;
     }
     taskEXIT_CRITICAL(&s_watch_mux);
     return found;
@@ -83,20 +72,9 @@ bool event_bus_watched(uint16_t local_ep, uint32_t cluster_id)
 static bool watches(uint16_t route_index, uint32_t cluster_id)
 {
     for (uint16_t i = 0; i < s_watch_count; i++) {
-        if (s_watches[i].route_index == route_index) return covers(s_watches[i].cluster_id, cluster_id);
+        if (s_watches[i].route_index == route_index) return s_watches[i].cluster_id == cluster_id;
     }
     return false;
-}
-
-/* The cluster(s) a route means. Bundles from before mf_route_entry_t.cluster only name the attribute. Attribute 0 of an
- * endpoint with OnOff is that to them: their output handlers would take a level, a hue or a temperature for "on". */
-static uint32_t watched_cluster(const mf_route_entry_t &r, const mf_endpoint_cfg_t *e)
-{
-    if (r.cluster) return mf_rd32(e->cluster_ids + 4 * (r.cluster - 1));
-    for (uint8_t c = 0; r.param == 0 && c < e->cluster_count; c++) {
-        if (mf_rd32(e->cluster_ids + 4 * c) == ON_OFF) return c ? ANY_BUT_LEVEL_HUE : ON_OFF;
-    }
-    return ANY_CLUSTER;
 }
 
 static void set_watches(watch_t *list, uint16_t count)
@@ -122,11 +100,11 @@ static void watch_clusters(const mf_logic_config_t *cfg)
         for (uint16_t j = 0; j < cfg->endpoint_count && !e; j++) {
             if (cfg->endpoints[j].local_id == r.source_id) e = &cfg->endpoints[j];
         }
-        if (!e || r.cluster > e->cluster_count) {
+        if (!e || !r.cluster || r.cluster > e->cluster_count) {
             ESP_LOGE(TAG, "handler %u will never run: no cluster %u in endpoint %u", r.handler_id, r.cluster, r.source_id);
             continue;
         }
-        list[n++] = {r.source_id, i, watched_cluster(r, e)};
+        list[n++] = {r.source_id, i, mf_rd32(e->cluster_ids + 4 * (r.cluster - 1))};
     }
     if (!list) ESP_LOGE(TAG, "no memory: attribute handlers will not run");
     set_watches(list, n);
@@ -153,9 +131,6 @@ void event_bus_set_routes(const uint8_t *routes, size_t len, const mf_logic_conf
         mf_route_entry_t r = route_at(i);
         if (r.source_kind == MF_SRC_TIMER_INTERVAL && r.param) {
             uint32_t period = (uint32_t)r.param * 100000u; /* param = interval in 100 ms units */
-            s_periodic[s_periodic_count++] = {i, now + period, period};
-        } else if (r.source_kind == MF_SRC_DRIVER_POLL && r.param) {
-            uint32_t period = (uint32_t)r.param * 1000000u; /* param = poll period in seconds */
             s_periodic[s_periodic_count++] = {i, now + period, period};
         }
     }

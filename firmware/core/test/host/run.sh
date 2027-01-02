@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Host unit tests of the portable firmware code: OTA verification (mf_ed25519 streaming API, MFFW/MFOT envelope + MTLG
+# Host unit tests of the portable firmware code: OTA verification (mf_ed25519 streaming API, MFOT envelope + MTLG
 # checks), whole updates, deltas and rollbacks (mf_ota.c + logic_slots.c on simulated flash), the delta decoder, AC dimmer timing (mf_mains.c in a simulated mains + MCPWM timer) and the turn-on of linked lights.
 #   firmware/core/test/host/run.sh        (needs only a C11 compiler with sanitizers; CC=gcc|clang)
 set -euo pipefail

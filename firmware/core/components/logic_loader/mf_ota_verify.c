@@ -1,4 +1,4 @@
-/* Portable MFFW/MFOT envelope checks (no ESP-IDF calls; unit-testable on the host). */
+/* Portable MFOT envelope checks (no ESP-IDF calls; unit-testable on the host). */
 #include <string.h>
 
 #include "mf_cluster_wrappers.h"
@@ -15,8 +15,7 @@ int mf_ota_check_header(const uint8_t hdr[MF_OTA_HEADER_LEN], const mf_ota_polic
 {
     mf_ota_header_t h;
     memcpy(&h, hdr, sizeof(h));
-    bool combo = memcmp(h.magic, "MFOT", 4) == 0;
-    if (!combo && memcmp(h.magic, "MFFW", 4) != 0) FAIL("bad magic (expected MFFW or MFOT)");
+    if (memcmp(h.magic, "MFOT", 4) != 0) FAIL("bad magic (expected MFOT)");
     if (h.header_len != MF_OTA_HEADER_LEN) FAIL("header_len != 128");
     if (h.abi_version != MF_LOGIC_ABI_VERSION) FAIL("abi_version mismatch");
     if (h.chip_id != p->chip_id) FAIL("chip_id mismatch (image built for another ESP chip)");
@@ -27,12 +26,8 @@ int mf_ota_check_header(const uint8_t hdr[MF_OTA_HEADER_LEN], const mf_ota_polic
         if (h.reserved[i]) FAIL("reserved header bytes must be 0");
     }
     if (h.fw_len < 256 || h.fw_len > p->fw_slot_size) FAIL("fw_len out of range for the ota partition");
-    if (combo) {
-        if (h.logic_len < MF_LOGIC_HEADER_LEN || h.logic_len > p->logic_slot_size)
-            FAIL("logic_len out of range for the logic slot");
-    } else if (h.logic_len != 0) {
-        FAIL("MFFW must not carry a logic bundle (logic_len != 0)");
-    }
+    if (h.logic_len < MF_LOGIC_HEADER_LEN || h.logic_len > p->logic_slot_size)
+        FAIL("logic_len out of range for the logic slot");
     if (h.fw_cluster_mask >> MF_CANONICAL_CLUSTER_COUNT) FAIL("fw_cluster_mask has unknown cluster bits");
     uint64_t total = (uint64_t)MF_OTA_HEADER_LEN + h.fw_len + h.logic_len;
     if (p->total_len && total != p->total_len) FAIL("payload length does not match header_len + fw_len + logic_len");

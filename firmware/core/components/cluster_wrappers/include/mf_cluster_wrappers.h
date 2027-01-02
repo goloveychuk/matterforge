@@ -47,7 +47,7 @@ extern void (*g_mf_set_on_off)(uint16_t matter_ep, bool on);
 extern void (*g_mf_move_to_level)(uint16_t matter_ep, uint8_t level);
 
 /* ---- Canonical starter-cluster bit order (DESIGN.md §2.1 table order) ----
- * Bit i of a cluster mask (mf_core_linked_cluster_mask(), mf_ota_header_t.fw_cluster_mask) = i-th row. */
+ * Bit i of mf_ota_header_t.fw_cluster_mask = i-th row. */
 #define MF_CANONICAL_CLUSTER_COUNT 12u
 
 static inline int mf_cluster_canonical_bit(uint32_t cluster_id)
@@ -73,12 +73,7 @@ static inline int mf_cluster_canonical_bit(uint32_t cluster_id)
 
 /* True when `cluster_id` has a linked wrap_* in this firmware's device_manifest.o. */
 bool mf_core_has_cluster(uint32_t cluster_id);
-/* Bitmask (canonical bit order above) of the starter clusters linked into this firmware. */
-uint32_t mf_core_linked_cluster_mask(void);
-
 uint32_t mf_core_cluster_count(void);
-/* Linked registration for a Matter cluster ID, or NULL when device_manifest.o did not select it. */
-const mf_cluster_reg_t *mf_core_find_cluster(uint32_t cluster_id);
 /* Creates `cluster_id` on `endpoint` through the linked wrapper; NULL when not linked or creation failed. */
 void *mf_core_create_cluster(void *endpoint, uint32_t cluster_id, void *config);
 

@@ -16,10 +16,8 @@ The sdkconfig is regenerated on every build from `sdkconfig.defaults` → the fr
 (DESIGN.md §3). Component versions are locked per target (`dependencies.lock.<mcu>`, selected in `CMakeLists.txt`).
 
 **ESP32-H2** (320 KB SRAM; static RAM must fit `sram_seg`, 258,000 B, and the heap is 327,680 B − static): IDF applies
-`sdkconfig.defaults.core.esp32h2` right after `sdkconfig.defaults.core` on H2 only. It switches the VM to
-`CONFIG_MF_VM_BC_HEAP` (grow-only exact-size heap block for the bytecode instead of the 40 KB static buffer) with a
-24 KB arena, moves the BLE controller, FreeRTOS/ringbuf and the flash driver (ROM) out of IRAM, shrinks the Matter
-event log, CHIP pools (`main/mf_chip_project_config.h`), NimBLE pools and task stacks, and caps the node at 8 dynamic
+`sdkconfig.defaults.core.esp32h2` right after `sdkconfig.defaults.core` on H2 only. It gives the VM a
+24 KB arena, moves the BLE controller, FreeRTOS/ringbuf and the flash driver (ROM) out of IRAM, shrinks the Matter event log, CHIP pools (`main/mf_chip_project_config.h`), NimBLE pools and task stacks, and caps the node at 8 dynamic
 endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `sdkconfig.defaults.thread_mtd.esp32h2`
 (44 OpenThread message buffers, 12 802.15.4 RX buffers). At the 30 s health gate the Core logs one
 `health: heap free=… min=… largest=…; stack free: …` line (warning level) with the real margins.
@@ -30,8 +28,8 @@ endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `sdkco
 |---|---|
 | `mf_abi` | header-only: `shared/include/mf_abi.h` + generated stdlib fingerprint |
 | `cluster_wrappers` | `libcluster_wrappers.a`: `core_dispatch.cpp` (weak empty `g_device_clusters` / `g_device_cluster_count`) + one object per `wrap_*` |
-| `hal_bridge` | 8 HAL primitives (gpio, i2c, pwm, adc, uart, rmt, ac dimmer, kv); IRAM GPIO ISR → 16-byte events in a static DRAM queue; light outputs linked to an endpoint |
-| `mquickjs_rt` | mquickjs built from `third_party/mquickjs` + `shared/mquickjs/generated/mf_stdlib_32.h`; 19 `__mf.*` host functions; static `CONFIG_MF_VM_ARENA_SIZE` arena (32 KB C6, 24 KB H2) + bytecode copy of at most `CONFIG_MF_VM_BC_MAX_SIZE` (40 KB; static buffer on C6, heap block on H2); 50 ms interrupt watchdog |
+| `hal_bridge` | 8 HAL primitives (gpio, i2c, pwm, adc, uart, rmt, ac dimmer, kv); IRAM GPIO ISR → static DRAM queue; light outputs linked to an endpoint |
+| `mquickjs_rt` | mquickjs built from `third_party/mquickjs` + `shared/mquickjs/generated/mf_stdlib_32.h`; 19 `__mf.*` host functions; static `CONFIG_MF_VM_ARENA_SIZE` arena (32 KB C6, 24 KB H2) + bytecode copy in a heap block of its exact size (at most `CONFIG_MF_VM_BC_MAX_SIZE`, 40 KB), which is kept and only replaced for a bigger bundle; 50 ms interrupt watchdog |
 | `logic_loader` | `logic.lbc` validation + Ed25519 (self-contained one-shot/streaming verifier), A/B slot state with firmware binding, `mf_ota` engine |
 | `main` | `hw_irq_dispatch_task`, `matter_task` (aggregator EP1, bridged endpoints, Shadow Attribute Cache), `vm_task` (EventBus routing, timers), `ota_storage_task`, `light_link.cpp` (OnOff + CurrentLevel → linked light outputs), `mf_matter_ota.cpp` (Matter OTA requestor glue) |
 
@@ -39,18 +37,21 @@ endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `sdkco
 
 **`__mf_dispatch(handlerId, arg)`** — route handler ids are 1-based. `handlerId 0` is reserved for
 `__mf.after/every` timers (`arg` = timerId). Route `arg`: gpio_click → 1, matter_attr → new attribute value
-(booleans as 0/1), uart_frame → bytes buffered, timer_interval/driver_poll → `nowMs()`. `matter_attr` routes
-match `param` = attribute id (`0xFFFF` = any) in the endpoint's cluster number `cluster` (1 = the first; 0 = any, see DESIGN.md).
+(booleans as 0/1), uart_frame → bytes buffered, timer_interval → `nowMs()`. `matter_attr` routes
+match `param` = attribute id (`0xFFFF` = any) in the endpoint's cluster number `cluster` (1 = the first).
 When the VM queue is full, attribute events are not lost but merged: the handler gets the latest value once there is space.
 A chain of handlers that write attributes ends after `MF_EVENT_MAX_HOPS` events: the last handlers still run, but their
 attribute writes are refused (`matterSet` returns `false`).
-`timer_interval` routes fire every `param` × 100 ms, `driver_poll` routes every `param` seconds.
+`timer_interval` routes fire every `param` × 100 ms, at most 16 of them.
 
 **Budgets** — `__mf_dispatch` runs under a 50 ms interrupt watchdog; the bundle top level + `__mf_init()` get
 250 ms. 3 watchdog trips invalidate the running bundle and the previous Valid slot takes over live.
 
 **`__mf.nowMs()`** — milliseconds since boot modulo 2^30 (always a short int); compute deltas as
 `(b - a) & 0x3FFFFFFF`.
+
+**`__mf.kvGet/kvSet`** — strings in NVS (namespace `mf_kv`): keys of 1..15 bytes, values up to 96. `kvSet` writes at once, but
+only when the value changes, and throws when NVS is full. The time that the flash takes does not count towards the 50 ms budget.
 
 **`__mf.matterInvoke`** — mapped to attribute writes with the lambda's origin: OnOff Off/On/Toggle, LevelControl
 MoveToLevel(+WithOnOff), WindowCovering UpOrOpen/DownOrClose/StopMotion/GoToLiftPercentage, DoorLock
@@ -85,8 +86,7 @@ C (`mf_mains.h`), so the host test covers them. Needs `CONFIG_SOC_MCPWM_SUPPORTE
 and troubleshooting are in `packages/sdk/README.md`.
 
 **Endpoints** — each config endpoint becomes a bridged node under the aggregator (EP1). Its EndpointId is stable
-per slug (NVS `mf_ep`/`s<fnv1a32(slug)>`, monotonic `mf_ep`/`next_ep`). A bundle with a different
-`topology_hash` changes the endpoints at the next boot.
+per slug (NVS `mf_ep`/`s<fnv1a32(slug)>`). A bundle with a different `topology_hash` changes the endpoints at the next boot.
 
 **Verify key** — 32-byte Ed25519 public key in the `fctry` NVS partition, namespace `mf`, blob `logic_pubkey`.
 Unprovisioned devices fall back (with a loud warning) to the public development key
@@ -99,32 +99,30 @@ watchdog trips; a crash while pending or more than 3 boot attempts → `Invalid`
 firmware, 1 = ota_0, 2 = ota_1); boot selection skips slots bound to the other image. An upload in progress is
 recorded `Invalid` with its incoming seq, so a half-written slot is never adopted at boot.
 
-**Hard cluster check** — every `cluster_id` of Section 1 must be linked into the firmware (`mf_core_has_cluster()`,
-`mf_core_linked_cluster_mask()` in `core_dispatch.cpp`; mask bit order = DESIGN.md §2.1 table order). Checked when a
-bundle is verified (`logic_verify.c`) and again in `vm_task` before it starts; a missing cluster fails fast with
-the cluster id instead of silently creating an incomplete endpoint.
+**Hard cluster check** — every `cluster_id` of Section 1 must be linked into the firmware. `logic_verify.c` checks it whenever
+it verifies a bundle: at boot against the running firmware (`mf_core_has_cluster()`), in an update against the
+`fw_cluster_mask` of the new one (bit order = DESIGN.md §2.1 table order).
 
-**Unified OTA (`components/logic_loader/mf_ota.h`)** — one mutex-guarded streaming engine for every transport.
-Accepted payloads, all Ed25519-signed with the logic verify key (a raw `0xE9` firmware.bin is rejected on byte 0):
+**OTA (`components/logic_loader/mf_ota.h`)** — a mutex-guarded streaming engine. Accepted payloads, all
+Ed25519-signed with the logic verify key (a raw `0xE9` firmware.bin is rejected on byte 0):
 
 | magic | layout | effect |
 |---|---|---|
-| `MFFW` | 128 B `mf_ota_header_t` + firmware.bin | next `ota_N`; active logic must fit `fw_cluster_mask` + `fw_stdlib_fp` |
-| `MFOT` | 128 B header + firmware.bin + MTLG | next `ota_N` + inactive logic slot bound to it (active logic untouched) |
-| `MFD1` | 44 B header + patch | one of the above, rebuilt from the running firmware |
+| `MFOT` | 128 B `mf_ota_header_t` + firmware.bin + MTLG | next `ota_N` + inactive logic slot bound to it (active logic untouched) |
+| `MFD1` | 44 B header + patch | an `MFOT`, rebuilt from the running firmware |
 
 `magic`, `header_len`, `abi_version`, `chip_id` (`CONFIG_IDF_FIRMWARE_CHIP_ID`), `product_id`, `ota_seq > max_seq`
 and partition bounds are checked before any flash is erased; the signature over `[72 .. 128 + fw_len + logic_len)`
 is verified while streaming (`mf_ed25519_verify_init/update/final`). A bad signature arms a 5 s cooldown. Apply
-order for MFOT: commit logic (bound), then `esp_ota_set_boot_partition()`, then `sw_ver`, then reboot.
+order: commit logic (bound), then `esp_ota_set_boot_partition()`, then `sw_ver`, then reboot.
 
 **Deltas** (`mf_delta.c`, format and encoder: `crates/mf-bundle/src/delta.rs`) — the header names the running firmware by the
 SHA-256 at its end; for any other, the update is refused before anything is written. The
 decoder reads the old image from mapped flash, needs about 21 KB of heap during the update, and its output goes through the
 same state machine as a whole `MFOT`. The patch is not signed: the decoder checks every length, and the signature covers
 what it makes. Unchanged firmware costs some 10 bytes, so one Matter block can rebuild 1.6 MB: `mf_ota_write()` returns after
-8 KB, and `MfOtaImageProcessor` comes back with a timer, so that the CHIP task can answer meanwhile. Logic alone (`MTLG`) is
-not accepted.
+8 KB, and `MfOtaImageProcessor` comes back with a timer, so that the CHIP task can answer meanwhile. Firmware or logic
+(`MTLG`) alone is not accepted.
 
 **Firmware health gate** — a new image (`ESP_OTA_IMG_PENDING_VERIFY`) is confirmed at 30 s only when the VM runs
 with fewer than 3 watchdog trips (or both logic slots are blank). If its logic fails to start or trips the watchdog
@@ -151,7 +149,7 @@ itself as soon as another one is on it, at `CommissioningComplete` or at boot: n
 the blob is erased from fctry. A fabric that was there under another node id is replaced.
 
 **Host test** — `test/host/run.sh` (any C11 compiler with sanitizers): RFC 8032 vectors through the one-shot and streaming
-verifier, synthetic signed MFFW/MFOT envelopes in random chunk sizes, header policy and cluster checks, and
+verifier, synthetic signed MFOT envelopes in random chunk sizes, header policy and cluster checks, and
 whole updates, deltas and rollbacks (`mf_ota.c` + `logic_slots.c` on simulated flash, `stub/idf.c`), and the delta decoder on
 damaged input. Also the turn-on
 sequence of linked lights, and the AC dimmer timing: `dimmer_sim.h` models the mains, a faulty zero-cross detector, the

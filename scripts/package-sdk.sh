@@ -15,12 +15,11 @@
 #      manifest/device_manifest.o        placeholder object without symbols (weak empty manifest applies);
 #                                        replace the file or rewrite that line with the real device_manifest.o
 #      tests/device_manifest_all12.{c,o} golden manifest selecting all 12 starter wrappers
-#      bin/riscv32-esp-elf-ld            the container's GNU ld (Linux binary; see sdk-manifest.json "ld")
+#      bin/riscv32-esp-elf-ld            the container's GNU ld (Linux binary)
 #      bootloader.bin partition-table.bin ota_data_initial.bin partitions_4mb.csv
-#      sdk-manifest.json                 chip, radio, stdlib_fingerprint, mquickjs_bc_version, abi_version,
-#                                        bin_bytes, ld_rel_path, elf2image + flash layout, wrapper table,
-#                                        OTA capabilities (Matter BDX, envelopes, cluster bits),
-#                                        VM capacities (vm.arena_bytes / bytecode_max_bytes / bytecode_storage),
+#      sdk-manifest.json                 chip, radio, stdlib_fingerprint, mquickjs_bc_version, bin_bytes,
+#                                        ld_rel_path, elf2image + flash layout,
+#                                        VM capacities (vm.arena_bytes / bytecode_max_bytes),
 #                                        limits.max_device_endpoints and the optional firmware features (light_link,
 #                                        ac_dimmer), all read from the build's sdkconfig
 # 3. verifies in a fresh network-less container that only sees the SDK directory:
@@ -140,10 +139,8 @@ cat verify.json
 package_py() {
     cat <<'__PACKAGE_PY__'
 import glob
-import hashlib
 import json
 import os
-import platform
 import re
 import shlex
 import shutil
@@ -332,12 +329,10 @@ shutil.copy2(os.path.join(B, "matterforge_core.elf"), os.path.join(OUT, "referen
 
 ld_real = os.path.realpath(LD)
 shutil.copy2(ld_real, os.path.join(OUT, "bin/riscv32-esp-elf-ld"))
-ld_bytes = open(ld_real, "rb").read()
 ld_version = run(LD, "--version").splitlines()[0]
 
 # ---- 5. sdk-manifest.json
 fp = open("/project/shared/mquickjs/generated/mf_stdlib_fingerprint.txt").read().strip()
-abi = int(re.search(r"MF_LOGIC_ABI_VERSION\s+(0x[0-9A-Fa-f]+)u", open("/project/shared/include/mf_abi.h").read()).group(1), 16)
 bc_ver = int(re.search(r"MF_MQJS_BC_VERSION\s+(0x[0-9A-Fa-f]+)u",
                        open("/project/firmware/core/components/logic_loader/include/mf_logic.h").read()).group(1), 16)
 ninja_txt = open(os.path.join(B, "build.ninja")).read()
@@ -363,26 +358,13 @@ manifest = {
     "radio": RADIO,
     "idf_version": idf_ver.group(1) if idf_ver else None,
     "esp_matter_version": esp_matter_ver.group(1) if esp_matter_ver else None,
-    "abi_version": abi,
-    "abi_version_str": f"{abi >> 16}.{abi & 0xFFFF}",
     "mquickjs_bc_version": bc_ver,
     "stdlib_fingerprint": fp,
     "bin_bytes": bin_bytes,
     "ota_slot_bytes": 0x1E0000,
     "link_rsp": "link.rsp",
-    "link_cwd": ".",
-    "link_usage": "cd <sdk> && <ld> @link.rsp -o <out>.elf [-Map=<out>.map]; replace the 'manifest/device_manifest.o' "
-                  "line of link.rsp (or the file) with the generated device_manifest.o",
     "manifest_placeholder": MANIFEST_SLOT,
     "ld_rel_path": "bin/riscv32-esp-elf-ld",
-    "ld": {
-        "version": ld_version,
-        "binary_host": f"linux-{platform.machine()}",
-        "binary_bytes": len(ld_bytes),
-        "binary_sha256": hashlib.sha256(ld_bytes).hexdigest(),
-        "note": "Linux binary extracted from espressif/idf:v5.5.3; on other hosts use a GNU ld build of the same "
-                "version (" + ld_version.split()[-1] + ", riscv32-esp-elf target)",
-    },
     "elf2image": {
         "chip": CHIP,
         "args": e2i,
@@ -395,27 +377,12 @@ manifest = {
             "ota_data_initial.bin": flasher["otadata"]["offset"],
             "firmware.bin": flasher["app"]["offset"],
         },
-        "logic_slots": {"logic_a": "0x3E0000", "logic_b": "0x3F0000", "size": "0x10000", "subtype": "0x41"},
-    },
-    "cluster_wrappers": [{"slug": s, "cluster_id": c, "symbol": w, "mask_bit": i}
-                         for i, (s, c, w) in enumerate(WRAPPERS)],
-    "ota": {
-        "envelopes": ["MFFW", "MFOT", "MFD1"],
-        "envelope_header_len": 128,
-        "signed_offset": 72,
-        "chip_id": int(kconfig("IDF_FIRMWARE_CHIP_ID", "0"), 0),
-        "vendor_id": int(kconfig("DEVICE_VENDOR_ID", "0"), 0),
-        "default_product_id": int(kconfig("DEVICE_PRODUCT_ID", "0"), 0),
-        "matter_bdx": kconfig("ENABLE_OTA_REQUESTOR") == "y",
-        "matter_software_version": "NVS mf_ota/sw_ver = last applied ota_seq (default 1)",
-        "health_gate_ms": int(kconfig("MF_LOGIC_HEALTH_GATE_MS", "30000")),
     },
     # Capacities the firmware was built with (components/mquickjs_rt/Kconfig): the CLI / web IDE reject bundles that
     # exceed them instead of letting the device roll them back at load time
     "vm": {
         "arena_bytes": int(kconfig("MF_VM_ARENA_SIZE", "32768")),
         "bytecode_max_bytes": int(kconfig("MF_VM_BC_MAX_SIZE", "40960")),
-        "bytecode_storage": "heap" if kconfig("MF_VM_BC_HEAP") == "y" else "static",
     },
     "limits": {
         # MF_MAX_ENDPOINTS (main/mf_core.h) = ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT - root EP0 - aggregator EP1
@@ -423,18 +390,6 @@ manifest = {
     },
     # Optional firmware features (DESIGN.md 2.2): the CLI / web IDE refuse a device that needs one this SDK lacks
     "features": ["light_link"] + (["ac_dimmer"] if kconfig("SOC_MCPWM_SUPPORTED") == "y" else []),
-    "contents": {
-        "archives": len(archives),
-        "objects": len(objects),
-        "linker_scripts": len(glob.glob(os.path.join(OUT, "ld", "*.ld"))),
-        "archive_bytes_unstripped": raw_bytes,
-        "archive_bytes_stripped": stripped_bytes,
-    },
-    "sdkconfig": {k: v for k, v in re.findall(r"^(CONFIG_(?:IDF_TARGET|OPENTHREAD_ENABLED|OPENTHREAD_MTD|"
-                                              r"ENABLE_WIFI_STATION|ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT|"
-                                              r"ENABLE_OTA_REQUESTOR|"
-                                              r"DEVICE_SOFTWARE_VERSION_NUMBER))=(.*)$",
-                                              sdkconfig, re.M)},
 }
 with open(os.path.join(OUT, "sdk-manifest.json"), "w") as f:
     json.dump(manifest, f, indent=2)
@@ -442,7 +397,7 @@ with open(os.path.join(OUT, "sdk-manifest.json"), "w") as f:
 
 print(f"link.rsp: {len(rsp)} args, {len(archives)} archives "
       f"({raw_bytes / 1e6:.1f} MB -> {stripped_bytes / 1e6:.1f} MB stripped), "
-      f"{manifest['contents']['linker_scripts']} linker scripts, ld = {ld_version}")
+      f"ld = {ld_version}")
 __PACKAGE_PY__
 }
 

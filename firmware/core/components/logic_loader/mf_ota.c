@@ -1,4 +1,4 @@
-/* Unified streaming OTA engine: MFFW / MFOT state machine (see mf_ota.h). */
+/* Streaming OTA engine (see mf_ota.h). */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,9 +34,9 @@ static const char *TAG = "mf_ota";
 
 typedef enum {
     ST_IDLE = 0,
-    ST_HEADER,    /* accumulating the MFFW|MFOT (128 B) or MFD1 (44 B) header */
+    ST_HEADER,    /* accumulating the MFOT (128 B) or MFD1 (44 B) header */
     ST_FW,        /* streaming firmware.bin into the next ota_N */
-    ST_LOGIC_HDR, /* MFOT: accumulating the embedded MTLG header */
+    ST_LOGIC_HDR, /* accumulating the embedded MTLG header */
     ST_LOGIC,     /* streaming the MTLG bundle into the inactive logic slot */
     ST_DONE,      /* every byte received */
     ST_FINALIZED, /* verified, waiting for mf_ota_apply() */
@@ -52,13 +52,12 @@ static bool s_reboot_pending;
 
 static struct {
     ota_state_t st;
-    mf_ota_kind_t kind;
     size_t expected, received;
-    size_t total; /* of the MFFW / MFOT: `expected`, or what the delta gives */
+    size_t total; /* of the MFOT: `expected`, or what the delta gives */
     mf_delta_t *delta;
     esp_partition_mmap_handle_t base_map;
     uint8_t rebuilt[512];
-    uint8_t hdr[MF_LOGIC_HEADER_LEN]; /* outer header (also the MFOT inner MTLG header) */
+    uint8_t hdr[MF_LOGIC_HEADER_LEN]; /* outer header, then the MTLG header */
     size_t hdr_fill, hdr_need;
     mf_ota_header_t ota;
     mf_logic_header_t logic;
@@ -69,8 +68,7 @@ static struct {
     size_t fw_done;
     uint8_t fw_head[16];
     int logic_slot;
-    size_t logic_done, logic_len;
-    mf_logic_view_t view;
+    size_t logic_done;
 } s;
 
 /* ---------------------------------------------------------------- persistent state */
@@ -117,31 +115,11 @@ uint16_t mf_ota_get_product_id(void)
     return s_product_id;
 }
 
-bool mf_ota_reboot_pending(void)
-{
-    return s_reboot_pending;
-}
-
-uint32_t mf_ota_cooldown_ms(void)
-{
-    int64_t left = s_cooldown_until_us - esp_timer_get_time();
-    return left > 0 ? (uint32_t)(left / 1000) + 1 : 0;
-}
-
-const char *mf_ota_kind_name(mf_ota_kind_t kind)
-{
-    switch (kind) {
-    case MF_OTA_KIND_FW: return "MFFW";
-    case MF_OTA_KIND_COMBO: return "MFOT";
-    default: return "none";
-    }
-}
-
 esp_err_t mf_ota_init(void)
 {
     ensure_loaded();
 
-    /* A previous MFFW/MFOT apply recorded the image it switched to: if the bootloader rolled back (crash or
+    /* The previous apply recorded the image it switched to: if the bootloader rolled back (crash or
      * esp_ota_mark_app_invalid_rollback_and_reboot), report the old SoftwareVersion again. */
     nvs_handle_t h;
     uint8_t pend = MF_LOGIC_BOUND_ANY;
@@ -205,9 +183,9 @@ static esp_err_t fail(const char **err, const char *msg, bool bad_signature)
     *err = msg;
     if (bad_signature) {
         s_cooldown_until_us = esp_timer_get_time() + (int64_t)MF_OTA_BAD_SIG_COOLDOWN_MS * 1000;
-        ESP_LOGE(TAG, "%s: %s (cooldown %d ms)", mf_ota_kind_name(s.kind), msg, MF_OTA_BAD_SIG_COOLDOWN_MS);
+        ESP_LOGE(TAG, "update rejected: %s (cooldown %d ms)", msg, MF_OTA_BAD_SIG_COOLDOWN_MS);
     } else {
-        ESP_LOGW(TAG, "%s rejected: %s", mf_ota_kind_name(s.kind), msg);
+        ESP_LOGW(TAG, "update rejected: %s", msg);
     }
     session_reset();
     return bad_signature ? ESP_ERR_INVALID_CRC : ESP_FAIL;
@@ -233,27 +211,13 @@ static uint8_t bound_of(const esp_partition_t *p)
     return MF_LOGIC_BOUND_ANY;
 }
 
-/* MFFW keeps the running logic bundle: it must run unchanged on the new firmware. */
-static const char *check_active_logic_compat(const mf_ota_header_t *h)
+/* It is for the new firmware, so it has to match the stdlib of that one. Checked before the slot is erased. */
+static esp_err_t logic_header_ready(const char **err)
 {
-    const uint8_t *img = mf_logic_mapped_image(mf_logic_active_slot());
-    if (!img) return NULL;
-    mf_logic_header_t lh;
-    memcpy(&lh, img, sizeof(lh));
-    if (memcmp(lh.stdlib_fingerprint, h->fw_stdlib_fp, sizeof(lh.stdlib_fingerprint)) != 0)
-        return "the new firmware has another mquickjs stdlib than the running logic bundle: send an MFOT with a "
-               "rebuilt logic.lbc";
-    uint32_t mask = h->fw_cluster_mask, missing;
-    const char *err;
-    if (mf_logic_check_clusters(img + lh.config_offset, lh.config_len, mf_ota_cluster_in_mask, &mask, &missing, &err))
-        return "the new firmware drops a Matter cluster the running logic bundle uses: send an MFOT";
-    return NULL;
-}
-
-static esp_err_t logic_header_ready(const uint8_t *fp, size_t total, const char **err)
-{
+    size_t total = s.ota.logic_len;
     const char *why;
-    if (mf_logic_check_header(s.hdr, mf_logic_slot_size(), fp, &s.logic, &why) != 0) return fail(err, why, false);
+    if (mf_logic_check_header(s.hdr, mf_logic_slot_size(), s.ota.fw_stdlib_fp, &s.logic, &why) != 0)
+        return fail(err, why, false);
     if (s.logic.total_len != total) return fail(err, "MTLG total_len does not match the payload length", false);
     if (s.logic.bundle_seq <= mf_logic_max_seq())
         return fail(err, "anti-rollback: bundle_seq must be greater than every previously accepted bundle", false);
@@ -263,7 +227,6 @@ static esp_err_t logic_header_ready(const uint8_t *fp, size_t total, const char 
     }
     if (mf_logic_upload_write(s.logic_slot, 0, s.hdr, MF_LOGIC_HEADER_LEN) != ESP_OK)
         return fail(err, "logic slot write failed", false);
-    s.logic_len = total;
     s.logic_done = MF_LOGIC_HEADER_LEN;
     s.st = ST_LOGIC;
     return ESP_OK;
@@ -284,12 +247,10 @@ static esp_err_t envelope_header_ready(const char **err)
         .logic_slot_size = mf_logic_slot_size(),
     };
     if (mf_ota_check_header(s.hdr, &p, &s.ota, &why) != 0) return fail(err, why, false);
-    s.kind = s.ota.logic_len ? MF_OTA_KIND_COMBO : MF_OTA_KIND_FW;
 
     esp_ota_img_states_t st;
     if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY)
         return fail(err, "the running firmware has not passed its 30 s health gate yet: retry later", false);
-    if (s.kind == MF_OTA_KIND_FW && (why = check_active_logic_compat(&s.ota)) != NULL) return fail(err, why, false);
 
     if (mf_ed25519_verify_init(&s.ed, s.ota.signature, mf_logic_pubkey()) != 0)
         return fail(err, "Ed25519 signature verification failed (malformed signature)", true);
@@ -300,8 +261,8 @@ static esp_err_t envelope_header_ready(const char **err)
     if (e != ESP_OK) return fail(err, "esp_ota_begin failed", false);
     s.fw_open = true;
     s.st = ST_FW;
-    ESP_LOGI(TAG, "%s ota_seq=%" PRIu32 " -> %s (%" PRIu32 " B firmware%s)", mf_ota_kind_name(s.kind), s.ota.ota_seq,
-             s.fw_part->label, s.ota.fw_len, s.kind == MF_OTA_KIND_COMBO ? " + logic bundle" : "");
+    ESP_LOGI(TAG, "ota_seq=%" PRIu32 " -> %s (%" PRIu32 " B firmware + %" PRIu32 " B logic)", s.ota.ota_seq,
+             s.fw_part->label, s.ota.fw_len, s.ota.logic_len);
     return ESP_OK;
 }
 
@@ -381,7 +342,7 @@ esp_err_t mf_ota_begin(size_t expected_len, const char **err)
         *err = "a reboot is pending to activate the previous update";
     } else if (s.st != ST_IDLE) {
         *err = "another OTA session is in progress";
-    } else if (mf_ota_cooldown_ms()) {
+    } else if (esp_timer_get_time() < s_cooldown_until_us) {
         *err = "bad-signature cooldown active: retry in a few seconds";
     } else if (expected_len < MF_DELTA_HEADER_LEN) {
         *err = "payload shorter than an OTA header";
@@ -412,16 +373,16 @@ static esp_err_t consume(const uint8_t **in, size_t *in_len, const char **err)
             s.hdr_fill += n;
             if (s.hdr_fill == 4 && s.hdr_need == 4) {
                 if (s.hdr[0] == 0xE9)
-                    return fail(err, "raw firmware.bin (0xE9) rejected: only Ed25519-signed MFFW/MFOT payloads are "
-                                     "accepted", false);
-                if (!memcmp(s.hdr, "MFFW", 4) || !memcmp(s.hdr, "MFOT", 4)) {
+                    return fail(err, "raw firmware.bin (0xE9) rejected: only Ed25519-signed MFOT payloads are accepted",
+                                false);
+                if (!memcmp(s.hdr, "MFOT", 4)) {
                     s.hdr_need = MF_OTA_HEADER_LEN;
                 } else if (!memcmp(s.hdr, "MFD1", 4) && !s.delta) {
                     s.hdr_need = MF_DELTA_HEADER_LEN;
                 } else if (!memcmp(s.hdr, "MTLG", 4)) {
                     return fail(err, "logic alone is not accepted: send it with the firmware (MFOT)", false);
                 } else {
-                    return fail(err, "unknown payload magic (expected MFFW, MFOT or MFD1)", false);
+                    return fail(err, "unknown payload magic (expected MFOT or MFD1)", false);
                 }
             } else if (s.hdr_fill == s.hdr_need) {
                 esp_err_t e = s.hdr_need == MF_DELTA_HEADER_LEN ? delta_header_ready(err) : envelope_header_ready(err);
@@ -442,7 +403,7 @@ static esp_err_t consume(const uint8_t **in, size_t *in_len, const char **err)
             if (esp_ota_write(s.fw_handle, d, n) != ESP_OK) return fail(err, "esp_ota_write failed", false);
             s.fw_done += n;
             if (s.fw_done == s.ota.fw_len) {
-                s.st = s.kind == MF_OTA_KIND_COMBO ? ST_LOGIC_HDR : ST_DONE;
+                s.st = ST_LOGIC_HDR;
                 s.hdr_fill = 0;
             }
             break;
@@ -452,18 +413,17 @@ static esp_err_t consume(const uint8_t **in, size_t *in_len, const char **err)
             mf_ed25519_verify_update(&s.ed, d, n);
             s.hdr_fill += n;
             if (s.hdr_fill == MF_LOGIC_HEADER_LEN) {
-                /* Inner MTLG targets the NEW firmware: its stdlib fingerprint, checked before the slot is erased */
-                esp_err_t e = logic_header_ready(s.ota.fw_stdlib_fp, s.ota.logic_len, err);
+                esp_err_t e = logic_header_ready(err);
                 if (e != ESP_OK) return e;
             }
             break;
         case ST_LOGIC:
-            n = s.logic_len - s.logic_done < len ? s.logic_len - s.logic_done : len;
+            n = s.ota.logic_len - s.logic_done < len ? s.ota.logic_len - s.logic_done : len;
             mf_ed25519_verify_update(&s.ed, d, n);
             if (mf_logic_upload_write(s.logic_slot, s.logic_done, d, n) != ESP_OK)
                 return fail(err, "logic slot write failed", false);
             s.logic_done += n;
-            if (s.logic_done == s.logic_len) s.st = ST_DONE;
+            if (s.logic_done == s.ota.logic_len) s.st = ST_DONE;
             break;
         default:
             return fail(err, "more bytes than the OTA header announced", false);
@@ -520,7 +480,7 @@ static bool is_signature_error(const char *why)
     return why && strstr(why, "Ed25519") != NULL;
 }
 
-esp_err_t mf_ota_finalize(mf_ota_result_t *out, const char **err)
+esp_err_t mf_ota_finalize(const char **err)
 {
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     esp_err_t ret = ESP_OK;
@@ -535,7 +495,6 @@ esp_err_t mf_ota_finalize(mf_ota_result_t *out, const char **err)
         ret = fail(err, "payload incomplete", false);
         goto out;
     }
-    bool delta = s.delta != NULL;
     end_delta(); /* its memory is for the checks below */
     if (mf_ed25519_verify_final(&s.ed) != 0) {
         ret = fail(err, "Ed25519 signature verification failed (OTA envelope)", true);
@@ -546,27 +505,15 @@ esp_err_t mf_ota_finalize(mf_ota_result_t *out, const char **err)
         ret = fail(err, "firmware image validation failed (esp_ota_end)", false);
         goto out;
     }
-    if (s.kind == MF_OTA_KIND_COMBO) {
-        /* Embedded MTLG: own signature + the new firmware's stdlib and cluster set */
-        uint32_t mask = s.ota.fw_cluster_mask;
-        if (mf_logic_upload_verify(s.logic_slot, s.ota.fw_stdlib_fp, mf_ota_cluster_in_mask, &mask, &s.view, &why) !=
-            ESP_OK) {
-            ret = fail(err, why, is_signature_error(why));
-            goto out;
-        }
+    /* The logic: its own signature + the new firmware's stdlib and cluster set */
+    uint32_t mask = s.ota.fw_cluster_mask;
+    if (mf_logic_upload_verify(s.logic_slot, s.ota.fw_stdlib_fp, mf_ota_cluster_in_mask, &mask, &why) != ESP_OK) {
+        ret = fail(err, why, is_signature_error(why));
+        goto out;
     }
     s.st = ST_FINALIZED;
-    *out = (mf_ota_result_t){
-        .kind = s.kind,
-        .ota_seq = s.ota.ota_seq,
-        .bytes = s.received,
-        .delta = delta,
-        .logic_slot = s.logic_slot,
-        .view = s.view,
-        .target_ota = bound_of(s.fw_part),
-    };
-    ESP_LOGI(TAG, "%s ota_seq=%" PRIu32 ": %u B verified (final check %" PRId64 " ms)", mf_ota_kind_name(s.kind),
-             out->ota_seq, (unsigned)s.received, (esp_timer_get_time() - t0) / 1000);
+    ESP_LOGI(TAG, "ota_seq=%" PRIu32 ": %u B verified (final check %" PRId64 " ms)", s.ota.ota_seq,
+             (unsigned)s.received, (esp_timer_get_time() - t0) / 1000);
 out:
     xSemaphoreGive(s_mutex);
     return ret;
@@ -584,7 +531,7 @@ static void save_versions(uint32_t ota_seq)
     nvs_close(h);
 }
 
-esp_err_t mf_ota_apply(mf_ota_result_t *res, char *msg, size_t msg_len)
+esp_err_t mf_ota_apply(char *msg, size_t msg_len)
 {
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     esp_err_t ret = ESP_OK;
@@ -600,17 +547,11 @@ esp_err_t mf_ota_apply(mf_ota_result_t *res, char *msg, size_t msg_len)
         if (i != s.logic_slot && mf_logic_slot_meta(i).bound_ota == target && target != MF_LOGIC_BOUND_ANY)
             mf_logic_set_state(i, MF_SLOT_INVALID);
     }
-    if (s.kind == MF_OTA_KIND_COMBO) {
-        /* New logic -> inactive slot bound to the new firmware; the running logic_active stays untouched so a
-         * firmware rollback finds it again */
-        mf_logic_upload_commit(s.logic_slot, s.logic.bundle_seq, target);
-        mf_logic_unmap(s.logic_slot);
-        s.logic_slot = MF_LOGIC_SLOT_NONE;
-    } else {
-        /* Checked compatible with both images at header time */
-        int active = mf_logic_active_slot();
-        if (active >= 0) mf_logic_set_bound(active, MF_LOGIC_BOUND_ANY);
-    }
+    /* New logic -> inactive slot bound to the new firmware; the active slot stays untouched so a firmware rollback
+     * finds it again */
+    mf_logic_upload_commit(s.logic_slot, s.logic.bundle_seq, target);
+    mf_logic_unmap(s.logic_slot);
+    s.logic_slot = MF_LOGIC_SLOT_NONE;
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READWRITE, &h) == ESP_OK) {
         nvs_set_u32(h, "prev_sw", s_sw_ver);
@@ -622,19 +563,16 @@ esp_err_t mf_ota_apply(mf_ota_result_t *res, char *msg, size_t msg_len)
     ret = esp_ota_set_boot_partition(s.fw_part);
     if (ret != ESP_OK) {
         snprintf(msg, msg_len, "esp_ota_set_boot_partition failed: %s", esp_err_to_name(ret));
-        if (s.kind == MF_OTA_KIND_COMBO) {
-            for (int i = 0; i < MF_LOGIC_SLOT_COUNT; i++) {
-                if (mf_logic_slot_meta(i).bound_ota == target) mf_logic_set_state(i, MF_SLOT_INVALID);
-            }
+        for (int i = 0; i < MF_LOGIC_SLOT_COUNT; i++) {
+            if (mf_logic_slot_meta(i).bound_ota == target) mf_logic_set_state(i, MF_SLOT_INVALID);
         }
         mf_ota_firmware_confirmed(); /* drop pend_ota */
         session_reset();
         xSemaphoreGive(s_mutex);
         return ret;
     }
-    save_versions(res->ota_seq);
-    ESP_LOGI(TAG, "%s applied: boot -> %s, SoftwareVersion %" PRIu32, mf_ota_kind_name(s.kind), s.fw_part->label,
-             s_sw_ver);
+    save_versions(s.ota.ota_seq);
+    ESP_LOGI(TAG, "update applied: boot -> %s, SoftwareVersion %" PRIu32, s.fw_part->label, s_sw_ver);
     schedule_reboot();
     memset(&s, 0, sizeof(s));
     s.logic_slot = MF_LOGIC_SLOT_NONE;
@@ -647,7 +585,7 @@ void mf_ota_abort(void)
     ensure_loaded();
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     if (s.st != ST_IDLE) {
-        ESP_LOGW(TAG, "%s session aborted after %u B", mf_ota_kind_name(s.kind), (unsigned)s.received);
+        ESP_LOGW(TAG, "session aborted after %u B", (unsigned)s.received);
         session_reset();
     }
     xSemaphoreGive(s_mutex);

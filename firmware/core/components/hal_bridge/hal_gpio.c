@@ -4,8 +4,6 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
-#include "hal/gpio_ll.h"
-#include "soc/gpio_struct.h"
 
 #include "hal_priv.h"
 
@@ -13,26 +11,17 @@
 
 /* Everything the ISR touches is in internal DRAM; the queue storage is static so it can never land in PSRAM */
 static DRAM_ATTR QueueHandle_t s_irq_q;
-static DRAM_ATTR uint32_t s_irq_seq;
 static StaticQueue_t s_irq_q_struct;
 static uint8_t s_irq_q_storage[IRQ_QUEUE_LEN * sizeof(mf_hw_event_t)];
 static bool s_isr_service;
 
-/* arg = bus_id | pin << 8. Only inline register reads + IRAM-resident FreeRTOS ISR APIs: zero XIP code. */
+/* arg = bus_id | pin << 8. Only IRAM-resident FreeRTOS ISR APIs: zero XIP code. */
 static void IRAM_ATTR gpio_isr(void *arg)
 {
     uint32_t packed = (uint32_t)(uintptr_t)arg;
-    uint32_t pin = packed >> 8;
-    mf_hw_event_t ev;
-    ev.type = MF_HW_EV_GPIO_EDGE;
-    ev.bus_id = (uint8_t)packed;
-    ev.level = (uint8_t)gpio_ll_get_level(&GPIO, pin);
-    ev.pin = (uint8_t)pin;
-    ev.tick = xTaskGetTickCountFromISR();
-    ev.seq = s_irq_seq++;
-    ev.reserved = 0;
+    mf_hw_event_t ev = {.bus_id = (uint8_t)packed, .pin = (uint8_t)(packed >> 8)};
     BaseType_t woken = pdFALSE;
-    xQueueSendFromISR(s_irq_q, &ev, &woken); /* full: the gap in `seq` shows it */
+    xQueueSendFromISR(s_irq_q, &ev, &woken);
     if (woken == pdTRUE) portYIELD_FROM_ISR();
 }
 

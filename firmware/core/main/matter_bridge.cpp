@@ -1,7 +1,6 @@
 /*
  * matter_task: root EP0 + Bridge/Aggregator EP1, bridged endpoints created from the bundle config (stable
- * slug -> EndpointId mapping with a monotonic next_ep persisted in NVS), and the Shadow Attribute Cache that
- * backs __mf.matterGet/matterSet/matterInvoke.
+ * slug -> EndpointId mapping in NVS), and the Shadow Attribute Cache that backs __mf.matterGet/matterSet/matterInvoke.
  */
 #include <math.h>
 #include <stdio.h>
@@ -49,7 +48,6 @@ static node_t *s_node;
 static endpoint_t *s_aggregator;
 static ep_map_t s_eps[MF_MAX_ENDPOINTS];
 static uint16_t s_ep_count;
-static uint16_t s_next_ep;
 static volatile bool s_vm_ready;
 static volatile bool s_vm_started; /* a bundle has run since boot */
 
@@ -384,8 +382,6 @@ static esp_err_t instantiate(const mf_logic_config_t *cfg)
     nvs_handle_t nvs;
     esp_err_t err = nvs_open(EP_NS, NVS_READWRITE, &nvs);
     if (err != ESP_OK) return err;
-    nvs_get_u16(nvs, "next_ep", &s_next_ep);
-    if (s_next_ep < 2) s_next_ep = 2;
 
     for (uint16_t i = 0; i < cfg->endpoint_count && s_ep_count < MF_MAX_ENDPOINTS; i++) {
         const mf_endpoint_cfg_t *e = &cfg->endpoints[i];
@@ -408,7 +404,6 @@ static esp_err_t instantiate(const mf_logic_config_t *cfg)
         }
         id = endpoint::get_id(ep);
         nvs_set_u16(nvs, key, id);
-        if (id + 1 > s_next_ep) s_next_ep = id + 1;
 
         add_device_type(ep, e->device_type_id, device_type_version(e->device_type_id));
         /* A linked light comes back after a power cut as it was. Other outputs start at their configured level, because
@@ -439,7 +434,6 @@ static esp_err_t instantiate(const mf_logic_config_t *cfg)
         ESP_LOGI(TAG, "EP%u <- local %u '%.*s' (device type 0x%04x, %u clusters)", id, e->local_id, e->slug_len,
                  e->slug, e->device_type_id, e->cluster_count);
     }
-    nvs_set_u16(nvs, "next_ep", s_next_ep);
     nvs_commit(nvs);
     nvs_close(nvs);
     return ESP_OK;
@@ -672,7 +666,6 @@ const mf_vm_host_ops_t *matter_bridge_host_ops(void)
 
 esp_err_t matter_bridge_init(void)
 {
-    /* SetConfigurationMgr() + CommissionableDataProvider + OTA requestor: before node::create() and esp_matter::start() */
     /* vm_task (prio 4) starts before matter_bridge_start() and may call matter_bridge_instantiate() at once */
     static StaticQueue_t q;
     static uint8_t storage[MT_QUEUE_LEN * sizeof(mt_msg_t)];
@@ -681,6 +674,7 @@ esp_err_t matter_bridge_init(void)
     if (!s_applied) s_applied = xSemaphoreCreateBinaryStatic(&applied);
     if (!s_news_lock) s_news_lock = xSemaphoreCreateMutexStatic(&news);
 
+    /* SetConfigurationMgr() + CommissionableDataProvider + OTA requestor: before node::create() and esp_matter::start() */
     esp_err_t err = mf_commissioning_init();
     if (err != ESP_OK) ESP_LOGE(TAG, "Matter commissioning init: %s", esp_err_to_name(err));
     err = mf_matter_ota_init();

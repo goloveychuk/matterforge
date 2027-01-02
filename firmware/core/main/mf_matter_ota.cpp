@@ -316,15 +316,14 @@ private:
             ESP_LOGE(TAG, "Matter OTA finalize: ImageDigest (SHA-256) mismatch");
             return self->Fail(kOtaDownloadFailed);
         }
-        if (mf_ota_finalize(&self->mResult, &err) != ESP_OK) {
+        if (mf_ota_finalize(&err) != ESP_OK) {
             ESP_LOGE(TAG, "Matter OTA finalize: %s", err);
             self->mSessionOpen = false;
             return self->Fail(kOtaDownloadFailed);
         }
         self->mFinalized = true;
         self->ReleaseBlock();
-        ESP_LOGI(TAG, "Matter OTA %s ota_seq=%" PRIu32 " downloaded and verified", mf_ota_kind_name(self->mResult.kind),
-                 self->mResult.ota_seq);
+        ESP_LOGI(TAG, "Matter OTA ota_seq=%" PRIu32 " downloaded and verified", self->mCsaVersion);
         post_ota_state(kOtaDownloadComplete);
     }
 
@@ -342,7 +341,7 @@ private:
             return self->Fail(kOtaApplyFailed);
         }
         /* Engine commits logic/firmware, saves sw_ver = ota_seq and schedules the reboot */
-        esp_err_t err = mf_ota_apply(&self->mResult, msg, sizeof(msg));
+        esp_err_t err = mf_ota_apply(msg, sizeof(msg));
         self->mSessionOpen = false;
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Matter OTA apply failed: %s", msg);
@@ -376,7 +375,6 @@ private:
     bool mShaActive = false;
     bool mFinalized = false;
     bool mSeqChecked = false;
-    mf_ota_result_t mResult = {};
 };
 
 MfOtaImageProcessor sImageProcessor;

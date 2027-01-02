@@ -5,7 +5,7 @@
  *   matter_task           Bridge/Aggregator EP1, bridged endpoint lifecycle, attribute writes (chip stack lock)
  *   vm_task               owns mquickjs + routes: EventBus routing, timers, periodic routes, rollback
  *   CHIP task             Matter stack; also drives the linked light outputs (light_link.cpp), so they need no VM
- *   ota_storage_task      30 s health gate (logic slot + firmware image, rolled back together), kv write-back
+ *   ota_storage_task      30 s health gate (logic slot + firmware image, rolled back together)
  *
  * OTA: Matter BDX (MfOtaImageProcessor, mf_matter_ota.cpp) streams into the signed mf_ota engine (components/logic_loader/mf_ota.h).
  *

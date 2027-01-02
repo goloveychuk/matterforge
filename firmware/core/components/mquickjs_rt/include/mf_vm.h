@@ -1,8 +1,8 @@
 /*
  * MatterForge device JS VM: bellard/mquickjs with the shared 32-bit stdlib (shared/mquickjs/mf_stdlib.c ->
- * generated/mf_stdlib_32.h), a static CONFIG_MF_VM_ARENA_SIZE heap arena, a relocated bytecode copy (static
- * CONFIG_MF_VM_BC_MAX_SIZE buffer or a grow-only exact-size heap block, CONFIG_MF_VM_BC_STORAGE) and a 50 ms
- * interrupt-handler watchdog around every entry into JS.
+ * generated/mf_stdlib_32.h), a static CONFIG_MF_VM_ARENA_SIZE heap arena, a relocated bytecode copy in a
+ * grow-only exact-size heap block (at most CONFIG_MF_VM_BC_MAX_SIZE) and a 50 ms interrupt-handler watchdog around every
+ * entry into JS.
  *
  * Not thread-safe: every function except mf_vm_set_host_ops() must be called from vm_task.
  */
@@ -50,7 +50,7 @@ void mf_vm_set_host_ops(const mf_vm_host_ops_t *ops);
 
 /* JS_NewContext -> JS_RelocateBytecode -> JS_LoadBytecode -> JS_Run -> __mf_init(). `bc` (canonical base_addr==0
  * `mqjs -m32` bytecode, usually XIP flash) is copied into the bytecode buffer first. Replaces any loaded bundle.
- * ESP_ERR_NO_MEM (heap storage only) means the device is short of contiguous RAM, not that the bundle is bad. */
+ * ESP_ERR_NO_MEM means the device is short of contiguous RAM, not that the bundle is bad. */
 esp_err_t mf_vm_load_bytecode(const uint8_t *bc, size_t len);
 void mf_vm_unload(void);
 bool mf_vm_loaded(void);

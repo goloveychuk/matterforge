@@ -22,7 +22,6 @@ extern "C" void app_main()
              MF_STDLIB_FINGERPRINT_HEX, (unsigned long)mf_core_cluster_count());
 
     ESP_ERROR_CHECK(mf_hal_init());
-    ESP_ERROR_CHECK(mf_kv_init());
     if (mf_logic_init() != ESP_OK) ESP_LOGE(TAG, "logic loader unavailable: bundles will not run");
     mf_ota_init();
     mf_vm_set_host_ops(matter_bridge_host_ops());
