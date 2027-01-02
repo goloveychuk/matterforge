@@ -1,7 +1,7 @@
-# bellard/mquickjs is compiled straight from the pinned copy in firmware/bench (no duplicate sources) with the
+# bellard/mquickjs is compiled straight from the pinned copy in third_party/mquickjs with the
 # shared 32-bit stdlib/atom tables from shared/mquickjs/generated. private_include/mquickjs_atom.h redirects the
-# upstream `#include "mquickjs_atom.h"` to mquickjs_atom_32.h (and keeps bench's own generated dir out of the path).
-set(upstream "../../../bench/components/mquickjs/upstream")
+# upstream `#include "mquickjs_atom.h"` to mquickjs_atom_32.h.
+set(upstream "../../../../third_party/mquickjs")
 set(generated "../../../../shared/mquickjs/generated")
 set(upstream_srcs "${upstream}/mquickjs.c" "${upstream}/dtoa.c" "${upstream}/libm.c" "${upstream}/cutils.c")
 

@@ -5,7 +5,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-up="$root/firmware/bench/components/mquickjs/upstream"
+up="$root/third_party/mquickjs"
 gen="$here/generated"
 work="$here/.gen-build"
 

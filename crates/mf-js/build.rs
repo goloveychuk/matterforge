@@ -74,7 +74,7 @@ fn main() {
     let root = std::env::var_os("MATTERFORGE_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| manifest_dir.join("../.."));
-    let upstream = root.join("firmware/bench/components/mquickjs/upstream");
+    let upstream = root.join("third_party/mquickjs");
     let generated = root.join("shared/mquickjs/generated");
 
     for f in SOURCES.iter().chain(&["mquickjs.h", "mquickjs_priv.h"]) {

@@ -10,8 +10,8 @@ scripts/package-web-sdk.sh esp32c6-wifi     # -> packages/web/public/sdks/esp32c
 firmware/core/test/host/run.sh              # host unit tests: OTA verification, dimmer timing, light turn-on
 ```
 
-The sdkconfig is regenerated on every build from `sdkconfig.defaults` → the proven bench fragments
-(`../bench/sdkconfig.defaults.{wifi,tuned,wifi_tuned,thread_tuned}`, `../bench/levers/X_ot_mtd.defaults`) →
+The sdkconfig is regenerated on every build from `sdkconfig.defaults` → the fragments of the radio
+(`sdkconfig.defaults.{wifi,tuned,wifi_tuned,thread_tuned,thread_mtd}`) →
 `sdkconfig.defaults.core` (12 starter clusters, bridged endpoints, `CONFIG_DEVICE_SOFTWARE_VERSION_NUMBER=1`). Flash layout: `partitions_4mb.csv`
 (DESIGN.md §3). Component versions are locked per target (`dependencies.lock.<mcu>`, selected in `CMakeLists.txt`).
 
@@ -20,7 +20,7 @@ The sdkconfig is regenerated on every build from `sdkconfig.defaults` → the pr
 `CONFIG_MF_VM_BC_HEAP` (grow-only exact-size heap block for the bytecode instead of the 40 KB static buffer) with a
 24 KB arena, moves the BLE controller, FreeRTOS/ringbuf and the flash driver (ROM) out of IRAM, shrinks the Matter
 event log, CHIP pools (`main/mf_chip_project_config.h`), NimBLE pools and task stacks, and caps the node at 8 dynamic
-endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `../bench/levers/X_ot_mtd.defaults.esp32h2`
+endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `sdkconfig.defaults.thread_mtd.esp32h2`
 (44 OpenThread message buffers, 12 802.15.4 RX buffers). At the 30 s health gate the Core logs one
 `health: heap free=… min=… largest=…; stack free: …` line (warning level) with the real margins.
 
@@ -31,7 +31,7 @@ endpoints (6 device endpoints, `MF_MAX_ENDPOINTS`). The MTD SDK also gets `../be
 | `mf_abi` | header-only: `shared/include/mf_abi.h` + generated stdlib fingerprint |
 | `cluster_wrappers` | `libcluster_wrappers.a`: `core_dispatch.cpp` (weak empty `g_device_clusters` / `g_device_cluster_count`) + one object per `wrap_*` |
 | `hal_bridge` | 8 HAL primitives (gpio, i2c, pwm, adc, uart, rmt, ac dimmer, kv); IRAM GPIO ISR → 16-byte events in a static DRAM queue; light outputs linked to an endpoint |
-| `mquickjs_rt` | mquickjs built from `../bench/components/mquickjs/upstream` + `shared/mquickjs/generated/mf_stdlib_32.h`; 19 `__mf.*` host functions; static `CONFIG_MF_VM_ARENA_SIZE` arena (32 KB C6, 24 KB H2) + bytecode copy of at most `CONFIG_MF_VM_BC_MAX_SIZE` (40 KB; static buffer on C6, heap block on H2); 50 ms interrupt watchdog |
+| `mquickjs_rt` | mquickjs built from `third_party/mquickjs` + `shared/mquickjs/generated/mf_stdlib_32.h`; 19 `__mf.*` host functions; static `CONFIG_MF_VM_ARENA_SIZE` arena (32 KB C6, 24 KB H2) + bytecode copy of at most `CONFIG_MF_VM_BC_MAX_SIZE` (40 KB; static buffer on C6, heap block on H2); 50 ms interrupt watchdog |
 | `logic_loader` | `logic.lbc` validation + Ed25519 (self-contained one-shot/streaming verifier), A/B slot state with firmware binding, `mf_ota` engine |
 | `main` | `hw_irq_dispatch_task`, `matter_task` (aggregator EP1, bridged endpoints, Shadow Attribute Cache), `vm_task` (EventBus routing, timers), `ota_storage_task`, `light_link.cpp` (OnOff + CurrentLevel → linked light outputs), `mf_matter_ota.cpp` (Matter OTA requestor glue) |
 

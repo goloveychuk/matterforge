@@ -1,2 +1,0 @@
-# CHIP log level is a compile-time choice: ERROR keeps ChipLogError, strips ChipLogProgress/Detail/Automation
-CONFIG_CHIP_LOG_DEFAULT_LEVEL_ERROR=y

@@ -6,7 +6,7 @@
 #   ld        GNU ld 2.43.1 for riscv32-esp-elf from espressif/binutils-gdb tag esp-2.43.1_20251107 (the exact
 #             linker of espressif/idf:v5.5.3) -> packages/web/public/wasm/ld.{wasm,mjs}  (ES6 factory `createLd`,
 #             MEMFS + callMain: `ld @link.rsp -o /out.elf` runs the SDK link-time cluster treeshaking in the browser)
-#   mquickjs  bellard/mquickjs 32-bit bytecode compiler (firmware/bench/components/mquickjs/upstream + the canonical
+#   mquickjs  bellard/mquickjs 32-bit bytecode compiler (third_party/mquickjs + the canonical
 #             shared/mquickjs/generated/mf_stdlib_32.h ROM table)
 #             -> packages/web/public/wasm/mquickjs.{wasm,mjs}  (ES6 factory `createMqjs`, `_mf_mqjs_compile_32`)
 #
@@ -62,7 +62,7 @@ build_mquickjs() {
     run_emsdk <<'SH'
 set -euo pipefail
 export EM_CACHE="$MF_EM_CACHE" # the image entrypoint (emsdk_env.sh) clears EM_CACHE
-up=/project/firmware/bench/components/mquickjs/upstream
+up=/project/third_party/mquickjs
 gen=/project/shared/mquickjs/generated
 src=/project/packages/web/wasm-src
 emcc -Oz -flto -fwasm-exceptions -sSUPPORT_LONGJMP=wasm \

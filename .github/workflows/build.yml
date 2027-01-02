@@ -58,8 +58,7 @@ jobs:
           # A missing input here would ship a stale SDK from the output cache.
           SDK_INPUTS: ${{ hashFiles('firmware/core/CMakeLists.txt', 'firmware/core/main/**', 'firmware/core/components/**',
             'firmware/core/sdkconfig.defaults*', 'firmware/core/partitions_4mb.csv', 'firmware/core/dependencies.lock.*',
-            'firmware/bench/sdkconfig.defaults*', 'firmware/bench/levers/**',
-            'firmware/bench/components/mquickjs/upstream/**', 'shared/include/**', 'shared/mquickjs/generated/**',
+            'third_party/mquickjs/**', 'shared/include/**', 'shared/mquickjs/generated/**',
             'scripts/sdk-matrix.sh', 'scripts/build-core.sh', 'scripts/package-sdk.sh', 'scripts/package-web-sdk.sh',
             'scripts/release-sdk.sh') }}
         run: |
@@ -179,7 +178,7 @@ jobs:
         with:
           path: packages/web/public/wasm
           key: wasm-tools-out-${{ env.OUTPUT_CACHE_VERSION }}-${{ env.EMSDK_IMAGE }}-${{ hashFiles('scripts/build-wasm-tools.sh',
-            'packages/web/wasm-src/**', 'firmware/bench/components/mquickjs/upstream/**', 'shared/mquickjs/generated/**') }}
+            'packages/web/wasm-src/**', 'third_party/mquickjs/**', 'shared/mquickjs/generated/**') }}
 
       # Exact key per script version; the prefix restore keeps the binutils build dir and EM_CACHE warm
       - name: emsdk cache

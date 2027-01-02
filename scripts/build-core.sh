@@ -5,18 +5,18 @@
 #   scripts/build-core.sh --shell [sdk]                 (interactive shell with the same mounts/env)
 #
 # <sdk> = <mcu>-<radio>[-debug], one of `scripts/sdk-matrix.sh --names`:
-#   esp32c6-wifi        Wi-Fi station          (bench wifi + tuned + wifi_tuned levers)
-#   esp32c6-thread      Thread FTD             (bench tuned + thread_tuned levers)
-#   esp32c6-thread-mtd  Thread MTD (end device) (thread + levers/X_ot_mtd)
+#   esp32c6-wifi        Wi-Fi station          (wifi + tuned + wifi_tuned fragments)
+#   esp32c6-thread      Thread FTD             (tuned + thread_tuned fragments)
+#   esp32c6-thread-mtd  Thread MTD (end device) (thread + thread_mtd)
 #   esp32h2-thread      Thread FTD on ESP32-H2  (same chain + the H2 RAM levers below)
 #   esp32h2-thread-mtd  Thread MTD on ESP32-H2  (same chain + the H2 RAM levers + smaller radio buffers)
 #   <sdk>-debug         same SDK + sdkconfig.defaults.debug (CHIP progress / IDF info / OpenThread note logs)
 #
 # The sdkconfig is regenerated on every run from:
-#   firmware/core/sdkconfig.defaults -> proven bench fragments -> firmware/core/sdkconfig.defaults.core
+#   firmware/core/sdkconfig.defaults -> fragments of the radio (defaults_for below) -> sdkconfig.defaults.core
 # Per-target overrides live in `<fragment>.<mcu>` siblings, which IDF applies right after <fragment> for that target
 # only: firmware/core/sdkconfig.defaults.core.esp32h2 (VM, IRAM, CHIP pool and endpoint levers for the 320 KB H2)
-# and firmware/bench/levers/X_ot_mtd.defaults.esp32h2 (H2 MTD radio buffers).
+# and firmware/core/sdkconfig.defaults.thread_mtd.esp32h2 (H2 MTD radio buffers).
 # Component versions are locked per target: firmware/core/dependencies.lock.<mcu>.
 #
 # Env:
@@ -25,7 +25,7 @@
 #   CCACHE_RECACHE=1  compile everything for real and refresh the cache
 #   IDF_IMAGE=<ref>   ESP-IDF image (default espressif/idf:v5.5.3; CI pins it by @sha256 digest)
 #
-# Reuses the persistent named volumes of scripts/idf-build.sh; this script never deletes the image or volumes:
+# Persistent named volumes, which this script never deletes:
 #   matterforge-ccache    -> /ccache    (CCACHE_DIR)
 #   matterforge-idf-cache -> /idf-cache (IDF_COMPONENT_CACHE_PATH)
 #   matterforge-build     -> /build     (/build/core-<sdk> build dirs; core_managed_components subpath)
@@ -52,7 +52,7 @@ else
         -v matterforge-ccache:/ccache
         -v matterforge-idf-cache:/idf-cache
         -v matterforge-build:/build
-        # Keep the ~1 GB of managed components off the macOS bind mount (separate subpath from firmware/bench)
+        # Keep the ~1 GB of managed components off the macOS bind mount
         --mount "type=volume,src=matterforge-build,dst=/project/$CORE/managed_components,volume-subpath=$MC_SUBPATH"
     )
 fi
@@ -88,17 +88,17 @@ ensure_volumes() {
 # <mcu>-<radio>[-debug]. The chain is per radio; per-target overrides are `*.<mcu>` siblings of these fragments,
 # which IDF appends by itself (e.g. sdkconfig.defaults.core.esp32h2)
 defaults_for() {
-    local bench=../bench sdk="$1" radio chain
+    local sdk="$1" radio chain
     "$ROOT/scripts/sdk-matrix.sh" --check "$sdk" || return 1
     radio="${sdk#*-}"
     radio="${radio%-debug}"
     case "$radio" in
         wifi)
-            chain="sdkconfig.defaults;$bench/sdkconfig.defaults.wifi;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.wifi_tuned;sdkconfig.defaults.core" ;;
+            chain="sdkconfig.defaults;sdkconfig.defaults.wifi;sdkconfig.defaults.tuned;sdkconfig.defaults.wifi_tuned;sdkconfig.defaults.core" ;;
         thread)
-            chain="sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;sdkconfig.defaults.core" ;;
+            chain="sdkconfig.defaults;sdkconfig.defaults.tuned;sdkconfig.defaults.thread_tuned;sdkconfig.defaults.core" ;;
         thread-mtd)
-            chain="sdkconfig.defaults;$bench/sdkconfig.defaults.tuned;$bench/sdkconfig.defaults.thread_tuned;$bench/levers/X_ot_mtd.defaults;sdkconfig.defaults.core" ;;
+            chain="sdkconfig.defaults;sdkconfig.defaults.tuned;sdkconfig.defaults.thread_tuned;sdkconfig.defaults.thread_mtd;sdkconfig.defaults.core" ;;
         *) return 1 ;;
     esac
     [[ "$sdk" == *-debug ]] && chain="$chain;sdkconfig.defaults.debug"

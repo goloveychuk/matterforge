@@ -1,4 +1,4 @@
-# Size levers shared by wifi-tuned and thread-tuned (= levers/L1..L9, see levers/)
+# Size levers of all SDKs
 # Every key verified against IDF v5.5.3 + esp_matter 1.6.1 Kconfig.
 
 # -Os instead of IDF's default -Og (esp-matter examples get this by appending -Os in CMakeLists.txt)
