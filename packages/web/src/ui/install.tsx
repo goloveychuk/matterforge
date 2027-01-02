@@ -46,6 +46,7 @@ function OverMatter() {
     const debug = useStore(workspace, s => s.built?.target.debug);
     const list = useStore(library, s => s.list);
     const nodes = useStore(fleet, s => s.nodes);
+    const states = useStore(fleet, s => s.boards);
     const ready = useReady();
     useEffect(watchFleet, []);
     const ours = nodes.filter(node => list?.find(p => p.name === project)?.nodes.includes(node.id));
@@ -57,7 +58,7 @@ function OverMatter() {
                     node={node}
                     action={
                         node.joined && (
-                            <Button kind="primary" disabled={!ready || !isIdle(node)} onClick={() => void updateBoards(project, [node], debug)}>
+                            <Button kind="primary" disabled={!ready || !isIdle(node, states)} onClick={() => void updateBoards(project, [node], debug)}>
                                 Update
                             </Button>
                         )

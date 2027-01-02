@@ -35,7 +35,9 @@ function ProjectCard({ project, boards }: { project: ProjectInfo; boards: readon
     // The open one can be newer than the list
     const config = useStore(workspace, s => (s.project === project.name ? s.config : undefined)) ?? readConfig(project.source);
     const title = config.name ?? project.name;
+    const states = useStore(fleet, s => s.boards);
     const ready = boards.filter(node => node.joined);
+    const idle = ready.filter(node => isIdle(node, states));
     return (
         <article className="card project">
             <header>
@@ -57,7 +59,7 @@ function ProjectCard({ project, boards }: { project: ProjectInfo; boards: readon
                     Edit
                 </Button>
                 {ready.length ? (
-                    <Button icon="mesh" kind="primary" disabled={!!building || !ready.some(isIdle)} title="Builds it and sends the update" onClick={() => void updateBoards(project.name, ready.filter(isIdle))}>
+                    <Button icon="mesh" kind="primary" disabled={!!building || !idle.length} title="Builds it and sends the update" onClick={() => void updateBoards(project.name, idle)}>
                         {ready.length > 1 ? `Update ${ready.length} boards` : "Update"}
                     </Button>
                 ) : (

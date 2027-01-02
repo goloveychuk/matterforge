@@ -34,7 +34,8 @@ function patch(id: number, state: Partial<BoardState>) {
 }
 
 export const isUpdating = (node: FabricNode) => !!node.push && !node.push.final;
-export const isIdle = (node: FabricNode) => !isUpdating(node) && !fleet.get().boards[node.id]?.busy;
+/** `boards` is an argument so that components subscribe to it: it changes without `nodes`. */
+export const isIdle = (node: FabricNode, boards: Fleet["boards"]) => !isUpdating(node) && !boards[node.id]?.busy;
 
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* polling                                                                                                           */
