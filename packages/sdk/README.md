@@ -41,7 +41,7 @@ Modules for `dev.use(…)`, in [`src/drivers`](src/drivers):
 | --- | --- |
 | `bme280({ bus })` | Bosch BME280 on I2C: temperature and humidity |
 | `sht4x({ bus })` | Sensirion SHT4x on I2C: temperature and humidity |
-| `irAc({ … })` | infrared air conditioner (NEC, Daikin) as a thermostat |
+| `irAc({ pin, nec })` | air conditioner with an infrared remote that uses the NEC protocol, as a thermostat |
 | `smartSwitch({ name, buttonPin, relayPin })` | wall button and relay as a light |
 
 To add one, put `<name>.ts` and the part for the device, `<name>.device.ts`, there, and export it in `src/index.ts`.

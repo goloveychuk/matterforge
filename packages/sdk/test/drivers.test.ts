@@ -1,14 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import irAcMain, {
-    daikinChecksum,
-    daikinPulses,
-    daikinState,
-    decodeNec,
-    MODE_COOL,
-    MODE_HEAT,
-    necPulses,
-} from "../src/drivers/ir-ac.device.ts";
+import irAcMain, { decodeNec, MODE_HEAT, necPulses } from "../src/drivers/ir-ac.device.ts";
 import sht4xMain, { crc8, parseMeasurement } from "../src/drivers/sht4x.device.ts";
 import { boards, defineDevice, irAc, sht4x } from "../src/index.ts";
 import { createMockMf, simulate } from "../src/sim.ts";
@@ -61,24 +53,12 @@ describe("ir-ac.device.ts", () => {
         assert.deepEqual(decodeNec(pulses), [0x10, 0x5a]);
     });
 
-    it("builds the Daikin state with per-frame checksums", () => {
-        const state = daikinState(MODE_COOL, 22);
-        assert.deepEqual(Array.from(state.slice(0, 8)), [0x11, 0xda, 0x27, 0x00, 0xc5, 0x00, 0x00, 0xd7]);
-        assert.deepEqual(Array.from(state.slice(8, 16)), [0x11, 0xda, 0x27, 0x00, 0x42, 0x00, 0x00, 0x54]);
-        assert.equal(state[21], 0x39); // cool, power on
-        assert.equal(state[22], 44); // 22 °C
-        assert.equal(state[34], daikinChecksum(state, 16, 34));
-        // 5-bit leader + footer (12), two 8-byte frames (2 + 128 + 2 each), 19-byte frame (2 + 304 + 1)
-        assert.equal(daikinPulses(state).length, 12 + 132 + 132 + 307);
-    });
-
     it("sends the Thermostat state when Matter writes the mode or a setpoint", () => {
         const ir = defineDevice({ name: "ac", board: boards.esp32c6_devkit }, dev => {
             const room = dev.matter.temperatureSensor({ id: "room" });
             dev.use(
                 irAc({
                     pin: 4,
-                    protocol: "nec",
                     nec: { address: 0x10, off: 0x00, cool: 0x01, heat: 0x02, tempBase: 0x40 },
                     roomTemperature: room,
                 }),

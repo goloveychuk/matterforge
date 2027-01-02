@@ -11,9 +11,8 @@ export interface IrAcOptions {
     /** IR LED driver pin (an RMT TX channel is created); or pass an existing `bus`. */
     pin?: number;
     bus?: RmtTxBus;
-    protocol: "daikin" | "nec";
-    /** Required for `nec`. */
-    nec?: NecCodes;
+    /** The codes of the remote, which has to use the NEC protocol. */
+    nec: NecCodes;
     /** Supported setpoint range; default 16..30 °C. */
     minC?: number;
     maxC?: number;
@@ -35,8 +34,8 @@ export interface IrAc {
 
 /** IR-controlled air conditioner exposed as a Matter Thermostat, driven by `ir-ac.device.ts`. */
 export const irAc = defineModule((dev, options: IrAcOptions): IrAc => {
-    if (options.protocol === "nec" && !options.nec) {
-        throw new Error("irAc: protocol \"nec\" needs the remote's command table in options.nec");
+    if (!options.nec) {
+        throw new Error("irAc: pass the codes of the remote as `nec`");
     }
     const minC = options.minC ?? 16;
     const maxC = options.maxC ?? 30;
@@ -51,24 +50,19 @@ export const irAc = defineModule((dev, options: IrAcOptions): IrAc => {
             }
             bus = dev.rmtTx({ pin: options.pin, label: "ir" });
         }
-        const heating = options.heating ?? true;
         const thermostat = dev.matter.thermostat({
             id: "thermostat",
             name: options.name ?? "Air Conditioner",
-            heating,
+            heating: options.heating ?? true,
             cooling: true,
-            auto: heating && options.protocol === "daikin",
         });
         const config: IrAcConfig = {
             busId: bus.id,
             epId: thermostat.localId,
-            protocol: options.protocol,
+            nec: options.nec,
             minC,
             maxC,
         };
-        if (options.nec) {
-            config.nec = options.nec;
-        }
         const driver = dev.addDeviceModule("@matterforge/sdk/drivers/ir-ac.device", { ...config });
 
         for (const attribute of ["systemMode", "occupiedCoolingSetpoint", "occupiedHeatingSetpoint"] as const) {
