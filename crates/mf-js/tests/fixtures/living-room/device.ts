@@ -1,15 +1,14 @@
-import { defineDevice, type DeviceBuilder } from "@matterforge/sdk";
-import { bme280 } from "@matterforge/drivers/bme280";
+import { bme280, boards, defineDevice, type DeviceBuilder } from "@matterforge/sdk";
 import { PINS, LIMITS, type Pins } from "./pins.ts";
 
 interface LampOptions {
-  slug: string;
+  id: string;
   name: string;
 }
 
-const lamp = (dev: DeviceBuilder, pins: Pins, { slug, name }: LampOptions) => {
-  const relay = dev.relay(pins.relay);
-  return dev.onOffLight(slug, { name, output: relay });
+const lamp = (dev: DeviceBuilder, pins: Pins, { id, name }: LampOptions) => {
+  const relay = dev.gpioOut({ pin: pins.relay });
+  return dev.matter.onOffLight({ id, name, output: relay });
 };
 
 enum Mode {
@@ -17,15 +16,15 @@ enum Mode {
   Manual = "manual",
 }
 
-export default defineDevice({ name: "living-room", board: "esp32c6-devkit", radio: "wifi" }, (dev) => {
+export default defineDevice({ name: "living-room", board: boards.esp32c6_devkit, radio: "wifi" }, (dev) => {
   const i2c = dev.i2c({ sda: PINS.sda, scl: PINS.scl, freqHz: 400_000, clockStretchMs: 150 });
-  const button = dev.button(PINS.button, { debounceMs: 25 });
-  const light = lamp(dev, PINS, { slug: "floor-lamp/light", name: "Floor Lamp" });
-  const { temperature } = dev.use(bme280, { bus: i2c, addr: 0x76, slug: "bme" });
-  const fan = dev.deviceModule("./fan.device.ts", { relayPin: PINS.fan, label: "fan" }, { pollIntervalS: 10 });
+  const button = dev.gpioIn({ pin: PINS.button, debounceMs: 25 });
+  const light = lamp(dev, PINS, { id: "floor-lamp", name: "Floor Lamp" });
+  const { temperature } = dev.use(bme280({ bus: i2c, id: "bme" }));
+  dev.addDeviceModule("./fan.device.ts", { label: "fan" });
 
   // ES2022 inside a device lambda: const/let, arrows, template literals, classes, destructuring, spread.
-  button.onClick({ light, limits: { ...LIMITS }, mode: Mode.Auto }, (ctx, env) => {
+  button.onClick({ light, ...LIMITS, mode: Mode.Auto }, (ctx, env) => {
     class Debouncer {
       #count = 0;
       static readonly MAX = 3;
@@ -34,8 +33,8 @@ export default defineDevice({ name: "living-room", board: "esp32c6-devkit", radi
         return Math.min(this.#count, Debouncer.MAX);
       }
     }
-    const { light: lamp, limits: { maxC, ...rest } } = env;
-    const merged = { ...rest, mode: env.mode };
+    const { light: lamp, maxC, ...rest } = env;
+    const merged = { ...rest };
     const extra = [...Object.keys(merged), `${env.mode}`];
     let n = new Debouncer().hit();
     const describe = (x: number) => `clicks=${x} max=${maxC} extra=${extra.join("|")}`;
@@ -44,7 +43,7 @@ export default defineDevice({ name: "living-room", board: "esp32c6-devkit", radi
   });
 
   dev.every(60_000, { temperature, light }, (ctx, env) => {
-    const t = env.temperature.get(0x0402, 0x0000);
-    if (typeof t === "number" && t > 2800) env.light.off();
+    const t = env.temperature.get();
+    if (t !== null && t > 28) env.light.setOn(false);
   });
 });

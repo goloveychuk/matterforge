@@ -28,7 +28,7 @@ import type {
     ThermostatProxy,
     UartProxy,
     WindowCoveringProxy,
-} from "./device-runtime.js";
+} from "./device-runtime.ts";
 import type { DeviceTypeKey } from "./device-types.ts";
 import type { BusKind } from "./ir.ts";
 

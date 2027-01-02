@@ -20,7 +20,7 @@ import type {
     MatterValue,
     MfHost,
     TimerId,
-} from "../device-runtime.js";
+} from "./device-runtime.ts";
 
 export interface RuntimeEndpoint {
     localId: number;

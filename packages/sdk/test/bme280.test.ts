@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { bme280 } from "@matterforge/driver-bme280";
 import main, {
     compensate,
     compensateHumidity,
@@ -10,8 +9,8 @@ import main, {
     compensateTemperatureInt,
     parseCalibration,
     parseRaw,
-} from "@matterforge/driver-bme280/device";
-import { boards, defineDevice } from "../src/index.ts";
+} from "../src/drivers/bme280.device.ts";
+import { bme280, boards, defineDevice } from "../src/index.ts";
 import { createMockMf, simulate } from "../src/sim.ts";
 
 /*
@@ -128,7 +127,7 @@ describe("bme280.device.ts driver", () => {
             }
             return registers.slice(tx[0], tx[0] + rxLen);
         };
-        const sim = simulate(ir, { mf, modules: { "@matterforge/driver-bme280/device": main } });
+        const sim = simulate(ir, { mf, modules: { "@matterforge/sdk/drivers/bme280.device": main } });
 
         sim.advance(100);
         assert.deepEqual(writes, [
@@ -154,7 +153,7 @@ describe("bme280.device.ts driver", () => {
         });
         const mf = createMockMf();
         mf.i2c = (_bus, _addr, tx, rxLen) => new Uint8Array(rxLen).fill(tx[0] === 0xd0 ? 0x58 : 0);
-        simulate(ir, { mf, modules: { "@matterforge/driver-bme280/device": main } }).advance(60_000);
+        simulate(ir, { mf, modules: { "@matterforge/sdk/drivers/bme280.device": main } }).advance(60_000);
         assert.deepEqual(mf.logs, [{ level: 1, msg: "[m1] BME280 @0x76: chip id 0x58, expected 0x60 (a BMP280 has no humidity sensor)" }]);
         assert.equal(mf.calls.filter(c => c.fn === "matterSet").length, 0);
     });

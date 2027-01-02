@@ -6,7 +6,7 @@
 import { DslEvaluator } from "./dsl/client.ts";
 import { projectName, type ProjectsClient, type ProjectStore } from "./projects.ts";
 import { exportKey, listProjectKeys, type KeyBackup } from "./storage/keys.ts";
-import { TEMPLATES } from "./templates/index.ts";
+import { TEMPLATES } from "./templates.ts";
 
 export interface BrowserDevice {
     name: string;

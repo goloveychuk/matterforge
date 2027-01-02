@@ -1,12 +1,14 @@
 # @matterforge/sdk
 
-Host-only TypeScript DSL for MatterForge devices (DESIGN.md Option D1 + M2). `device.ts` runs on the host (rquickjs in
-`matterforge build`, or Node) and `export default defineDevice(...)` yields the `DeviceBuildIR` of DESIGN.md §2.4.
-Only lambdas and `.device.ts` driver modules reach the ESP32.
+MatterForge devices in TypeScript: the DSL, the drivers and the code around them on the device. `device.ts` runs on the host
+(in the browser, in `matterforge`, or in Node), and its `export default defineDevice(...)` is the `DeviceBuildIR` of DESIGN.md
+§2.4. Only lambdas and `.device.ts` modules reach the ESP32.
+
+The web IDE and the `matterforge` binary, also the one in Home Assistant, have this package in them and always build with
+that copy. [`examples/`](examples) has whole devices, which are the templates of the web IDE too.
 
 ```ts
-import { boards, defineDevice } from "@matterforge/sdk";
-import { bme280 } from "@matterforge/driver-bme280";
+import { bme280, boards, defineDevice } from "@matterforge/sdk";
 
 export default defineDevice({ name: "Living Room", board: boards.esp32c6_devkit, radio: "wifi" }, dev => {
     const climate = dev.use(bme280({ bus: dev.i2c({ sda: 6, scl: 7 }), id: "climate" }));
@@ -30,6 +32,19 @@ export default defineDevice({ name: "Living Room", board: boards.esp32c6_devkit,
 | `dev.matter.*` | `onOffLight`, `dimmableLight`, `extendedColorLight`, `temperatureSensor`, `humiditySensor`, `occupancySensor`, `windowCovering`, `fan`, `thermostat`, `doorLock`, `electricalPowerSensor`, `genericSwitch`, plus the low-level `endpoint`. |
 | `dev.addDeviceModule(specifier, config)` | Bundles a `.device.ts` module into `logic.lbc`; `__mf_init()` calls its default export with `config`. |
 | `dev.every(ms, env, fn)`, `handle.onChange(env, fn)`, `gpioIn.onClick(env, fn)`, `uart.onFrame(env, fn)`, `thermostat.onAttributeChange(attr, env, fn)` | Device lambdas. |
+
+## Drivers
+
+Modules for `dev.use(…)`, in [`src/drivers`](src/drivers):
+
+| | |
+| --- | --- |
+| `bme280({ bus })` | Bosch BME280 on I2C: temperature and humidity |
+| `sht4x({ bus })` | Sensirion SHT4x on I2C: temperature and humidity |
+| `irAc({ … })` | infrared air conditioner (NEC, Daikin) as a thermostat |
+| `smartSwitch({ name, buttonPin, relayPin })` | wall button and relay as a light |
+
+To add one, put `<name>.ts` and the part for the device, `<name>.device.ts`, there, and export it in `src/index.ts`.
 
 ## Light outputs
 
@@ -55,7 +70,7 @@ Updates always send the firmware along with the logic, so the device then has th
 
 ## AC dimmer
 
-`dev.acDimmer` drives a leading-edge (TRIAC) dimmer module with a zero-cross output. Full example: `examples/dimmer`.
+`dev.acDimmer` drives a leading-edge (TRIAC) dimmer module with a zero-cross output. Full example: [`examples/dimmer.ts`](examples/dimmer.ts).
 
 ```ts
 const out = dev.acDimmer({ gatePin: 18, zeroCrossPin: 19, min: 0.08, max: 0.95 });
@@ -167,7 +182,7 @@ Route encoding in the IR:
 | `uart_frame` | uart bus | 0 | frame text |
 
 `__mf_dispatch(0, timerId)` is reserved for runtime timers (`ctx.after`, driver `rt.every`).
-`src/runtime/runtime.device.ts` is the device-side runtime (`createRuntime`, `createDispatcher`) that turns IR `env`
+`src/runtime.device.ts` is the device-side runtime (`createRuntime`, `createDispatcher`) that turns IR `env`
 into proxies; `src/sim.ts` runs an IR against an in-memory `__mf` for tests. It also models the firmware's link from
 OnOff and CurrentLevel to `pwm` and `acDimmer` outputs: `sim.mf.brightness.get(busId)` is the output, 0..1.
 
@@ -179,8 +194,7 @@ PowerTopology) are implied by the device type and not listed in the IR. Element-
 commands) is the firmware wrappers' responsibility.
 
 `npm run build` bundles the needed part of `@matter/model` 0.18.1 into `dist/matter-model.bundle.js` (ESM, no
-`node:` imports). Load `dist/matter-model.prelude.js` (4 lines: `console`, `performance`, `URL`, `queueMicrotask`
-fallbacks) before it in QuickJS. `test/quickjs.test.ts` evaluates the living-room example this way in QuickJS-NG.
+`node:` imports), which the Rust crates embed. What QuickJS lacks for it is in `crates/mf-js/src/prelude.js`.
 
 ## Device modules
 
@@ -194,5 +208,5 @@ const main: DeviceModuleMain<{ busId: number }, { poll(): void }> = (config, rt)
 export default main;
 ```
 
-Device code is compiled to ES5 for MicroQuickJS; `packages/drivers/tsconfig.device.json` type-checks it against the
+Device code is compiled to ES5 for MicroQuickJS; `tsconfig.device.json` type-checks it against the
 ES5 library only.

@@ -11,7 +11,7 @@ import type { BrowserDevice } from "../browser-devices.ts";
 import { BOARDS, readConfig } from "../device-config.ts";
 import type { FabricNode } from "../ota/fabric.ts";
 import { projectName, type ProjectInfo } from "../projects.ts";
-import { TEMPLATES, type DeviceTemplate } from "../templates/index.ts";
+import { TEMPLATES, type DeviceTemplate } from "../templates.ts";
 import { ago, download, errorMessage } from "../util/format.ts";
 import { BoardFields, describeConfig } from "./board-fields.tsx";
 import { BoardRow } from "./boards.tsx";

@@ -1,5 +1,4 @@
-import { bme280 } from "@matterforge/driver-bme280";
-import { boards, defineDevice } from "@matterforge/sdk";
+import { bme280, boards, defineDevice } from "@matterforge/sdk";
 
 /**
  * Climate sensor on an ESP32-C6-DevKitC-1:

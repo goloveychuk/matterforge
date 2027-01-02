@@ -3,7 +3,6 @@ export {
     defineDevice,
     defineModule,
     getBuildWarnings,
-    setModuleResolver,
     type AcDimmerOptions,
     type AdcOptions,
     type DeviceBuilder,
@@ -14,7 +13,6 @@ export {
     type GpioOutOptions,
     type I2cOptions,
     type MatterBuilders,
-    type ModuleResolver,
     type PwmOptions,
     type RmtLedOptions,
     type RmtTxOptions,
@@ -27,4 +25,8 @@ export type * from "./handles.ts";
 export { BUS_KIND_CODES, IR_SCHEMA_VERSION, SOURCE_KIND_CODES } from "./ir.ts";
 export type * from "./ir.ts";
 export { validateMatterIR } from "./validate.ts";
-export type * from "./device-runtime.js";
+export type * from "./device-runtime.ts";
+export * from "./drivers/bme280.ts";
+export * from "./drivers/ir-ac.ts";
+export * from "./drivers/sht4x.ts";
+export * from "./drivers/smart-switch.ts";

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use anyhow::{anyhow, ensure, Context, Result};
 use mf_build::{Build, Report, Request};
-use mf_js::{ModuleResolver, SdkSource};
+use mf_js::ModuleResolver;
 use serde::Serialize;
 
 use crate::projects::Projects;
@@ -166,10 +166,10 @@ impl Builds {
         std::fs::create_dir_all(&out).with_context(|| out.display().to_string())?;
 
         let (ir, es5) = steps.run(StepId::Runtime, |_| {
-            let device = mf_js::evaluate_device(&inputs.device, SdkSource::Auto)?;
+            let device = mf_js::evaluate_device(&inputs.device)?;
             self.update(project, |job| job.warnings = device.warnings);
             let dir = inputs.device.parent().unwrap_or(Path::new("."));
-            let modules = ModuleResolver::new(dir, SdkSource::Auto);
+            let modules = ModuleResolver::new(dir);
             let es5 = mf_build::runtime(&device.ir, &modules)?;
             let detail = format!("{} B of ES5", es5.len());
             Ok(((device.ir, es5), detail))

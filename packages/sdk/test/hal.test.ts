@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { bme280 } from "@matterforge/driver-bme280";
-import { sht4x } from "@matterforge/driver-sht4x";
-import { smartSwitch } from "@matterforge/driver-smart-switch";
 import {
+    type AcDimmerOptions,
+    bme280,
     boards,
     defineDevice,
     defineModule,
+    type DeviceBuilder,
     getBuildWarnings,
     MatterForgeError,
-    type AcDimmerOptions,
-    type DeviceBuilder,
+    sht4x,
+    smartSwitch,
 } from "../src/index.ts";
 import { loadDevice } from "../src/node.ts";
 import { simulate } from "../src/sim.ts";
@@ -100,8 +100,8 @@ describe("AC dimmers", () => {
             dimmers.forEach((options, i) => (dev as DeviceBuilder).acDimmer({ label: `d${i + 1}`, ...options }));
         });
 
-    it("lowers examples/dimmer to the DESIGN.md §2.4 bus shape with the defaults filled in", async () => {
-        const { ir, warnings } = await loadDevice(new URL("../../../examples/dimmer/device.ts", import.meta.url).pathname);
+    it("lowers examples/dimmer.ts to the DESIGN.md §2.4 bus shape with the defaults filled in", async () => {
+        const { ir, warnings } = await loadDevice(new URL("../examples/dimmer.ts", import.meta.url).pathname);
         assert.deepEqual(ir.buses, [
             {
                 id: 1,
@@ -318,8 +318,8 @@ describe("I2C addresses", () => {
         assert.deepEqual(
             ir.deviceModules.map(m => [m.specifier, m.config.busId, m.config.addr]),
             [
-                ["@matterforge/driver-bme280/device", 1, 0x76],
-                ["@matterforge/driver-sht4x/device", 1, 0x44],
+                ["@matterforge/sdk/drivers/bme280.device", 1, 0x76],
+                ["@matterforge/sdk/drivers/sht4x.device", 1, 0x44],
             ],
         );
         assert.deepEqual(getBuildWarnings(ir), [`I2C bus "i2c" clock lowered from 400000 Hz to 100000 Hz`]);

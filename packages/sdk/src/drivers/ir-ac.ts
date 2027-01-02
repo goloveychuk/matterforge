@@ -1,10 +1,10 @@
-import {
-    defineModule,
-    type DeviceModuleRef,
-    type RmtTxBus,
-    type TemperatureSensorHandle,
-    type ThermostatHandle,
-} from "@matterforge/sdk";
+import { defineModule } from "../builder.ts";
+import type {
+    DeviceModuleRef,
+    RmtTxBus,
+    TemperatureSensorHandle,
+    ThermostatHandle,
+} from "../handles.ts";
 import type { IrAcApi, IrAcConfig, NecCodes } from "./ir-ac.device.ts";
 
 export interface IrAcOptions {
@@ -69,7 +69,7 @@ export const irAc = defineModule((dev, options: IrAcOptions): IrAc => {
         if (options.nec) {
             config.nec = options.nec;
         }
-        const driver = dev.addDeviceModule("@matterforge/driver-ir-ac/device", { ...config });
+        const driver = dev.addDeviceModule("@matterforge/sdk/drivers/ir-ac.device", { ...config });
 
         for (const attribute of ["systemMode", "occupiedCoolingSetpoint", "occupiedHeatingSetpoint"] as const) {
             thermostat.onAttributeChange(attribute, { driver: driver.id }, (ctx, env) => {

@@ -1,9 +1,7 @@
 //! What is behind the `#[wasm_bindgen]` exports, so that it can be tested natively.
 
-use std::path::{Path, PathBuf};
-
 use mf_build::{Firmware, Request};
-use mf_js::{DeviceBuildIR, MemoryModules};
+use mf_js::{DeviceBuildIR, SdkModules};
 use mf_linker::SdkManifest;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -11,26 +9,6 @@ pub type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     // With the causes of an anyhow error
     format!("{e:#}")
-}
-
-/// Deepest directory containing every module path (the project root for root-relative imports).
-fn common_root(paths: &[&str]) -> PathBuf {
-    let mut iter = paths.iter().filter(|p| p.starts_with('/'));
-    let Some(first) = iter.next() else {
-        return PathBuf::from("/");
-    };
-    let mut root = Path::new(first)
-        .parent()
-        .unwrap_or(Path::new("/"))
-        .to_path_buf();
-    for p in iter {
-        while !Path::new(p).starts_with(&root) {
-            if !root.pop() {
-                return PathBuf::from("/");
-            }
-        }
-    }
-    root
 }
 
 /// A build as it moves through its stages.
@@ -69,12 +47,8 @@ impl Build {
         })
     }
 
-    /// `modules_json`: `{ "<specifier>": { "path", "source" } }` or `{ "<path>": "<source>" }`, the files that
-    /// `deviceModules[].resolvedPath` of the IR and their imports name.
-    pub fn runtime(&self, modules_json: &str) -> Result<String> {
-        let modules = MemoryModules::from_json(modules_json).map_err(err)?;
-        let root = common_root(&modules.paths().collect::<Vec<_>>());
-        mf_build::runtime(&self.ir, &modules.with_root(root)).map_err(err)
+    pub fn runtime(&self) -> Result<String> {
+        mf_build::runtime(&self.ir, &SdkModules).map_err(err)
     }
 
     pub fn logic(&mut self, bytecode: Vec<u8>, version: u16) -> Result<()> {
@@ -142,7 +116,7 @@ mod tests {
                 "localId": 1, "slug": "light", "name": "Light", "deviceTypeId": 256,
                 "clusters": ["on_off"], "clusterIds": [6], "outputBusId": 2
             }],
-            "deviceModules": [{ "id": 1, "specifier": "./blink.device", "resolvedPath": "/proj/blink.device.ts", "config": {} }],
+            "deviceModules": [{ "id": 1, "specifier": "@matterforge/sdk/drivers/bme280.device", "config": {} }],
             "lambdas": [{
                 "handlerId": 1, "sourceId": 1, "sourceKind": "gpio_click", "param": 0,
                 "env": { "light": { "__mf_ep": 1 } },
@@ -153,24 +127,10 @@ mod tests {
     }
 
     #[test]
-    fn bundles_modules_from_memory() {
-        let blink = "import { half } from \"./lib/math\";\nexport default function main(ctx: any) { return { poll() { return half(4); } }; }\n";
-        let math = "export const half = (n: number): number => n / 2;\n";
-        let files =
-            serde_json::json!({ "/proj/blink.device.ts": blink, "/proj/lib/math.ts": math });
-        let es5 = build().runtime(&files.to_string()).unwrap();
-        assert!(es5.contains("globalThis.__mf_init"));
+    fn the_runtime_has_the_drivers_of_the_sdk() {
+        let es5 = build().runtime().unwrap();
+        assert!(es5.contains("globalThis.__mf_init") && es5.contains("sdk/src/drivers/bme280"));
         assert!(!es5.contains("=>"), "arrow survived downleveling");
-        let named = serde_json::json!({
-            "./blink.device": { "path": "/proj/blink.device.ts", "source": blink },
-            "/proj/lib/math.ts": math,
-        });
-        assert_eq!(build().runtime(&named.to_string()).unwrap(), es5);
-        assert!(build().runtime("{}").is_err());
-        assert_eq!(
-            common_root(&["/proj/a.ts", "/proj/lib/b.ts"]),
-            PathBuf::from("/proj")
-        );
     }
 
     #[test]

@@ -9,8 +9,7 @@
 #   test ─────────────────────────────┘
 #   ha-server (per architecture) + site ──► ha (Home Assistant integration, pinned to these SDKs) ──► release
 #
-# An SDK leg (and wasm-tools) whose inputs hash to an already cached output skips Docker and the build entirely.
-# Tags never use those output caches, so every released byte is built in the run that attests it.
+# wasm-tools skips its build if nothing that it reads has changed, except for tags.
 name: Build SDKs & web IDE
 
 on:
@@ -37,7 +36,7 @@ env:
   # One SDK's ccache is ~100 MB
   MF_CCACHE_MAXSIZE: 2G
   RELEASE_DIR: dist/release
-  # Bump to invalidate every cached SDK / wasm-tools output by hand
+  # Bump to invalidate the cached wasm-tools output by hand
   OUTPUT_CACHE_VERSION: v1
   IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
 
@@ -49,18 +48,9 @@ jobs:
       matrix: ${{ steps.m.outputs.matrix }}
       sdks: ${{ steps.m.outputs.sdks }}
       idf: ${{ steps.m.outputs.idf }}
-      sdk-inputs: ${{ steps.m.outputs.sdk-inputs }}
     steps:
       - uses: actions/checkout@v7
       - id: m
-        env:
-          # Everything scripts/release-sdk.sh reads (firmware sources, sdkconfig fragments, shared ABI/stdlib, scripts).
-          # A missing input here would ship a stale SDK from the output cache.
-          SDK_INPUTS: ${{ hashFiles('firmware/core/CMakeLists.txt', 'firmware/core/main/**', 'firmware/core/components/**',
-            'firmware/core/sdkconfig.defaults*', 'firmware/core/partitions_4mb.csv', 'firmware/core/dependencies.lock.*',
-            'third_party/mquickjs/**', 'shared/include/**', 'shared/mquickjs/generated/**',
-            'scripts/sdk-matrix.sh', 'scripts/build-core.sh', 'scripts/package-sdk.sh', 'scripts/package-web-sdk.sh',
-            'scripts/release-sdk.sh') }}
         run: |
           set -euo pipefail
           scripts/sdk-matrix.sh
@@ -68,7 +58,6 @@ jobs:
           echo "sdks=$(scripts/sdk-matrix.sh --names | xargs)" >>"$GITHUB_OUTPUT"
           # Short, cache-key-safe id of the exact IDF image
           echo "idf=$(printf %s "$IDF_IMAGE" | sha256sum | cut -c1-12)" >>"$GITHUB_OUTPUT"
-          echo "sdk-inputs=$SDK_INPUTS" >>"$GITHUB_OUTPUT"
 
   sdk:
     needs: setup
@@ -85,22 +74,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Saved by the post step only when the job succeeds, so a failed build is never cached
-      - name: Restore unchanged SDK outputs
-        id: out
-        if: env.IS_TAG != 'true'
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ env.RELEASE_DIR }}/${{ matrix.sdk }}-sdk.tar.gz
-            packages/web/public/sdks/${{ matrix.sdk }}.tar.gz
-            packages/web/public/sdks/${{ matrix.sdk }}.json
-            firmware/core/out/${{ matrix.sdk }}/summary.txt
-          key: sdk-out-${{ env.OUTPUT_CACHE_VERSION }}-${{ matrix.sdk }}-${{ env.IDF_KEY }}-${{ needs.setup.outputs.sdk-inputs }}
-
       # Shared by every leg of one MCU; the first leg to finish saves it, the others log "already exists"
       - name: IDF component cache
-        if: steps.out.outputs.cache-hit != 'true'
         uses: actions/cache@v6
         with:
           path: |
@@ -112,7 +87,6 @@ jobs:
       # the SDK name: esp32c6-thread- would otherwise also prefix-match esp32c6-thread-mtd-…
       - name: Restore ccache
         id: ccache
-        if: steps.out.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.MF_CACHE_DIR }}/ccache
@@ -120,17 +94,15 @@ jobs:
           restore-keys: ccache-${{ env.IDF_KEY }}-${{ matrix.sdk }}--
 
       - name: Pull the ESP-IDF image
-        if: steps.out.outputs.cache-hit != 'true'
         run: docker pull -q "$IDF_IMAGE"
 
       # Runs as root (sudo): the containers write root-owned files into the bind mounts that the host side of the
       # scripts then appends to / removes. Ownership goes back to the runner user afterwards.
       - name: Build + package + archive ${{ matrix.sdk }}
-        if: steps.out.outputs.cache-hit != 'true'
         run: sudo -E scripts/release-sdk.sh "$SDK"
 
       - name: Hand bind-mounted files back to the runner user
-        if: always() && steps.out.outputs.cache-hit != 'true'
+        if: always()
         run: |
           # A cancelled/failed step leaves its container running and still writing into the ccache
           docker ps -q | xargs -r docker kill >/dev/null || true
@@ -146,10 +118,8 @@ jobs:
           key: ccache-${{ env.IDF_KEY }}-${{ matrix.sdk }}--${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Summary
-        env:
-          CACHED: "${{ steps.out.outputs.cache-hit == 'true' && ' (inputs unchanged: cached output)' || '' }}"
         run: |
-          { echo "### $SDK$CACHED"
+          { echo "### $SDK"
             echo '```'; cat "firmware/core/out/$SDK/summary.txt"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
 
       # The paths' common ancestor is the repo root, so `site` restores them in place
@@ -241,23 +211,19 @@ jobs:
         with:
           shared-key: test
           cache-on-failure: true
-      # The linker tests fake bin/riscv32-esp-elf-ld with the toolchain's rust-lld
-      - name: cargo test
-        run: cargo test --workspace --locked
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: package-lock.json
+      # First: the Rust crates embed packages/sdk with its dist/
       - name: npm test
         run: |
           npm ci --no-audit --no-fund
           npm test
-      - name: Typecheck the web IDE
-        working-directory: packages/web
-        run: |
-          npm ci --no-audit --no-fund
           npm run typecheck
+      # The linker tests fake bin/riscv32-esp-elf-ld with the toolchain's rust-lld
+      - name: cargo test
+        run: cargo test --workspace --locked
 
   ha-server:
     name: ha-server ${{ matrix.arch }}
@@ -270,6 +236,14 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Build packages/sdk, which is part of matterforge
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
       # Dependencies only change with the lock file
       - uses: actions/cache@v6
         with:

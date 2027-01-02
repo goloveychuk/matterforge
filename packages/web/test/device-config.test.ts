@@ -44,7 +44,7 @@ test("a battery device whose target was picked next to the editor stays one", ()
 });
 
 test("every template has a config that the page can read and change", () => {
-    for (const id of ["../../../examples/living-room/device.ts", ...["smart-plug", "climate-sensor", "thread-temp-sensor"].map(name => `../src/templates/${name}.ts`)]) {
+    for (const id of ["living-room", "smart-plug", "climate-sensor", "thread-temp-sensor"].map(name => `../../sdk/examples/${name}.ts`)) {
         const source = readFileSync(new URL(id, import.meta.url), "utf8");
         const config = readConfig(source);
         assert.ok(config.name && config.board && config.radio, id);

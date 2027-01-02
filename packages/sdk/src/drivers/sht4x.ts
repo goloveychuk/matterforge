@@ -1,10 +1,10 @@
-import {
-    defineModule,
-    type DeviceModuleRef,
-    type HumiditySensorHandle,
-    type I2cBus,
-    type TemperatureSensorHandle,
-} from "@matterforge/sdk";
+import { defineModule } from "../builder.ts";
+import type {
+    DeviceModuleRef,
+    HumiditySensorHandle,
+    I2cBus,
+    TemperatureSensorHandle,
+} from "../handles.ts";
 import type { Sht4xConfig } from "./sht4x.device.ts";
 
 export interface Sht4xOptions {
@@ -49,7 +49,7 @@ export const sht4x = defineModule((dev, options: Sht4xOptions): Sht4x => {
             pollIntervalMs,
             command: COMMANDS[options.precision ?? "high"],
         };
-        const driver = dev.addDeviceModule("@matterforge/driver-sht4x/device", { ...config });
+        const driver = dev.addDeviceModule("@matterforge/sdk/drivers/sht4x.device", { ...config });
         return { temperature, humidity, driver };
     });
 }, "sht4x");

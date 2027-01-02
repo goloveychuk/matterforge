@@ -1,7 +1,6 @@
 /** Builds in the browser: crates/mf-build as wasm, with mquickjs.wasm and ld.wasm in between. */
 
 import { BASE } from "../base.ts";
-import { DEVICE_MODULES } from "../dsl/device-modules.ts";
 import { FLASH, type TargetId } from "../targets.ts";
 import { loadMfWasm } from "../wasm/mf-wasm.ts";
 import type { BuildReport, StepId } from "./builder.ts";
@@ -62,7 +61,7 @@ async function build(req: BuildRequest) {
     const device = new mf.Build(JSON.stringify(req.ir), req.seed, req.sequence, req.productId, req.passcode, req.discriminator);
     try {
         const es5 = await step("runtime", async () => {
-            const es5 = device.runtime(JSON.stringify(DEVICE_MODULES));
+            const es5 = device.runtime();
             return [es5, `${es5.length} B of ES5`];
         });
         const bytecode = await step("bytecode", async () => {

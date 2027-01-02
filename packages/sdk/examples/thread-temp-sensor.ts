@@ -1,5 +1,4 @@
-import { sht4x } from "@matterforge/driver-sht4x";
-import { boards, defineDevice } from "@matterforge/sdk";
+import { boards, defineDevice, sht4x } from "@matterforge/sdk";
 
 /**
  * Battery Thread temperature sensor ("thread-mtd": a Minimal Thread Device, which never routes):

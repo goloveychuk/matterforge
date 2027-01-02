@@ -140,21 +140,8 @@ pub fn write_key(path: &Path, key: &SigningKey) -> Result<()> {
     Ok(())
 }
 
-/// Uses the API shared by `packages/sdk` and the SDK embedded in this binary.
-const DEVICE_TS: &str = r#"import { boards, defineDevice } from "@matterforge/sdk";
-
-export default defineDevice({ name: "__NAME__", board: boards.esp32c6_devkit, radio: "wifi" }, (dev) => {
-  const button = dev.gpioIn({ pin: 9, pull: "up", debounceMs: 30 });
-  const relay = dev.gpioOut({ pin: 8 });
-  const light = dev.matter.onOffLight({ id: "light", name: "Light", output: relay });
-
-  // Lambdas run on the ESP32: everything they use must come through the explicit env bag.
-  button.onClick({ light }, (ctx, env) => {
-    env.light.toggle();
-    ctx.log("toggled at " + ctx.nowMs() + " ms");
-  });
-});
-"#;
+/// The device that `init` makes, an example of `packages/sdk`.
+const STARTER: &str = "examples/button-light.ts";
 
 const TSCONFIG: &str = r#"{
   "compilerOptions": {
@@ -184,8 +171,9 @@ pub fn init(dir: &Path, name: Option<&str>, force: bool) -> Result<()> {
     if name.is_empty() || name.contains('"') || name.contains('\\') {
         bail!("invalid device name `{name}`");
     }
+    let starter = mf_js::sdk_file(STARTER).context("no starter in the SDK")?;
     let files = [
-        ("device.ts", DEVICE_TS.replace("__NAME__", &name)),
+        ("device.ts", starter.replace("Button Light", &name)),
         ("tsconfig.json", TSCONFIG.to_string()),
         (".gitignore", GITIGNORE.to_string()),
     ];

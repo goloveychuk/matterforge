@@ -11,7 +11,7 @@ import { homeAssistantHost } from "../ota/host.ts";
 import { ProjectsClient, type ProjectStore } from "../projects.ts";
 import { detectSupport } from "../serial/compat.ts";
 import { keepKeysOn } from "../storage/keys.ts";
-import { TEMPLATES } from "../templates/index.ts";
+import { TEMPLATES } from "../templates.ts";
 
 export const settings = {
     get: (key: string) => localStorage.getItem(`matterforge.${key}`),

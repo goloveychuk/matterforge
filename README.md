@@ -5,7 +5,7 @@ Home Assistant or by the `matterforge` command; no compiler or ESP-IDF is needed
 
 | | |
 |---|---|
-| [`packages/sdk`](packages/sdk) | what `device.ts` imports |
+| [`packages/sdk`](packages/sdk) | `@matterforge/sdk`, all that `device.ts` imports: the DSL and the drivers. Also the code around it on the device, and [examples](packages/sdk/examples). It is part of the web IDE and of the `matterforge` binary, which Home Assistant runs too |
 | [`packages/web`](packages/web) | the web IDE |
 | [`crates`](crates) | the `matterforge` command and server, and the build that the web IDE runs as wasm |
 | [`firmware/core`](firmware/core) | the firmware, on ESP-IDF v5.5.3 and `espressif/esp_matter` 1.6.1 |
@@ -142,7 +142,7 @@ click. Only administrators see it. It needs Home Assistant 2026.11 or newer, on 
 
 The integration ([`custom_components/matterforge`](custom_components/matterforge)) runs `matterforge serve` as a child process and
 passes the requests of administrators on to it. [`scripts/package-ha.sh`](scripts/package-ha.sh) makes the zip, with the servers,
-their linkers, the web IDE, and the packages that `device.ts` imports. Between releases, the SDKs are in the zip too; `MF_SDKS="esp32c6-thread" scripts/package-ha.sh` takes only
+their linkers and the web IDE. Between releases, the SDKs are in the zip too; `MF_SDKS="esp32c6-thread" scripts/package-ha.sh` takes only
 those that you need.
 
 ## The web IDE
@@ -194,17 +194,14 @@ parallel:
   `scripts/package-web-sdk.sh` → the release archive (both archives compressed with `pigz`). Run it locally to
   reproduce one leg (needs Docker + GNU tar).
 - **`wasm-tools`** (`ld.wasm` / `mquickjs.wasm`), **`mf-wasm`** (`crates/mf-wasm`, prebuilt `wasm-bindgen` pinned by
-  `Cargo.lock`) and **`test`** (`cargo test --workspace`, `npm test`), none of which need the firmware caches.
+  `Cargo.lock`) and **`test`** (`cargo test --workspace`, `npm test`), none of which need the firmware caches. `cargo` embeds `packages/sdk`, so
+  `npm ci && npm run build` comes before it, there as well as on your computer.
 - Then **`site`** merges the SDKs into one `index.json` (`package-web-sdk.sh --index`) + `SHA256SUMS`, builds the web
   IDE, attests, and feeds `deploy` (Pages, `main`) / `release` (`v*` tags).
 
-Caching: an `sdk` leg whose inputs (everything `release-sdk.sh` reads: `firmware/core`, the bench fragments, the
-mquickjs sources, `shared/`, the scripts, the digest-pinned IDF image) hash to a cached output restores it and skips
-Docker and the build entirely; `wasm-tools` does the same. Tags never use these output caches, so every released
-byte is built (with warm ccache) in the run that attests it. Each SDK has its own ccache (variants share almost
-nothing), saved under a run-scoped key even when the leg fails; the IDF component cache is shared per MCU (keyed on
-its `dependencies.lock.<mcu>`); bump
-`OUTPUT_CACHE_VERSION` in the workflow to force a full rebuild.
+Caching: each SDK has its own ccache (variants share almost nothing), saved under a run-scoped key even when the leg fails.
+The IDF component cache is shared per MCU (keyed on its `dependencies.lock.<mcu>`). `wasm-tools` skips its build if nothing
+that it reads has changed, except for tags; bump `OUTPUT_CACHE_VERSION` in the workflow to build it again.
 
 - **Web IDE:** <https://goloveychuk.github.io/matterforge/>, deployed with every SDK (`sdks/index.json`), so it links
   and flashes entirely in the browser (WebSerial). The `-debug` SDKs are selectable targets.

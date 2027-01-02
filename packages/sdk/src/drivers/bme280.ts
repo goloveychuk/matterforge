@@ -1,10 +1,10 @@
-import {
-    defineModule,
-    type DeviceModuleRef,
-    type HumiditySensorHandle,
-    type I2cBus,
-    type TemperatureSensorHandle,
-} from "@matterforge/sdk";
+import { defineModule } from "../builder.ts";
+import type {
+    DeviceModuleRef,
+    HumiditySensorHandle,
+    I2cBus,
+    TemperatureSensorHandle,
+} from "../handles.ts";
 import type { Bme280Config } from "./bme280.device.ts";
 
 export interface Bme280Options {
@@ -46,7 +46,7 @@ export const bme280 = defineModule((dev, options: Bme280Options): Bme280 => {
             humidityEpId: humidity.localId,
             pollIntervalMs,
         };
-        const driver = dev.addDeviceModule("@matterforge/driver-bme280/device", { ...config });
+        const driver = dev.addDeviceModule("@matterforge/sdk/drivers/bme280.device", { ...config });
         return { temperature, humidity, driver };
     });
 }, "bme280");

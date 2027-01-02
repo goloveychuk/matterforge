@@ -19,7 +19,7 @@ use mf_bundle::{
     check_compat, decode_bundle, verify_bundle, BundleError, MF_LOGIC_HEADER_LEN,
     MF_LOGIC_PARTITION_SIZE, MF_STDLIB_FINGERPRINT,
 };
-use mf_js::{CheckOptions, CheckOutput, SdkSource};
+use mf_js::{CheckOptions, CheckOutput};
 use project::Project;
 
 #[derive(Parser)]
@@ -29,9 +29,6 @@ use project::Project;
     about = "TypeScript DSL → Matter 1.6.1 firmware + JS logic for ESP32"
 )]
 struct Cli {
-    /// Always use the SDK modules embedded in this binary (ignore on-disk packages/ and node_modules).
-    #[arg(long, global = true)]
-    embedded_sdk: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -156,24 +153,18 @@ struct FlashArgs {
 }
 
 fn main() {
-    let cli = Cli::parse();
-    let source = if cli.embedded_sdk {
-        SdkSource::Embedded
-    } else {
-        SdkSource::Auto
-    };
-    if let Err(e) = run(cli.command, source) {
+    if let Err(e) = run(Cli::parse().command) {
         eprintln!("error: {e:#}");
         std::process::exit(1);
     }
 }
 
-fn run(cmd: Command, source: SdkSource) -> Result<()> {
+fn run(cmd: Command) -> Result<()> {
     match cmd {
         Command::Init { dir, name, force } => project::init(&dir, name.as_deref(), force),
         Command::Keygen { out, force } => keygen(out, force),
         Command::Check { target, json } => {
-            let out = check(&target, source)?;
+            let out = check(&target)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&summary_json(&out))?);
             } else {
@@ -187,7 +178,7 @@ fn run(cmd: Command, source: SdkSource) -> Result<()> {
             sdk,
             no_link,
         } => {
-            let logic = build_logic(&target, &sign, source)?;
+            let logic = build_logic(&target, &sign)?;
             if !no_link {
                 link(&logic, sdk.as_deref())?;
             }
@@ -197,7 +188,7 @@ fn run(cmd: Command, source: SdkSource) -> Result<()> {
         Command::OtaInfo { file, pubkey, key } => {
             ota::ota_info(&file, pubkey.as_deref(), key.as_deref())
         }
-        Command::Fabric(args) => fabric::run(args, source),
+        Command::Fabric(args) => fabric::run(args),
         Command::Serve(args) => serve::run(args),
         Command::Flash {
             target,
@@ -217,7 +208,6 @@ fn run(cmd: Command, source: SdkSource) -> Result<()> {
                 factory_reset,
                 monitor,
             },
-            source,
         ),
     }
 }
@@ -250,10 +240,9 @@ fn keygen(out: Option<PathBuf>, force: bool) -> Result<()> {
     Ok(())
 }
 
-fn check(target: &Target, source: SdkSource) -> Result<CheckOutput> {
+fn check(target: &Target) -> Result<CheckOutput> {
     let start = Instant::now();
     let opts = CheckOptions {
-        sdk_source: source,
         out_dir: target.out.clone(),
         no_write: false,
     };
@@ -355,8 +344,8 @@ fn write(path: PathBuf, data: &[u8]) -> Result<PathBuf> {
 }
 
 /// `check` + signed `logic.lbc` and `fctry.bin`.
-fn build_logic(target: &Target, sign: &SignArgs, source: SdkSource) -> Result<Logic> {
-    let out = check(target, source)?;
+fn build_logic(target: &Target, sign: &SignArgs) -> Result<Logic> {
+    let out = check(target)?;
     let project = Project::new(&out.project_dir);
     let key = project.signing_key(sign.key.as_deref())?;
     let public_key = mf_bundle::verifying_key_hex(&key.verifying_key());
@@ -459,13 +448,8 @@ fn link(logic: &Logic, sdk: Option<&Path>) -> Result<Option<mf_build::Linked>> {
 }
 
 /// The signed payload of an update over Matter.
-fn matter_payload(
-    target: &Target,
-    sign: &SignArgs,
-    sdk: Option<&Path>,
-    source: SdkSource,
-) -> Result<Vec<u8>> {
-    let logic = build_logic(target, sign, source)?;
+fn matter_payload(target: &Target, sign: &SignArgs, sdk: Option<&Path>) -> Result<Vec<u8>> {
+    let logic = build_logic(target, sign)?;
     let linked = link(&logic, sdk)?.context("an update needs an SDK")?;
     Ok(linked.firmware.update)
 }
@@ -565,7 +549,7 @@ fn info(path: &Path, pubkey: Option<&str>, key: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-fn flash(target: &Target, sign: &SignArgs, args: FlashArgs, source: SdkSource) -> Result<()> {
+fn flash(target: &Target, sign: &SignArgs, args: FlashArgs) -> Result<()> {
     let opts = mf_linker::FlashOptions {
         port: args.port,
         baud: args.baud,
@@ -573,7 +557,7 @@ fn flash(target: &Target, sign: &SignArgs, args: FlashArgs, source: SdkSource) -
         erase_nvs: args.factory_reset,
         espflash: None,
     };
-    let logic = build_logic(target, sign, source)?;
+    let logic = build_logic(target, sign)?;
     let Some(linked) = link(&logic, args.sdk.as_deref())? else {
         bail!("flashing firmware needs a prebuilt SDK (--sdk <dir>)");
     };

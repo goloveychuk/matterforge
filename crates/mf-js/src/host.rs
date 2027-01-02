@@ -10,9 +10,13 @@ use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::{Context, Ctx, Function, Module, Object, Promise, Runtime, Value};
 
 use crate::ir::DeviceBuildIR;
-use crate::resolve::{ModuleId, ModuleResolver, SdkSource, PRELUDE};
+use crate::modules::{ModuleId, ModuleSource, SDK};
+use crate::resolve::ModuleResolver;
 use crate::transform::{strip_typescript, SourceLang};
 use crate::JsError;
+
+/// What QuickJS lacks for the SDK and its Matter model.
+const PRELUDE: &str = include_str!("prelude.js");
 
 /// Much more than any device takes: an endless loop must not hang a server.
 const TIME_LIMIT: Duration = Duration::from_secs(30);
@@ -27,7 +31,7 @@ pub struct HostEvaluation {
     pub warnings: Vec<String>,
     /// `console.*` output captured from device.ts / SDK code.
     pub console: Vec<String>,
-    /// Every module loaded while evaluating (absolute paths or `<embedded …>`).
+    /// The name of every module loaded while evaluating.
     pub modules: Vec<String>,
 }
 
@@ -53,7 +57,7 @@ impl Resolver for HostResolver {
         }
         let importer = (!base.is_empty()).then(|| ModuleId::from_name(base));
         match self.0.resolver.resolve(importer.as_ref(), name) {
-            Ok(id) => Ok(id.to_name()),
+            Ok(id) => Ok(id.name()),
             Err(e) => {
                 let msg = e.to_string();
                 self.0.last_error.borrow_mut().replace(e);
@@ -73,14 +77,14 @@ impl Loader for HostLoader {
         let id = ModuleId::from_name(name);
         let result = self.0.resolver.load(&id).and_then(|(src, lang)| {
             if lang == SourceLang::Ts {
-                strip_typescript(&src, &id.display(), lang)
+                strip_typescript(&src, &id.name(), lang)
             } else {
                 Ok(src)
             }
         });
         match result {
             Ok(src) => {
-                self.0.loaded.borrow_mut().push(id.display());
+                self.0.loaded.borrow_mut().push(id.name());
                 Module::declare(ctx.clone(), name, src)
             }
             Err(e) => {
@@ -122,27 +126,14 @@ fn describe_exception(ctx: &Ctx<'_>, err: rquickjs::Error) -> String {
         .unwrap_or_else(|| format!("{exc:?}"))
 }
 
-/// What `getBuildWarnings` of the SDK that `device.ts` imported says about `ir`, the default export. The embedded SDK
-/// and older ones have no such function: no warnings.
-fn build_warnings<'js>(
-    ctx: &Ctx<'js>,
-    shared: &Shared,
-    ir: Value<'js>,
-) -> rquickjs::Result<Vec<String>> {
-    let Ok(sdk) = shared.resolver.resolve(None, "@matterforge/sdk") else {
-        return Ok(Vec::new());
-    };
-    if !shared.loaded.borrow().contains(&sdk.display()) {
-        return Ok(Vec::new());
-    }
-    let exports: Object = Module::import(ctx, sdk.to_name())?.finish()?;
-    let get: Value = exports.get("getBuildWarnings")?;
-    get.as_function()
-        .map_or(Ok(Vec::new()), |get| get.call((ir,)))
+/// What `getBuildWarnings` of the SDK says about `ir`, the default export.
+fn build_warnings<'js>(ctx: &Ctx<'js>, ir: Value<'js>) -> rquickjs::Result<Vec<String>> {
+    let sdk: Object = Module::import(ctx, SDK)?.finish()?;
+    sdk.get::<_, Function>("getBuildWarnings")?.call((ir,))
 }
 
 /// Evaluate `device_ts` and return its validated DeviceBuildIR.
-pub fn evaluate_device(device_ts: &Path, source: SdkSource) -> Result<HostEvaluation, JsError> {
+pub fn evaluate_device(device_ts: &Path) -> Result<HostEvaluation, JsError> {
     let device_ts = std::fs::canonicalize(device_ts)
         .map_err(|e| JsError::Other(format!("cannot open {}: {e}", device_ts.display())))?;
     let project_dir = device_ts
@@ -150,7 +141,7 @@ pub fn evaluate_device(device_ts: &Path, source: SdkSource) -> Result<HostEvalua
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
     let shared = Rc::new(Shared {
-        resolver: ModuleResolver::new(&project_dir, source),
+        resolver: ModuleResolver::new(&project_dir),
         loaded: RefCell::new(Vec::new()),
         last_error: RefCell::new(None),
     });
@@ -179,46 +170,6 @@ pub fn evaluate_device(device_ts: &Path, source: SdkSource) -> Result<HostEvalua
         .map_err(|e| fail(&ctx, e, "host setup"))?;
         g.set("__mf_host_log", host_log)
             .map_err(|e| fail(&ctx, e, "host setup"))?;
-        let res = shared.clone();
-        let device_dir = project_dir.to_string_lossy().into_owned();
-        // `__mf_host.resolve(specifier, importer?)` fills `resolvedPath` for device modules
-        // (importer: a module path, `file://` URL or directory; default: the device.ts directory).
-        let host_resolve = Function::new(
-            ctx.clone(),
-            move |spec: String,
-                  importer: rquickjs::function::Opt<String>|
-                  -> rquickjs::Result<String> {
-                let importer = importer.0.filter(|i| !i.is_empty());
-                let importer = importer.map(|i| {
-                    let i = i.strip_prefix("file://").map(str::to_string).unwrap_or(i);
-                    if Path::new(&i).is_dir() {
-                        ModuleId::File(Path::new(&i).join("__importer__"))
-                    } else {
-                        ModuleId::from_name(&i)
-                    }
-                });
-                res.resolver
-                    .resolve(importer.as_ref(), &spec)
-                    .map(|id| id.to_name())
-                    .map_err(|e| {
-                        rquickjs::Error::new_resolving_message(
-                            importer.map(|i| i.to_name()).unwrap_or_default(),
-                            spec,
-                            e.to_string(),
-                        )
-                    })
-            },
-        )
-        .map_err(|e| fail(&ctx, e, "host setup"))?;
-        let host = Object::new(ctx.clone()).map_err(|e| fail(&ctx, e, "host setup"))?;
-        host.set("resolve", host_resolve)
-            .map_err(|e| fail(&ctx, e, "host setup"))?;
-        host.set("deviceDir", device_dir)
-            .map_err(|e| fail(&ctx, e, "host setup"))?;
-        host.set("version", env!("CARGO_PKG_VERSION"))
-            .map_err(|e| fail(&ctx, e, "host setup"))?;
-        g.set("__mf_host", host)
-            .map_err(|e| fail(&ctx, e, "host setup"))?;
         ctx.eval::<(), _>(PRELUDE)
             .map_err(|e| fail(&ctx, e, "prelude"))?;
 
@@ -242,8 +193,8 @@ pub fn evaluate_device(device_ts: &Path, source: SdkSource) -> Result<HostEvalua
         let json = json
             .to_string()
             .map_err(|e| fail(&ctx, e, "JSON.stringify(default export)"))?;
-        let warnings = build_warnings(&ctx, &shared, default)
-            .map_err(|e| fail(&ctx, e, "getBuildWarnings"))?;
+        let warnings =
+            build_warnings(&ctx, default).map_err(|e| fail(&ctx, e, "getBuildWarnings"))?;
         Ok((json, warnings))
     });
     let (ir_json, warnings) = result?;

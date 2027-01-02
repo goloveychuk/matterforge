@@ -1,13 +1,11 @@
-//! End-to-end tests of the `matterforge` binary (embedded SDK, no hardware).
+//! End-to-end tests of the `matterforge` binary (no hardware).
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn bin() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_matterforge"));
-    c.arg("--embedded-sdk");
-    c
+    Command::new(env!("CARGO_BIN_EXE_matterforge"))
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -218,8 +216,8 @@ fn check_reports_isolation_errors() {
     std::fs::write(
         dir.join("device.ts"),
         src.replace(
-            "button.onClick({ light }, (ctx, env) => {\n    env.light.toggle();",
-            "button.onClick({}, (ctx, env) => {\n    light.toggle();",
+            "button.onClick({ light }, (ctx, env) => {\n        env.light.toggle();",
+            "button.onClick({}, (ctx, env) => {\n        light.toggle();",
         ),
     )
     .unwrap();
@@ -454,34 +452,8 @@ fn a_dimmer_needs_an_sdk_with_the_firmware_features() {
 #[test]
 fn every_command_that_evaluates_device_ts_prints_its_warnings_once() {
     let dir = init_project("warnings");
-    // An on-disk SDK that has the warnings API: the embedded one plus a warning for each device
-    let sdk = dir.join("packages/sdk");
-    std::fs::create_dir_all(sdk.join("src")).unwrap();
-    std::fs::write(
-        sdk.join("package.json"),
-        r#"{ "name": "@matterforge/sdk", "type": "module",
-             "exports": { ".": "./src/index.ts", "./runtime": "./src/runtime.ts" } }"#,
-    )
-    .unwrap();
-    std::fs::write(
-        sdk.join("src/index.ts"),
-        r#"import { defineDevice as define } from "mf-virtual:@matterforge/sdk";
-export { boards } from "mf-virtual:@matterforge/sdk";
-const warnings = new WeakMap<object, string[]>();
-export function defineDevice(...args: unknown[]) {
-  const ir = define(...args);
-  warnings.set(ir, [`pin GPIO${ir.buses[0].pin} is a strapping pin`]);
-  return ir;
-}
-export const getBuildWarnings = (ir: object) => warnings.get(ir) ?? [];
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        sdk.join("src/runtime.ts"),
-        "export * from \"mf-virtual:@matterforge/sdk/runtime\";\n",
-    )
-    .unwrap();
+    let source = std::fs::read_to_string(dir.join("device.ts")).unwrap();
+    std::fs::write(dir.join("device.ts"), source.replace("pin: 18", "pin: 9")).unwrap();
 
     for args in [&["check"][..], &["build", "--no-link"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_matterforge"))
@@ -489,18 +461,14 @@ export const getBuildWarnings = (ir: object) => warnings.get(ir) ?? [];
             .env("MATTERFORGE_HOME", dir.parent().unwrap().join("mf-home"))
             .env("MATTERFORGE_ESPFLASH", "/usr/bin/true")
             .env_remove("MATTERFORGE_SDK")
-            .env_remove("MATTERFORGE_PACKAGES")
             .args(args)
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
         ok(out);
         let warnings: Vec<_> = err.lines().filter(|l| l.contains("strapping")).collect();
-        assert_eq!(
-            warnings,
-            ["warning: pin GPIO9 is a strapping pin"],
-            "{args:?}: {err}"
-        );
+        assert_eq!(warnings.len(), 1, "{args:?}: {err}");
+        assert!(warnings[0].starts_with("warning: gpioIn"), "{err}");
     }
 }
 

@@ -162,7 +162,6 @@ export type JsonValue = number | string | boolean | null | JsonValue[] | { [key:
 export interface DeviceModuleIR {
     id: number;
     specifier: string;
-    resolvedPath: string;
     config: { [key: string]: JsonValue };
 }
 

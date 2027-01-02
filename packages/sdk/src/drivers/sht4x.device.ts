@@ -5,7 +5,7 @@
  * ES5-compatible: no classes, Map/Set, spread or BigInt.
  */
 
-import type { DeviceModuleMain, DeviceModuleRuntime } from "@matterforge/sdk/device-runtime";
+import type { DeviceModuleMain, DeviceModuleRuntime } from "../device-runtime.ts";
 
 export interface Sht4xConfig {
     busId: number;

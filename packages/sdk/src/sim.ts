@@ -3,9 +3,9 @@
  * runtime (`runtime.device.ts`) the device uses. Meant for unit tests of lambdas and drivers.
  */
 
-import type { DeviceModuleMain, MatterCommandArg, MatterValue, MfHost } from "./device-runtime.js";
+import type { DeviceModuleMain, MatterCommandArg, MatterValue, MfHost } from "./device-runtime.ts";
 import { linkedOutputs, type DeviceBuildIR, type LambdaIR } from "./ir.ts";
-import { createDispatcher, createRuntime, type Dispatcher } from "./runtime/runtime.device.ts";
+import { createDispatcher, createRuntime, type Dispatcher } from "./runtime.device.ts";
 
 export interface MfCall {
     fn: keyof MfHost;

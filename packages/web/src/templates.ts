@@ -1,7 +1,7 @@
-import livingRoom from "../../../../examples/living-room/device.ts?raw";
-import climateSensor from "./climate-sensor.ts?raw";
-import smartPlug from "./smart-plug.ts?raw";
-import threadTempSensor from "./thread-temp-sensor.ts?raw";
+import climateSensor from "../../sdk/examples/climate-sensor.ts?raw";
+import livingRoom from "../../sdk/examples/living-room.ts?raw";
+import smartPlug from "../../sdk/examples/smart-plug.ts?raw";
+import threadTempSensor from "../../sdk/examples/thread-temp-sensor.ts?raw";
 
 export interface DeviceTemplate {
     id: string;

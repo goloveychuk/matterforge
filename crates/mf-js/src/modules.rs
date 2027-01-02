@@ -1,66 +1,38 @@
-//! Module identities, the embedded built-in modules and the [`ModuleSource`] abstraction the
-//! device bundler ([`crate::codegen`]) reads from: the native [`crate::ModuleResolver`]
-//! (oxc_resolver + disk) or the in-memory [`MemoryModules`] used by the browser (`mf-wasm`).
+//! Where the modules come from that `device.ts` and the device runtime are made of. `@matterforge/sdk` is part of this
+//! binary, so a build always has the SDK that its firmware was made for. Everything else is the project's.
 
-use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use crate::transform::SourceLang;
 use crate::JsError;
 
-pub const VIRTUAL_PREFIX: &str = "mf-virtual:";
+/// Files of `packages/sdk` by their path there, from build.rs.
+static SDK_FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/sdk_files.rs"));
 
-const EMBEDDED: &[(&str, &str, SourceLang)] = &[
-    (
-        "@matterforge/sdk",
-        include_str!("js/sdk.js"),
-        SourceLang::Js,
-    ),
-    (
-        "@matterforge/sdk/runtime",
-        include_str!("js/runtime.device.js"),
-        SourceLang::Js,
-    ),
-    ("mf:model", include_str!("js/model.js"), SourceLang::Js),
-    ("@matter/model", include_str!("js/model.js"), SourceLang::Js),
-    (
-        "@matterforge/drivers/bme280",
-        include_str!("js/drivers/bme280.js"),
-        SourceLang::Js,
-    ),
-    (
-        "@matterforge/drivers/bme280/device",
-        include_str!("js/drivers/bme280.device.ts"),
-        SourceLang::Ts,
-    ),
-];
+pub const SDK: &str = "@matterforge/sdk";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ModuleId {
     File(PathBuf),
-    Virtual(String),
+    /// A file of [`SDK`], by its path in the package.
+    Sdk(&'static str),
 }
 
 impl ModuleId {
-    /// Module name as seen by rquickjs (absolute path or `mf-virtual:<spec>`).
-    pub fn to_name(&self) -> String {
+    /// An absolute path, or `@matterforge/sdk/src/…`.
+    pub fn name(&self) -> String {
         match self {
-            ModuleId::File(p) => p.to_string_lossy().into_owned(),
-            ModuleId::Virtual(s) => format!("{VIRTUAL_PREFIX}{s}"),
+            ModuleId::File(path) => path.to_string_lossy().into_owned(),
+            ModuleId::Sdk(path) => format!("{SDK}/{path}"),
         }
     }
 
+    /// The opposite of [`Self::name`].
     pub fn from_name(name: &str) -> Self {
-        match name.strip_prefix(VIRTUAL_PREFIX) {
-            Some(v) => ModuleId::Virtual(v.to_string()),
-            None => ModuleId::File(PathBuf::from(name)),
-        }
-    }
-
-    pub fn display(&self) -> String {
-        match self {
-            ModuleId::File(p) => p.display().to_string(),
-            ModuleId::Virtual(s) => format!("<embedded {s}>"),
+        let sdk = name.strip_prefix(SDK).and_then(|p| p.strip_prefix('/'));
+        match sdk.and_then(sdk_entry) {
+            Some((path, _)) => ModuleId::Sdk(path),
+            None => ModuleId::File(name.into()),
         }
     }
 }
@@ -71,236 +43,78 @@ pub trait ModuleSource {
     fn resolve(&self, importer: Option<&ModuleId>, spec: &str) -> Result<ModuleId, JsError>;
     /// Source text + language of a resolved module.
     fn load(&self, id: &ModuleId) -> Result<(String, SourceLang), JsError>;
-    /// Whether an id recorded in the IR (`resolvedPath`) can be loaded as-is.
-    fn contains(&self, id: &ModuleId) -> bool;
 }
 
-pub(crate) fn is_builtin(spec: &str) -> bool {
-    spec == "@matterforge/sdk"
-        || spec.starts_with("@matterforge/sdk/")
-        || spec.starts_with("@matterforge/drivers/")
-        || spec.starts_with("@matterforge/driver-")
-        || spec == "@matter/model"
-        || spec == "mf:model"
-}
+/// Only [`SDK`]: for the web page, where a device is one file.
+pub struct SdkModules;
 
-pub(crate) fn embedded(spec: &str) -> Option<(&'static str, SourceLang)> {
-    EMBEDDED
-        .iter()
-        .find(|(n, _, _)| *n == spec)
-        .map(|(_, s, l)| (*s, *l))
-}
-
-pub(crate) fn missing_builtin(spec: &str) -> JsError {
-    let known: Vec<&str> = EMBEDDED
-        .iter()
-        .map(|(n, _, _)| *n)
-        .filter(|n| !n.starts_with("mf:"))
-        .collect();
-    JsError::Other(format!(
-        "built-in module `{spec}` not found on disk (packages/ or node_modules) and not embedded (embedded: {})",
-        known.join(", ")
-    ))
-}
-
-/// Source of an embedded virtual module.
-pub(crate) fn load_virtual(spec: &str) -> Result<(String, SourceLang), JsError> {
-    embedded(spec)
-        .map(|(src, lang)| (src.to_string(), lang))
-        .ok_or_else(|| missing_builtin(spec))
-}
-
-/// Apply the per-extension loading rules (`.json` default export, `.cjs` shim, TS vs JS).
-pub(crate) fn file_source(name: &str, src: String) -> (String, SourceLang) {
-    if name.ends_with(".json") {
-        return (format!("export default {};\n", src.trim()), SourceLang::Js);
-    }
-    if name.ends_with(".cjs") {
-        return (wrap_cjs(&src), SourceLang::Js);
-    }
-    (src, SourceLang::from_path(name))
-}
-
-/// Minimal CommonJS → ESM shim for dependency-free `.cjs` files.
-fn wrap_cjs(src: &str) -> String {
-    format!(
-        "const module = {{ exports: {{}} }};\n(function (module, exports) {{\n{src}\n}})(module, module.exports);\nexport default module.exports;\n"
-    )
-}
-
-/// Lexically normalize `a/./b/../c` (no filesystem access).
-fn normalize(p: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-const EXTENSIONS: [&str; 7] = [".ts", ".mts", ".tsx", ".js", ".mjs", ".cjs", ".json"];
-
-/// In-memory module tree (`path → source`), resolved with the same extension / index / built-in
-/// rules as the native resolver. Used by the browser build, where there is no filesystem.
-#[derive(Debug, Clone, Default)]
-pub struct MemoryModules {
-    files: BTreeMap<String, String>,
-    /// Extra specifiers (e.g. `"./fan.device"`) naming a file in `files`.
-    aliases: BTreeMap<String, String>,
-    root: PathBuf,
-}
-
-impl MemoryModules {
-    /// Empty tree whose project root (base for root-level relative imports) is `/`.
-    pub fn new() -> Self {
-        Self {
-            files: BTreeMap::new(),
-            aliases: BTreeMap::new(),
-            root: PathBuf::from("/"),
-        }
-    }
-
-    /// Set the project root used to resolve relative specifiers without an importer.
-    pub fn with_root(mut self, root: impl Into<PathBuf>) -> Self {
-        self.root = root.into();
-        self
-    }
-
-    pub fn insert(&mut self, path: impl Into<String>, source: impl Into<String>) {
-        let path = path.into();
-        let key = normalize(Path::new(&path)).to_string_lossy().into_owned();
-        self.files.insert(key, source.into());
-    }
-
-    /// `{ "/proj/fan.device.ts": "<source>", … }`, or `{ "<key>": { "path": "…", "source": "…" } }`
-    /// where `<key>` (e.g. the import specifier) becomes an alias of `path`.
-    pub fn from_json(json: &str) -> Result<Self, JsError> {
-        #[derive(serde::Deserialize)]
-        #[serde(untagged)]
-        enum Entry {
-            Source(String),
-            File {
-                path: Option<String>,
-                source: String,
-            },
-        }
-        let map: BTreeMap<String, Entry> = serde_json::from_str(json).map_err(|e| {
-            JsError::Other(format!(
-                "device modules must be a JSON object of path -> source (or {{ path, source }}): {e}"
-            ))
-        })?;
-        let mut m = Self::new();
-        for (key, entry) in map {
-            match entry {
-                Entry::Source(src) => m.insert(key, src),
-                Entry::File { path, source } => {
-                    let path = path.unwrap_or_else(|| key.clone());
-                    let norm = normalize(Path::new(&path)).to_string_lossy().into_owned();
-                    if norm != key {
-                        m.aliases.insert(key, norm);
-                    }
-                    m.insert(path, source);
-                }
-            }
-        }
-        Ok(m)
-    }
-
-    /// Paths of all provided files.
-    pub fn paths(&self) -> impl Iterator<Item = &str> {
-        self.files.keys().map(String::as_str)
-    }
-
-    pub fn len(&self) -> usize {
-        self.files.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
-    }
-
-    fn has(&self, p: &Path) -> bool {
-        self.files.contains_key(p.to_string_lossy().as_ref())
-    }
-
-    fn probe(&self, base: &Path) -> Option<PathBuf> {
-        let base = normalize(base);
-        let s = base.to_string_lossy().into_owned();
-        let mut candidates = vec![base.clone()];
-        // TS-style extension aliasing: `./x.js` may refer to `./x.ts`.
-        for (ext, aliases) in [(".js", &[".ts", ".tsx"][..]), (".mjs", &[".mts"][..])] {
-            if let Some(stem) = s.strip_suffix(ext) {
-                candidates.extend(aliases.iter().map(|a| PathBuf::from(format!("{stem}{a}"))));
-            }
-        }
-        candidates.extend(EXTENSIONS.iter().map(|e| PathBuf::from(format!("{s}{e}"))));
-        candidates.extend(EXTENSIONS.iter().map(|e| base.join(format!("index{e}"))));
-        candidates.into_iter().find(|c| self.has(c))
-    }
-}
-
-impl ModuleSource for MemoryModules {
+impl ModuleSource for SdkModules {
     fn resolve(&self, importer: Option<&ModuleId>, spec: &str) -> Result<ModuleId, JsError> {
-        if let Some(v) = spec.strip_prefix(VIRTUAL_PREFIX) {
-            return Ok(ModuleId::Virtual(v.to_string()));
-        }
-        if self.files.contains_key(spec) {
-            return Ok(ModuleId::File(PathBuf::from(spec)));
-        }
-        if let Some(path) = self.aliases.get(spec) {
-            return Ok(ModuleId::File(PathBuf::from(path)));
-        }
-        let found = if spec.starts_with("./") || spec.starts_with("../") || spec.starts_with('/') {
-            let dir = match importer {
-                Some(ModuleId::File(p)) => p.parent().map(Path::to_path_buf).unwrap_or_default(),
-                _ => self.root.clone(),
-            };
-            self.probe(&dir.join(spec))
-        } else if is_builtin(spec) {
-            return embedded(spec)
-                .map(|_| ModuleId::Virtual(spec.to_string()))
-                .ok_or_else(|| missing_builtin(spec));
-        } else {
-            self.probe(&self.root.join("node_modules").join(spec))
-        };
-        found.map(ModuleId::File).ok_or_else(|| {
-            JsError::Other(format!(
-                "cannot resolve `{spec}` from {} (not among the {} in-memory modules)",
-                importer
-                    .map(ModuleId::display)
-                    .unwrap_or_else(|| self.root.display().to_string()),
-                self.files.len()
-            ))
+        resolve_sdk(importer, spec).unwrap_or_else(|| {
+            Err(JsError::Other(format!(
+                "`{spec}` is not part of {SDK}, and the web page has nothing else"
+            )))
         })
     }
 
     fn load(&self, id: &ModuleId) -> Result<(String, SourceLang), JsError> {
         match id {
-            ModuleId::Virtual(spec) => load_virtual(spec),
-            ModuleId::File(p) => {
-                let name = p.to_string_lossy();
-                let src = self
-                    .files
-                    .get(name.as_ref())
-                    .ok_or_else(|| JsError::Other(format!("module {name} was not provided")))?;
-                Ok(file_source(&name, src.clone()))
-            }
+            ModuleId::Sdk(path) => load_sdk(path),
+            ModuleId::File(path) => Err(JsError::Other(format!("no file {}", path.display()))),
         }
     }
+}
 
-    fn contains(&self, id: &ModuleId) -> bool {
-        match id {
-            ModuleId::File(p) => self.has(p),
-            ModuleId::Virtual(_) => true,
+fn sdk_entry(path: &str) -> Option<(&'static str, &'static str)> {
+    SDK_FILES.iter().find(|(name, _)| *name == path).copied()
+}
+
+/// The text of a file of `packages/sdk`.
+pub fn sdk_file(path: &str) -> Option<&'static str> {
+    sdk_entry(path).map(|(_, text)| text)
+}
+
+pub(crate) fn load_sdk(path: &str) -> Result<(String, SourceLang), JsError> {
+    let text = sdk_file(path).ok_or_else(|| JsError::Other(format!("no {path} in {SDK}")))?;
+    Ok((text.into(), SourceLang::from_path(path)))
+}
+
+/// Imports of [`SDK`], by the `exports` in its package.json, and those between its files. `None`: of something else.
+pub(crate) fn resolve_sdk(
+    importer: Option<&ModuleId>,
+    spec: &str,
+) -> Option<Result<ModuleId, JsError>> {
+    let path = match (importer, spec.strip_prefix(SDK)) {
+        (_, Some("")) => "src/index.ts".into(),
+        (_, Some(sub)) if sub.starts_with('/') => format!("src{sub}.ts"),
+        (Some(ModuleId::Sdk(from)), _) if spec.starts_with('.') => {
+            let path = normalize(&Path::new(from).with_file_name("").join(spec));
+            path.to_string_lossy().into_owned()
+        }
+        _ if spec.starts_with("@matterforge/") => String::new(),
+        _ => return None,
+    };
+    Some(match sdk_entry(&path) {
+        Some((path, _)) => Ok(ModuleId::Sdk(path)),
+        None => Err(JsError::Other(format!(
+            "there is no `{spec}`: everything is in \"{SDK}\", the drivers too"
+        ))),
+    })
+}
+
+/// `a/./b/../c` → `a/c`.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
         }
     }
+    out
 }
 
 #[cfg(test)]
@@ -308,52 +122,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn memory_resolution_rules() {
-        let mut m = MemoryModules::new().with_root("/proj");
-        m.insert("/proj/fan.device.ts", "export default 1;");
-        m.insert("/proj/lib/util.ts", "export const x = 1;");
-        m.insert("/proj/lib/pins/index.ts", "export const p = 1;");
-        m.insert("/proj/node_modules/tiny/index.js", "export default 2;");
-        let fan = ModuleId::File("/proj/fan.device.ts".into());
-        let file = |p: &str| ModuleId::File(PathBuf::from(p));
+    fn imports_of_the_sdk_follow_its_package_json() {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/sdk/package.json");
+        let package: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(package).unwrap()).unwrap();
+        assert_eq!(
+            package["exports"],
+            serde_json::json!({ ".": "./src/index.ts", "./*": "./src/*.ts" })
+        );
 
-        assert_eq!(m.resolve(None, "./fan.device.ts").unwrap(), fan);
-        assert_eq!(m.resolve(None, "./fan.device").unwrap(), fan);
-        assert_eq!(
-            m.resolve(Some(&fan), "./lib/util.js").unwrap(),
-            file("/proj/lib/util.ts")
-        );
-        assert_eq!(
-            m.resolve(Some(&file("/proj/lib/util.ts")), "./pins")
-                .unwrap(),
-            file("/proj/lib/pins/index.ts")
-        );
-        assert_eq!(
-            m.resolve(Some(&file("/proj/lib/pins/index.ts")), "../../fan.device")
-                .unwrap(),
-            fan
-        );
-        assert_eq!(
-            m.resolve(None, "tiny").unwrap(),
-            file("/proj/node_modules/tiny/index.js")
-        );
-        assert_eq!(
-            m.resolve(None, "@matterforge/sdk/runtime").unwrap(),
-            ModuleId::Virtual("@matterforge/sdk/runtime".into())
-        );
-        assert!(m.resolve(None, "@matterforge/drivers/nope").is_err());
-        assert!(m.resolve(Some(&fan), "./missing").is_err());
-        assert!(m.contains(&fan) && !m.contains(&file("/elsewhere.ts")));
-        assert_eq!(m.load(&fan).unwrap().1, SourceLang::Ts);
+        let bme280 = ModuleId::Sdk("src/drivers/bme280.device.ts");
+        let found = SdkModules
+            .resolve(None, "@matterforge/sdk/drivers/bme280.device")
+            .unwrap();
+        assert_eq!(found, bme280);
+        assert_eq!(ModuleId::from_name(&bme280.name()), bme280);
+        let runtime = SdkModules.resolve(Some(&bme280), "../runtime.device.ts");
+        assert_eq!(runtime.unwrap(), ModuleId::Sdk("src/runtime.device.ts"));
 
-        let objs = MemoryModules::from_json(
-            r#"{ "./fan.device": { "path": "/proj/./fan.device.ts", "source": "x" }, "/proj/b.js": "y" }"#,
-        )
-        .unwrap();
-        assert_eq!(objs.resolve(None, "./fan.device").unwrap(), fan);
-        assert_eq!(
-            objs.paths().collect::<Vec<_>>(),
-            ["/proj/b.js", "/proj/fan.device.ts"]
-        );
+        let old = SdkModules.resolve(None, "@matterforge/driver-bme280");
+        assert!(old.unwrap_err().to_string().contains("the drivers too"));
+        assert!(SdkModules.resolve(None, "./fan.device.ts").is_err());
     }
 }

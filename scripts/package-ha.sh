@@ -43,7 +43,6 @@ if [ -n "${MF_VERSION:-}" ]; then
 fi
 find "$stage" -name __pycache__ -prune -exec rm -rf {} +
 node packages/web/build.ts --server --out "$stage/www"
-node packages/web/build.ts --packages "$stage/packages"
 STAGE=$stage MF_SDK_URL="${MF_SDK_URL:-}" MF_SDKS="${MF_SDKS:-}" node -e '
     const fs = require("node:fs");
     const { STAGE, MF_SDK_URL, MF_SDKS } = process.env;

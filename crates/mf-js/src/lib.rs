@@ -6,7 +6,6 @@
 //! also build for `wasm32-unknown-unknown`, see `mf-wasm`). The `host` feature (default) adds the
 //! rquickjs `device.ts` evaluator, the oxc/disk module resolver and the C mquickjs compiler.
 
-mod boards;
 pub mod codegen;
 #[cfg(feature = "host")]
 pub mod host;
@@ -25,11 +24,11 @@ pub use codegen::{generate_runtime, output_bindings, GeneratedRuntime, OutputBin
 #[cfg(feature = "host")]
 pub use host::{evaluate_device, HostEvaluation};
 pub use ir::DeviceBuildIR;
-pub use modules::{MemoryModules, ModuleId, ModuleSource};
+pub use modules::{sdk_file, ModuleId, ModuleSource, SdkModules};
 #[cfg(feature = "host")]
 pub use mqjs::{compile_es5_to_bytecode32, eval_on_host, Bytecode32};
 #[cfg(feature = "host")]
-pub use resolve::{ModuleResolver, SdkSource};
+pub use resolve::ModuleResolver;
 
 use mf_bundle::LogicBundle;
 #[cfg(feature = "host")]
@@ -84,7 +83,6 @@ pub fn logic_bundle_for_ir(
 #[cfg(feature = "host")]
 #[derive(Debug, Clone, Default)]
 pub struct CheckOptions {
-    pub sdk_source: SdkSource,
     /// Artifact directory (default `<project>/.matterforge/build`).
     pub out_dir: Option<PathBuf>,
     /// Skip writing `runtime.es5.js`, `ir.json`, … (pure in-memory check).
@@ -150,7 +148,7 @@ pub fn smoke_test_runtime(es5: &str) -> Result<(), JsError> {
 /// derive the `logic.lbc` sections.
 #[cfg(feature = "host")]
 pub fn check_device(device_ts: &Path, opts: &CheckOptions) -> Result<CheckOutput, JsError> {
-    let host = evaluate_device(device_ts, opts.sdk_source)?;
+    let host = evaluate_device(device_ts)?;
     let device_ts = std::fs::canonicalize(device_ts).map_err(|e| JsError::Other(e.to_string()))?;
     let project_dir = device_ts
         .parent()
@@ -161,7 +159,7 @@ pub fn check_device(device_ts: &Path, opts: &CheckOptions) -> Result<CheckOutput
         .clone()
         .unwrap_or_else(|| project_dir.join(".matterforge").join("build"));
 
-    let resolver = ModuleResolver::new(&project_dir, opts.sdk_source);
+    let resolver = ModuleResolver::new(&project_dir);
     let runtime = generate_runtime(&host.ir, &resolver)?;
     if !opts.no_write {
         std::fs::create_dir_all(&out_dir)

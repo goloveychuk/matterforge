@@ -6,7 +6,6 @@
  *   node build.ts                 dist/, for any static host and for `matterforge serve`
  *   node build.ts --out <dir>     the same, elsewhere
  *   node build.ts --server --out <dir>   only for server mode: without the tools and SDKs, which the server has
- *   node build.ts --packages <dir>       what device.ts imports, for a server without this repository
  *   node build.ts --serve [port]  development: sources are read again on every reload, /api goes to `matterforge serve`
  *   node build.ts --lock          after changing LIBRARIES: resolves them again and writes vendor.lock.json
  *
@@ -193,9 +192,8 @@ function target(specifier: string, from: string): string {
         // packages/sdk bundles this for the Rust host with esbuild
         return path === "packages/sdk/dist/matter-model.bundle.js" ? target("@matter/model", from) : path;
     }
-    const own = /^@matterforge\/(?:(sdk)|driver-([\w-]+))$/.exec(specifier);
-    if (own) {
-        return own[1] ? "packages/sdk/src/index.ts" : `packages/drivers/${own[2]}/index.ts`;
+    if (specifier === "@matterforge/sdk") {
+        return "packages/sdk/src/index.ts";
     }
     const library = locked().libraries[specifier];
     if (!library) {
@@ -281,7 +279,7 @@ async function appFile(name: string): Promise<string | Uint8Array | undefined> {
         return existsSync(join(REPO, name)) ? readFileSync(join(REPO, name)) : undefined;
     }
     const source = [".ts", ".tsx"].map(ext => name.replace(/\.js$/, ext)).find(path => existsSync(join(REPO, path)));
-    return source && /^packages\/(web|sdk|drivers)\//.test(name) ? (await compile(source)).code : undefined;
+    return source && /^packages\/(web|sdk)\//.test(name) ? (await compile(source)).code : undefined;
 }
 
 async function build(out: string, serverOnly: boolean): Promise<void> {
@@ -333,17 +331,6 @@ async function build(out: string, serverOnly: boolean): Promise<void> {
     writeFileSync(join(out, "index.html"), indexHtml(app));
     const bytes = [...files.values()].reduce((sum, data) => sum + Buffer.byteLength(data), 0);
     console.log(`${relative(process.cwd(), out) || out}: ${files.size} modules, ${(bytes / 1e6).toFixed(1)} MB, ${app}`);
-}
-
-/** The sdk and drivers packages, with the copy of @matter/model that the web IDE has too. */
-async function copyPackages(out: string): Promise<void> {
-    rmSync(out, { recursive: true, force: true });
-    const wanted = (file: string) => !/(^|\/)(node_modules|test|scripts|dist)$|tsconfig[^/]*$/.test(posixPath(file));
-    for (const name of ["sdk", "drivers"]) {
-        cpSync(join(REPO, "packages", name), join(out, name), { recursive: true, filter: wanted });
-    }
-    mkdirSync(join(out, "sdk/dist"));
-    writeFileSync(join(out, "sdk/dist/matter-model.bundle.js"), await vendorModule(locked().libraries["@matter/model"]));
 }
 
 /* ---------------------------------------------------------------------------------------------------------------- */
@@ -403,8 +390,6 @@ const args = process.argv.slice(2);
 const option = (name: string) => (args.includes(name) ? (args[args.indexOf(name) + 1] ?? "") : undefined);
 if (args.includes("--lock")) {
     await lock();
-} else if (args.includes("--packages")) {
-    await copyPackages(resolve(option("--packages")!));
 } else if (args.includes("--serve")) {
     serve(Number(option("--serve")) || 5173);
 } else {

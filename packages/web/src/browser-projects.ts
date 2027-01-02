@@ -2,7 +2,7 @@
 
 import { adoptTarget } from "./device-config.ts";
 import type { ProjectInfo, ProjectSource, ProjectStore } from "./projects.ts";
-import type { DeviceTemplate } from "./templates/index.ts";
+import type { DeviceTemplate } from "./templates.ts";
 
 interface Saved {
     source: string;

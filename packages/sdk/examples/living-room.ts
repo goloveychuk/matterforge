@@ -1,6 +1,4 @@
-import { bme280 } from "@matterforge/driver-bme280";
-import { smartSwitch } from "@matterforge/driver-smart-switch";
-import { boards, defineDevice } from "@matterforge/sdk";
+import { bme280, boards, defineDevice, smartSwitch } from "@matterforge/sdk";
 
 /**
  * Living room controller on an ESP32-C6-DevKitC-1:

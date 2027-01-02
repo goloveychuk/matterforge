@@ -13,7 +13,7 @@ export class MatterValidationError extends MatterForgeError {
     }
 }
 
-const SDK_FRAME = /[\\/](?:packages[\\/]sdk[\\/]src|@matterforge[\\/]sdk)[\\/]|node:internal|<anonymous>|^\s*at (?:new )?Promise/;
+const SDK_FRAME = /(?:packages[\\/]sdk[\\/]src|@matterforge[\\/]sdk)[\\/]|node:internal|<anonymous>|^\s*at (?:new )?Promise/;
 
 /**
  * Best-effort `file:line:col` of the user code that called into the builder, for errors naming both sides of a

@@ -45,10 +45,6 @@ pub struct ServeArgs {
     /// ~/.matterforge/bin/riscv32-esp-elf-ld).
     #[arg(long)]
     ld: Option<PathBuf>,
-    /// The directory with the sdk and drivers packages that device.ts imports (default: that of the web IDE, then
-    /// what is above the devices).
-    #[arg(long)]
-    packages: Option<PathBuf>,
     /// For what can be made again: SDKs and builds (default: ~/.matterforge/cache).
     #[arg(long)]
     cache: Option<PathBuf>,
@@ -75,14 +71,6 @@ pub fn run(args: ServeArgs) -> Result<()> {
             let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
             std::process::exit(0);
         });
-    }
-    let packages = args.packages.or_else(|| {
-        let beside = web.as_deref()?.ancestors().nth(2)?;
-        beside.join("sdk/src").is_dir().then(|| beside.into())
-    });
-    if let Some(packages) = packages {
-        // Before there are other threads. mf-js reads it
-        std::env::set_var("MATTERFORGE_PACKAGES", std::fs::canonicalize(packages)?);
     }
     let cache = match args.cache {
         Some(cache) => cache,

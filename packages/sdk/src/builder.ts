@@ -273,25 +273,6 @@ export interface DeviceBuilder<P extends number = number> {
     warn(message: string): void;
 }
 
-/* ------------------------------------------------------------------------------------------------------------------
- * Module resolution and warnings
- * ---------------------------------------------------------------------------------------------------------------- */
-
-export type ModuleResolver = (specifier: string) => string;
-
-let moduleResolver: ModuleResolver | undefined;
-
-/** Sets how `addDeviceModule` fills `resolvedPath` (the Rust host installs `globalThis.__mf_host.resolve` instead). */
-export function setModuleResolver(resolver: ModuleResolver | undefined) {
-    moduleResolver = resolver;
-}
-
-function resolveModule(specifier: string): string {
-    const host = (globalThis as { __mf_host?: { resolve?: ModuleResolver } }).__mf_host;
-    const resolver = moduleResolver ?? host?.resolve;
-    return resolver ? resolver(specifier) : specifier;
-}
-
 const buildWarnings = new WeakMap<DeviceBuildIR, readonly string[]>();
 
 /** Non-fatal findings of `defineDevice` (strapping pins, console UART pins, lowered I2C clocks, …). */
@@ -943,7 +924,6 @@ class Builder implements DeviceBuilder {
         build.deviceModules.push({
             id,
             specifier,
-            resolvedPath: resolveModule(specifier),
             config: toJson(config, `${where}: config`, build.owner) as { [key: string]: JsonValue },
         });
         return { id, specifier };

@@ -9,7 +9,6 @@ use mf_bundle::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::boards::BoardPins;
 use crate::JsError;
 
 pub const IR_SCHEMA_VERSION: u32 = 1;
@@ -77,8 +76,6 @@ pub struct EndpointIR {
 pub struct DeviceModuleIR {
     pub id: u16,
     pub specifier: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resolved_path: Option<String>,
     #[serde(default)]
     pub config: Value,
 }
@@ -199,7 +196,6 @@ impl DeviceBuildIR {
             }
         }
         buses_to_config(&self.buses, &self.linked_outputs())?;
-        check_ac_dimmer_pins(&self.board, &self.buses)?;
 
         let mut linked = BTreeSet::new();
         let mut eps = BTreeSet::new();
@@ -593,37 +589,6 @@ fn check_ac_dimmers(buses: &[BusIR], dimmers: &[(u8, AcDimmerCfg)]) -> Result<()
                 )));
             }
         }
-    }
-    Ok(())
-}
-
-/// The gate switches the mains, so it must be a pin that nothing drives or pulls up during reset. The zero-cross input
-/// only has to be usable (the SDK warns about the other pins).
-fn check_ac_dimmer_pins(board: &str, buses: &[BusIR]) -> Result<(), JsError> {
-    for b in buses
-        .iter()
-        .filter(|b| BusKind::parse(&b.kind) == Some(BusKind::AcDimmer))
-    {
-        let pins = BoardPins::of(board).ok_or_else(|| {
-            invalid(format!(
-                "board `{board}`: ac_dimmer buses need an ESP32-C6 or ESP32-H2 board; other chips have no MCPWM \
-                 peripheral, or their gate pins cannot be checked"
-            ))
-        })?;
-        let pin = |key: &str| param_u64(b, &[key], None, 0xFE).map(|v| v as u8);
-        let (gate, zero_cross) = (pin("gatePin")?, pin("zeroCrossPin")?);
-        let inverted = param_u64(b, &["inverted"], Some(0), 1)? != 0;
-        let problem = if let Some(why) = pins.unsafe_gate(gate, inverted) {
-            format!(
-                "`gatePin` GPIO{gate} {why}; use another pin, e.g. {}",
-                pins.gate_examples()
-            )
-        } else if let Some(why) = pins.unusable(zero_cross) {
-            format!("`zeroCrossPin` GPIO{zero_cross} {why}")
-        } else {
-            continue;
-        };
-        return Err(invalid(format!("bus {} ({}): {problem}", b.id, b.kind)));
     }
     Ok(())
 }

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { irAc } from "@matterforge/driver-ir-ac";
 import irAcMain, {
     daikinChecksum,
     daikinPulses,
@@ -9,10 +8,9 @@ import irAcMain, {
     MODE_COOL,
     MODE_HEAT,
     necPulses,
-} from "@matterforge/driver-ir-ac/device";
-import { sht4x } from "@matterforge/driver-sht4x";
-import sht4xMain, { crc8, parseMeasurement } from "@matterforge/driver-sht4x/device";
-import { boards, defineDevice } from "../src/index.ts";
+} from "../src/drivers/ir-ac.device.ts";
+import sht4xMain, { crc8, parseMeasurement } from "../src/drivers/sht4x.device.ts";
+import { boards, defineDevice, irAc, sht4x } from "../src/index.ts";
 import { createMockMf, simulate } from "../src/sim.ts";
 
 describe("sht4x.device.ts", () => {
@@ -42,7 +40,7 @@ describe("sht4x.device.ts", () => {
             }
             return new Uint8Array(rxLen ? [0x66, 0x66, 0x93, 0x80, 0x00, 0xa2] : []);
         };
-        const sim = simulate(ir, { mf, modules: { "@matterforge/driver-sht4x/device": sht4xMain } });
+        const sim = simulate(ir, { mf, modules: { "@matterforge/sdk/drivers/sht4x.device": sht4xMain } });
         sim.advance(50);
         assert.deepEqual(commands, [0x94, 0x89, 0xfd]);
         assert.deepEqual(
@@ -95,7 +93,7 @@ describe("ir-ac.device.ts", () => {
                 ["matter_attr", 1, 0x0000],
             ],
         );
-        const sim = simulate(ir, { modules: { "@matterforge/driver-ir-ac/device": irAcMain } });
+        const sim = simulate(ir, { modules: { "@matterforge/sdk/drivers/ir-ac.device": irAcMain } });
         sim.setAttribute(2, 0x0201, 0x0012, 2150);
         sim.setAttribute(2, 0x0201, 0x001c, MODE_HEAT);
         sim.advance(300);

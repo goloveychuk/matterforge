@@ -29,7 +29,7 @@ pub struct GeneratedRuntime {
     pub es5: String,
     /// Routes for implicit handlers (e.g. endpoint `output` bus bindings).
     pub synthetic_routes: Vec<RouteEntry>,
-    /// Files / embedded modules bundled for the device, in registry order.
+    /// Modules bundled for the device, in registry order.
     pub bundled_modules: Vec<String>,
 }
 
@@ -64,9 +64,8 @@ function __mf_require(id) {
 }
 "#;
 
-/// Specifier of the device-side runtime (`createRuntime` / `createDispatcher`), provided by the
-/// on-disk `@matterforge/sdk` when present, else by the embedded copy.
-pub const RUNTIME_SPECIFIER: &str = "@matterforge/sdk/runtime";
+/// The device side of the SDK (`createRuntime` / `createDispatcher`).
+const RUNTIME: ModuleId = ModuleId::Sdk("src/runtime.device.ts");
 
 struct BundledFile {
     id: ModuleId,
@@ -90,7 +89,7 @@ impl Bundler<'_> {
         self.files.push(None);
 
         let (src, lang) = self.resolver.load(&id)?;
-        let label = id.display();
+        let label = id.name();
         let code = device_module_to_cjs(&src, &label, lang)?;
         let allowed: BTreeSet<&str> = DEVICE_GLOBALS.iter().copied().collect();
         let bad: Vec<&String> = code
@@ -186,9 +185,8 @@ fn js_string(s: &str) -> String {
     serde_json::to_string(s).unwrap()
 }
 
-/// Generate the device runtime from a validated IR. `resolver` is the native
-/// [`ModuleResolver`](crate::ModuleResolver) or, in the browser, [`MemoryModules`](crate::MemoryModules);
-/// both produce the identical ES5 runtime for the same module sources.
+/// Generate the device runtime from a validated IR. `resolver` is the native [`ModuleResolver`](crate::ModuleResolver) or,
+/// in the browser, [`SdkModules`](crate::SdkModules).
 pub fn generate_runtime(
     ir: &DeviceBuildIR,
     resolver: &dyn ModuleSource,
@@ -234,23 +232,11 @@ pub fn generate_runtime(
     };
     let mut module_entries = Vec::new();
     for m in &ir.device_modules {
-        let id = match m.resolved_path.as_deref().filter(|p| !p.is_empty()) {
-            Some(p) => {
-                let id = ModuleId::from_name(p);
-                if resolver.contains(&id) {
-                    id
-                } else {
-                    resolver.resolve(None, &m.specifier)?
-                }
-            }
-            None => resolver.resolve(None, &m.specifier)?,
-        };
-        let file_idx = bundler.add(id)?;
+        let file_idx = bundler.add(resolver.resolve(None, &m.specifier)?)?;
         module_entries.push((m, file_idx));
     }
 
-    let runtime_id = resolver.resolve(None, RUNTIME_SPECIFIER)?;
-    let runtime_idx = bundler.add(runtime_id)?;
+    let runtime_idx = bundler.add(RUNTIME)?;
 
     // 3. Compose the script.
     let mut s = String::from(REGISTRY_PRELUDE);
@@ -258,7 +244,7 @@ pub fn generate_runtime(
         .files
         .iter()
         .flatten()
-        .map(|f| f.id.display())
+        .map(|f| f.id.name())
         .collect();
     for (i, f) in bundler.files.iter().enumerate() {
         let f = f.as_ref().expect("bundled");
@@ -267,12 +253,7 @@ pub fn generate_runtime(
             .iter()
             .map(|(k, v)| format!("{}: {v}", js_string(k)))
             .collect();
-        let _ = writeln!(
-            s,
-            "// module {}: {}",
-            i + 1,
-            f.id.display().replace('\n', " ")
-        );
+        let _ = writeln!(s, "// module {}: {}", i + 1, f.id.name().replace('\n', " "));
         let _ = writeln!(
             s,
             "__mf_def({}, {{ {} }}, function (module, exports, require) {{\n{}\n}});",

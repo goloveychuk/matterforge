@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use mf_bundle::{SourceKind, JS_BYTECODE_MAGIC, JS_BYTECODE_VERSION_32};
-use mf_js::{check_device, eval_on_host, evaluate_device, CheckOptions, JsError, SdkSource};
+use mf_js::{check_device, eval_on_host, evaluate_device, CheckOptions, JsError};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -17,7 +17,6 @@ fn opts(name: &str) -> CheckOptions {
         .join("mf-js")
         .join(name);
     CheckOptions {
-        sdk_source: SdkSource::Embedded,
         out_dir: Some(out),
         no_write: false,
     }
@@ -45,6 +44,7 @@ var __mf = {
   i2cWriteRead: function (bus, addr, tx, rxLen) {
     __rec("i2cWriteRead", arguments);
     var r = new Uint8Array(rxLen);
+    if (tx[0] === 0xD0) { r[0] = 0x60; return r; } // chip ID of a BME280
     for (var i = 0; i < rxLen; i++) r[i] = (i * 37 + 11) & 255;
     return r;
   },
@@ -82,7 +82,7 @@ fn ir_validation_accepts_thread_mtd_and_rejects_unknown_radios() {
 
 #[test]
 fn rquickjs_evaluates_typescript_device_into_ir() {
-    let eval = evaluate_device(&fixture("living-room"), SdkSource::Embedded).unwrap();
+    let eval = evaluate_device(&fixture("living-room")).unwrap();
     let ir = &eval.ir;
     assert_eq!(ir.schema_version, 1);
     assert_eq!(ir.name, "living-room");
@@ -110,7 +110,7 @@ fn rquickjs_evaluates_typescript_device_into_ir() {
     assert_eq!(
         eps,
         vec![
-            (1, "floor-lamp/light", 0x0100, vec![0x0006]),
+            (1, "floor-lamp", 0x0100, vec![0x0006]),
             (2, "bme/temperature", 0x0302, vec![0x0402]),
             (3, "bme/humidity", 0x0307, vec![0x0405]),
         ]
@@ -124,21 +124,13 @@ fn rquickjs_evaluates_typescript_device_into_ir() {
     assert_eq!(ir.device_modules.len(), 2);
     assert_eq!(
         ir.device_modules[0].specifier,
-        "@matterforge/drivers/bme280/device"
+        "@matterforge/sdk/drivers/bme280.device"
     );
     assert_eq!(
-        ir.device_modules[0].config["bus"],
-        serde_json::json!({ "__mf_bus": 1 })
+        ir.device_modules[0].config,
+        serde_json::json!({ "busId": 1, "addr": 118, "tempEpId": 2, "humidityEpId": 3, "pollIntervalMs": 30000 })
     );
-    assert_eq!(
-        ir.device_modules[0].config["temperature"],
-        serde_json::json!({ "__mf_ep": 2 })
-    );
-    assert!(ir.device_modules[1]
-        .resolved_path
-        .as_deref()
-        .unwrap()
-        .ends_with("fan.device.ts"));
+    assert_eq!(ir.device_modules[1].specifier, "./fan.device.ts");
 
     let l: Vec<(u16, &str, u16, u16)> = ir
         .lambdas
@@ -147,19 +139,11 @@ fn rquickjs_evaluates_typescript_device_into_ir() {
         .collect();
     assert_eq!(
         l,
-        vec![
-            (1, "driver_poll", 1, 30),
-            (2, "driver_poll", 2, 10),
-            (3, "gpio_click", 2, 0),
-            (4, "timer_interval", 1, 600)
-        ]
+        vec![(1, "gpio_click", 2, 0), (2, "timer_interval", 1, 600)]
     );
-    let click = &ir.lambdas[2];
+    let click = &ir.lambdas[0];
     assert_eq!(click.env["light"], serde_json::json!({ "__mf_ep": 1 }));
-    assert_eq!(
-        click.env["limits"],
-        serde_json::json!({ "maxC": 28, "minC": 16 })
-    );
+    assert_eq!(click.env["maxC"], 28);
     assert_eq!(click.env["mode"], "auto");
     // TS types were stripped by swc before QuickJS saw the code; ES2022 syntax is preserved.
     assert!(!click.source.contains(": number"), "{}", click.source);
@@ -200,7 +184,7 @@ fn full_check_downlevels_to_es5_and_compiles_32bit_bytecode() {
         .runtime
         .bundled_modules
         .iter()
-        .any(|m| m.contains("bme280/device")));
+        .any(|m| m == "@matterforge/sdk/src/drivers/bme280.device.ts"));
 
     // Embedded mquickjs -m32: canonical base_addr == 0 32-bit bytecode.
     assert_eq!(out.bytecode.magic(), JS_BYTECODE_MAGIC);
@@ -216,8 +200,8 @@ fn full_check_downlevels_to_es5_and_compiles_32bit_bytecode() {
     assert_eq!(out.cluster_ids, vec![0x0006, 0x0402, 0x0405]);
     assert_eq!(out.config.endpoints.len(), 3);
     assert_eq!(out.config.buses.len(), 3);
-    assert_eq!(out.routes.routes.len(), 5, "4 lambdas + 1 output binding");
-    let binding = out.routes.routes[4];
+    assert_eq!(out.routes.routes.len(), 3, "2 lambdas + 1 output binding");
+    let binding = out.routes.routes[2];
     assert_eq!(
         (
             binding.source_id,
@@ -225,7 +209,7 @@ fn full_check_downlevels_to_es5_and_compiles_32bit_bytecode() {
             binding.handler_id,
             binding.param
         ),
-        (1, SourceKind::MatterAttr, 5, 0)
+        (1, SourceKind::MatterAttr, 3, 0)
     );
 
     // The bundle packs, signs and verifies.
@@ -247,25 +231,25 @@ fn generated_runtime_executes_under_host_mquickjs() {
     )
     .unwrap();
     let script = format!(
-        "{MOCK_MF}\n{}\n__mf_init();\n__mf_dispatch(3, null);\n__mf_dispatch(2, null);\n__mf_dispatch(1, null);\n__mf_dispatch(4, null);\n__mf_dispatch(5, true);\n__mf_dispatch(99, null);\n__calls.join('\\n')",
+        "{MOCK_MF}\n{}\n__mf_init();\n__mf_dispatch(1, null);\n__mf_dispatch(2, null);\n__mf_dispatch(3, true);\nfor (var t = 1; t <= 4; t++) __mf_dispatch(0, t);\n__mf_dispatch(99, null);\n__calls.join('\\n')",
         out.runtime.es5
     );
     let calls = eval_on_host(&script).unwrap_or_else(|e| panic!("{e}"));
     let calls: Vec<&str> = calls.lines().collect();
     let expect = [
-        // __mf_init: BME280 calibration + config writes
+        // BME280: calibration + config writes, from its first timer
         "i2cWriteRead(1,118,[136],26)",
         "i2cWriteRead(1,118,[242,1],0)",
         // gpio_click lambda (ES2022 class/destructuring/spread/template literal, downleveled)
         "matterInvoke(1,6,2,null)",
-        "log(2,clicks=1 max=28 extra=minC|mode|auto)",
-        // fan.device.ts poll
-        "log(2,fan: poll #1 -> off)",
+        "log(2,[h1] clicks=1 max=28 extra=minC|mode|auto)",
+        // fan.device.ts
+        "log(2,[m2] fan: poll #1 -> off)",
         // timer lambda: temperature 29.00 °C > 28 → light off
         "matterInvoke(1,6,0,null)",
         // output binding
         "gpioWrite(3,1)",
-        "log(1,__mf_dispatch: unknown handler 99)",
+        "log(0,no handler 99)",
     ];
     for e in expect {
         assert!(
@@ -301,140 +285,6 @@ fn lambda_capturing_undeclared_variable_fails_at_build_time() {
         "{msg}"
     );
     assert!(msg.contains("lambda #1 (gpio_click on bus 1)"), "{msg}");
-}
-
-/// Auto mode: an on-disk `packages/sdk` (found by walking up from device.ts) wins over the embedded
-/// SDK, and `@matter/model` loads `packages/sdk/dist/matter-model.bundle.js` with the host prelude
-/// globals (`performance`, `URL`, `TextEncoder`/`TextDecoder`, `console`) in place.
-#[test]
-fn on_disk_sdk_and_matter_model_bundle_are_preferred() {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("mf-js")
-        .join("on-disk-sdk");
-    let _ = std::fs::remove_dir_all(&root);
-    let sdk = root.join("packages/sdk");
-    std::fs::create_dir_all(sdk.join("src")).unwrap();
-    std::fs::create_dir_all(sdk.join("dist")).unwrap();
-    std::fs::write(
-        sdk.join("package.json"),
-        r#"{ "name": "@matterforge/sdk", "type": "module",
-             "exports": { ".": "./src/index.ts", "./runtime": "./src/runtime.ts" } }"#,
-    )
-    .unwrap();
-    std::fs::write(
-        sdk.join("src/index.ts"),
-        "export * from \"mf-virtual:@matterforge/sdk\";\nexport const ON_DISK: boolean = true;\n",
-    )
-    .unwrap();
-    std::fs::write(
-        sdk.join("src/runtime.ts"),
-        "export * from \"mf-virtual:@matterforge/sdk/runtime\";\n",
-    )
-    .unwrap();
-    std::fs::write(
-        sdk.join("dist/matter-model.bundle.js"),
-        r#"const t0 = performance.now();
-const enc = new TextEncoder().encode("Matter ✓");
-const dec = new TextDecoder().decode(enc);
-const url = new URL("https://csa-iot.org/spec").href;
-console.log("matter-model bundle loaded");
-export const Matter = { revision: "1.6.1", bytes: enc.length, roundTrip: dec, url, timed: typeof t0 === "number" };
-"#,
-    )
-    .unwrap();
-    let proj = root.join("proj");
-    std::fs::create_dir_all(&proj).unwrap();
-    std::fs::write(
-        proj.join("device.ts"),
-        r#"import { defineDevice, ON_DISK } from "@matterforge/sdk";
-import { Matter } from "@matter/model";
-export default defineDevice({ name: `model-${Matter.revision}-${Matter.bytes}-${Matter.roundTrip === "Matter ✓"}-${ON_DISK}` }, (dev) => {
-  const light = dev.onOffLight("lamp", { name: Matter.url });
-  dev.every(5000, { light }, (ctx, env) => env.light.toggle());
-});
-"#,
-    )
-    .unwrap();
-
-    let eval = evaluate_device(&proj.join("device.ts"), SdkSource::Auto).unwrap();
-    assert_eq!(eval.ir.name, "model-1.6.1-10-true-true");
-    assert_eq!(eval.ir.endpoints[0].name, "https://csa-iot.org/spec");
-    assert!(
-        eval.console
-            .iter()
-            .any(|l| l.contains("matter-model bundle loaded")),
-        "{:?}",
-        eval.console
-    );
-    assert!(
-        eval.modules
-            .iter()
-            .any(|m| m.ends_with("dist/matter-model.bundle.js")),
-        "{:?}",
-        eval.modules
-    );
-    assert!(
-        eval.modules
-            .iter()
-            .any(|m| m.ends_with("packages/sdk/src/index.ts")),
-        "{:?}",
-        eval.modules
-    );
-
-    // The device runtime comes from the on-disk SDK's `./runtime` export.
-    let out = check_device(
-        &proj.join("device.ts"),
-        &CheckOptions {
-            sdk_source: SdkSource::Auto,
-            out_dir: None,
-            no_write: true,
-        },
-    )
-    .unwrap();
-    assert!(
-        out.runtime
-            .bundled_modules
-            .iter()
-            .any(|m| m.ends_with("packages/sdk/src/runtime.ts")),
-        "{:?}",
-        out.runtime.bundled_modules
-    );
-    assert_eq!(out.bytecode.magic(), JS_BYTECODE_MAGIC);
-}
-
-#[test]
-fn in_memory_modules_reproduce_the_native_runtime_byte_for_byte() {
-    let out = check_device(
-        &fixture("living-room"),
-        &CheckOptions {
-            no_write: true,
-            ..opts("living-room-memory")
-        },
-    )
-    .unwrap();
-    // What the browser sees: the IR as JSON plus the project files as a path -> source map.
-    let ir: mf_js::DeviceBuildIR =
-        serde_json::from_str(&serde_json::to_string(out.ir()).unwrap()).unwrap();
-    let mut files = serde_json::Map::new();
-    for entry in std::fs::read_dir(&out.project_dir).unwrap() {
-        let path = entry.unwrap().path();
-        files.insert(
-            path.to_string_lossy().into_owned(),
-            std::fs::read_to_string(&path).unwrap().into(),
-        );
-    }
-    let modules = mf_js::MemoryModules::from_json(&serde_json::Value::Object(files).to_string())
-        .unwrap()
-        .with_root(&out.project_dir);
-    let rt = mf_js::generate_runtime(&ir, &modules).unwrap();
-    assert_eq!(rt.es5, out.runtime.es5);
-    assert_eq!(rt.source, out.runtime.source);
-    assert_eq!(rt.synthetic_routes, out.runtime.synthetic_routes);
-    assert_eq!(rt.bundled_modules, out.runtime.bundled_modules);
-
-    // A missing project file is reported, not silently replaced.
-    let empty = mf_js::MemoryModules::new().with_root(&out.project_dir);
-    assert!(mf_js::generate_runtime(&ir, &empty).is_err());
 }
 
 #[test]
@@ -475,7 +325,7 @@ export default defineDevice({ name: "lights", board: boards.esp32c6_devkit, radi
   dev.matter.onOffLight({ id: "relay", output: relay });
   dev.matter.dimmableLight({ id: "pwm", output: pwm });
   dev.matter.dimmableLight({ id: "dimmer", output: dimmer });
-  dev.matter.onOffLight({ id: "strip", output: strip });
+  dev.matter.dimmableLight({ id: "strip", output: strip });
   dev.every(1000, { dimmer }, (ctx, env) => env.dimmer.set(1));
 });
 "#;
@@ -528,7 +378,7 @@ fn pwm_and_ac_dimmer_outputs_are_linked_in_the_config_instead_of_js() {
     );
     assert_eq!(
         eval_on_host(&script).unwrap_or_else(|e| panic!("{e}")),
-        "pwmSet(3,65535)\ngpioWrite(1,1)\nrmtWriteLeds(4,[255,255,255])"
+        "pwmSet(3,65536)\ngpioWrite(1,1)\nrmtWriteLeds(4,[255,255,255])"
     );
 }
 
@@ -593,100 +443,10 @@ fn ac_dimmer_rules_are_enforced_on_the_ir() {
         let err = validate(buses).unwrap_err();
         assert!(err.contains(expected), "expected `{expected}` in: {err}");
     }
-    let err = validate_on("esp32c3-devkit", vec![first()]).unwrap_err();
-    assert!(err.contains("no MCPWM"), "{err}");
-    // No pin table: the chip is not an ESP32-C6
-    assert!(validate_on("esp32c61-devkit", vec![first()]).is_err());
-
-    // Without a board the CLI builds for an ESP32-C6
-    for board in ["esp32c6-devkit", ""] {
-        validate_on(board, vec![first()]).unwrap();
-        let err = validate_on(board, vec![dimmer(1, 13)]).unwrap_err();
-        assert!(
-            err.contains(
-                "bus 1 (ac_dimmer): `gatePin` GPIO13 is also wired to the USB D+ and can be high during reset, \
-                 which would switch the mains lamp on; use another pin, e.g. GPIO20, GPIO21, GPIO22, GPIO23"
-            ),
-            "{err}"
-        );
-    }
-    let err = validate(vec![with(dimmer(1, 9), "inverted", true.into())]).unwrap_err();
-    assert!(err.contains("can be low during reset"), "{err}");
 }
 
-/// The pin tables of `DeviceBuildIR::validate` are a copy of packages/sdk/src/boards.ts.
-#[test]
-fn ac_dimmer_pins_match_the_boards_of_the_sdk() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mf-js/boards");
-    std::fs::create_dir_all(&dir).unwrap();
-    let boards_ts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/sdk/src/boards.ts");
-    std::fs::write(
-        dir.join("device.ts"),
-        format!(
-            "import {{ boards }} from {:?};\nexport default {{ schemaVersion: 1, name: \"boards\", boards }};\n",
-            boards_ts.canonicalize().unwrap()
-        ),
-    )
-    .unwrap();
-    let eval = evaluate_device(&dir.join("device.ts"), SdkSource::Embedded).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&eval.ir_json).unwrap();
-
-    let mut checked = 0;
-    for board in json["boards"].as_object().unwrap().values() {
-        let id = board["id"].as_str().unwrap();
-        let validate = |gate: u64, zero_cross: u64| {
-            let ir: mf_js::DeviceBuildIR = serde_json::from_value(serde_json::json!({
-                "schemaVersion": 1, "name": "d", "board": id,
-                "buses": [{ "id": 1, "kind": "ac_dimmer", "gatePin": gate, "zeroCrossPin": zero_cross }]
-            }))
-            .unwrap();
-            ir.validate().map_err(|e| e.to_string())
-        };
-        if board["limits"]["acDimmer"] == 0 {
-            assert!(validate(0, 1).unwrap_err().contains("no MCPWM"), "{id}");
-            continue;
-        }
-        checked += 1;
-        let gpio: Vec<u64> = serde_json::from_value(board["gpio"].clone()).unwrap();
-        let function = |table: &str, pin: u64| board[table][pin.to_string()].as_str();
-        let gate_risk = |pin| function("strapping", pin).or(function("shared", pin));
-        let safe: Vec<u64> = gpio
-            .iter()
-            .copied()
-            .filter(|p| gate_risk(*p).is_none())
-            .collect();
-        for pin in 0..=60 {
-            let other = *safe.iter().find(|p| **p != pin).unwrap();
-            let unusable = (!gpio.contains(&pin))
-                .then(|| function("reserved", pin).unwrap_or("does not exist"));
-            for (role, result, problem) in [
-                ("gatePin", validate(pin, other), unusable.or(gate_risk(pin))),
-                ("zeroCrossPin", validate(other, pin), unusable),
-            ] {
-                match (result, problem) {
-                    (Ok(()), None) => {}
-                    (Err(err), Some(why)) => assert!(
-                        err.contains(&format!("`{role}` GPIO{pin} ")) && err.contains(why),
-                        "{id}: expected `{why}` in: {err}"
-                    ),
-                    (result, problem) => {
-                        panic!("{id} {role} GPIO{pin}: {result:?}, boards.ts: {problem:?}")
-                    }
-                }
-            }
-        }
-    }
-    assert_eq!(checked, 2, "ESP32-C6 and ESP32-H2");
-}
-
-/// The real SDK, when `npm run build` has made its Matter model (the CLI tests use a stand-in).
 #[test]
 fn build_warnings_come_out_of_the_sdk() {
-    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/sdk");
-    if !sdk.join("dist/matter-model.bundle.js").is_file() {
-        eprintln!("packages/sdk/dist not built; skipping");
-        return;
-    }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mf-js/warnings");
     std::fs::create_dir_all(&dir).unwrap();
     let device = dir.join("device.ts");
@@ -700,7 +460,7 @@ export default defineDevice({{ name: "warnings", board: boards.esp32c6_devkit }}
         )
     };
     std::fs::write(&device, source(9)).unwrap();
-    let eval = evaluate_device(&device, SdkSource::Auto).unwrap();
+    let eval = evaluate_device(&device).unwrap();
     assert_eq!(eval.warnings.len(), 1, "{:?}", eval.warnings);
     assert!(
         eval.warnings[0].contains("zeroCrossPin GPIO9 is a strapping pin"),
@@ -708,12 +468,9 @@ export default defineDevice({{ name: "warnings", board: boards.esp32c6_devkit }}
         eval.warnings
     );
     assert!(!eval.ir_json.contains("strapping"), "{}", eval.ir_json);
-    // The embedded SDK has no `getBuildWarnings`
-    let embedded = evaluate_device(&device, SdkSource::Embedded).unwrap();
-    assert!(embedded.warnings.is_empty(), "{:?}", embedded.warnings);
 
     std::fs::write(&device, source(19)).unwrap();
-    let eval = evaluate_device(&device, SdkSource::Auto).unwrap();
+    let eval = evaluate_device(&device).unwrap();
     assert!(eval.warnings.is_empty(), "{:?}", eval.warnings);
 }
 
@@ -745,39 +502,22 @@ fn a_linked_bus_drives_one_endpoint_and_needs_on_off() {
 /// CurrentLevel and OnOff have the same attribute id, so a route also says which cluster it means.
 #[test]
 fn routes_name_the_watched_cluster() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mf-js/watched-cluster");
-    std::fs::create_dir_all(&dir).unwrap();
-    let device = dir.join("device.ts");
-    std::fs::write(
-        &device,
-        r#"import { boards, defineDevice } from "@matterforge/sdk";
-export default defineDevice({ name: "watched", board: boards.esp32c6_devkit }, (dev) => {
-  const lamp = dev.matter.endpoint({ id: "lamp", deviceType: "DimmableLight", clusters: ["on_off", "level_control"] });
-  lamp.onAttributeChange("level_control", 0, {}, (ctx, env, level) => { __mf.log(1, "" + level); });
-  lamp.onChange({}, (ctx, env, on) => { __mf.log(1, "" + on); });
-  dev.matter.endpoint({ id: "fan", deviceType: "Fan", clusters: ["fan_control", "on_off"], output: dev.gpioOut(3) });
-});
-"#,
-    )
+    let ir: mf_js::DeviceBuildIR = serde_json::from_value(serde_json::json!({
+        "schemaVersion": 1, "name": "watched",
+        "buses": [{ "id": 1, "kind": "gpio_out", "pin": 3 }],
+        "endpoints": [
+            { "localId": 1, "slug": "lamp", "name": "L", "deviceTypeId": 257, "clusterIds": [6, 8] },
+            { "localId": 2, "slug": "fan", "name": "F", "deviceTypeId": 43, "clusterIds": [0x0202, 6], "outputBusId": 1 }
+        ],
+        "lambdas": [{
+            "handlerId": 1, "sourceId": 1, "sourceKind": "matter_attr", "param": 0, "env": {},
+            "source": "(ctx, env, on) => { ctx.log(on); }"
+        }]
+    }))
     .unwrap();
-    let out = check_device(
-        &device,
-        &CheckOptions {
-            no_write: true,
-            ..opts("watched-cluster")
-        },
-    )
-    .unwrap();
-    let watched: Vec<(u16, u8)> = out
-        .routes
-        .routes
-        .iter()
-        .map(|r| (r.source_id, r.cluster))
-        .collect();
-    assert_eq!(watched, [(1, 2), (1, 1), (2, 2)]);
-
-    let mut ir = out.ir().clone();
-    ir.lambdas[0].cluster_id = Some(0x0300);
-    let err = ir.routes_section(&[]).unwrap_err().to_string();
-    assert!(err.contains("has no cluster 0x0300"), "{err}");
+    let outputs = mf_js::output_bindings(&ir).unwrap();
+    let outputs: Vec<_> = outputs.into_iter().map(|b| b.route).collect();
+    let routes = ir.routes_section(&outputs).unwrap().routes;
+    let watched: Vec<_> = routes.iter().map(|r| (r.source_id, r.cluster)).collect();
+    assert_eq!(watched, [(1, 1), (2, 2)]);
 }

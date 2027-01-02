@@ -83,7 +83,7 @@ async function verifyMquickjs() {
         return;
     }
     const out = join(scratch, "living-room");
-    execFileSync(cli, ["check", join(root, "examples/living-room/device.ts"), "--out", out], { stdio: "pipe" });
+    execFileSync(cli, ["check", join(root, "packages/sdk/examples/living-room.ts"), "--out", out], { stdio: "pipe" });
     const runtime = readFileSync(join(out, "runtime.es5.js"), "utf8");
     const reference = readFileSync(join(out, "runtime.mqjs32.bin"));
     const t1 = performance.now();

@@ -7,7 +7,7 @@
  * needs 64-bit arithmetic.
  */
 
-import type { DeviceModuleMain, DeviceModuleRuntime } from "@matterforge/sdk/device-runtime";
+import type { DeviceModuleMain, DeviceModuleRuntime } from "../device-runtime.ts";
 
 export interface Bme280Config {
     busId: number;

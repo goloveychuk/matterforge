@@ -13,7 +13,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 
-from .const import BIN, DOMAIN, PACKAGES, SDKS
+from .const import BIN, DOMAIN, SDKS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -123,8 +123,6 @@ class Server:
             self._cache,
             "--ld",
             linker,
-            "--packages",
-            PACKAGES,
             "--sdks",
             SDKS,
             # If Home Assistant is killed, the pipe closes
